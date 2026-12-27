@@ -148,6 +148,36 @@ def _history(root,vid):
     return verified
 
 
+def _require_blank_v3_profile(root,vid,*,preserved=False):
+    """First V3 setup does not authorize importing/overwriting a working profile."""
+    from . import paths
+    marker=root/"home.txt"
+    if marker.exists() or package._reparse(marker) or os.environ.get(scope.home_env()):
+        raise InstallError("Перенос рабочей папки требует отдельного подтверждения.")
+    profile=paths.validate_commercial_home(paths.documents_dir()/scope.documents_folder())
+    if package._reparse(profile) or (profile.exists() and (
+            not profile.is_dir() or any(profile.iterdir()))):
+        raise InstallError("Рабочая папка не пуста. Данные не изменены.")
+    history_name=vid if preserved else ".setup-"+vid
+    if ({p.name for p in (root/layout.VERSIONS).iterdir()}!={vid}
+            or {p.name for p in (root/HISTORY).iterdir()}!={history_name}):
+        raise InstallError("Найдены другие версии или история. Данные не изменены.")
+
+
+def _publish_first_pointer_v3(root,vid):
+    """Exclusive first pointer; never replace any existing pointer."""
+    fd,temp=tempfile.mkstemp(prefix=".first-pointer-",dir=root)
+    path=Path(temp)
+    try:
+        with os.fdopen(fd,"wb") as file:
+            file.write((layout.pointer_text(vid)+"\r\n").encode("utf-8"))
+            file.flush()
+            os.fsync(file.fileno())
+        os.link(path,root/layout.POINTER)
+    finally:
+        path.unlink(missing_ok=True)
+
+
 def seed_initial(root,vid,expected_build):
     """Initial Authenticode-trusted setup only; archive signed by the update key.
 
@@ -156,7 +186,10 @@ def seed_initial(root,vid,expected_build):
     version/build of the executable performing this check. Existing installs
     are never imported or overwritten by this entry point.
     """
-    if not layout.valid_vid(vid) or not vid.endswith(f"-b{expected_build}"):
+    stream=signed.expected_stream_config()
+    if (not layout.valid_vid(vid) or not vid.endswith(f"-b{expected_build}")
+            or (stream is not None and (type(expected_build) is not int
+                                        or not 1<=expected_build<=2**31-1))):
         raise InstallError("Недопустимый идентификатор первой сборки.")
     root=_root(root)
     with _locked(root):
@@ -172,8 +205,10 @@ def seed_initial(root,vid,expected_build):
             raise InstallError("История первой сборки уже существует.")
         if {p.name for p in staging.iterdir()}!={"package.zip","manifest.json"}:
             raise InstallError("Неполная история первой сборки.")
+        if stream is not None:
+            _require_blank_v3_profile(root,vid)
         raw=_read_raw(staging/"manifest.json")
-        verified=package.verify_archive(staging/"package.zip",raw,0,historical=True)
+        verified=package.verify_archive(staging/"package.zip",raw,0,historical=stream is None)
         if verified.vid!=vid or verified.build!=expected_build:
             raise InstallError("Подписанный архив не соответствует первой сборке.")
         package.verify_installed(directory,verified)
@@ -183,11 +218,30 @@ def seed_initial(root,vid,expected_build):
                 raise InstallError("Постоянный запускатель не соответствует подписанному архиву.")
         os.replace(staging,record)
         # Recheck the preserved record, then publish the first pointer last.
-        saved=_history(root,vid)
+        if stream is None:
+            saved=_history(root,vid)
+        else:
+            preserved_raw=_read_raw(record/"manifest.json")
+            if preserved_raw!=raw:
+                raise InstallError("Манифест первой сборки изменился.")
+            saved=package.verify_archive(record/"package.zip",preserved_raw,0)
+            if saved.vid!=vid or saved.build!=expected_build:
+                raise InstallError("Архив первой сборки изменился.")
+            _require_blank_v3_profile(root,vid,preserved=True)
         package.verify_installed(directory,saved)
         if (root/layout.POINTER).exists() or package._reparse(root/layout.POINTER):
             raise InstallError("Активная версия появилась во время установки.")
-        _atomic_text(root,layout.POINTER,layout.pointer_text(vid)+"\r\n")
+        if stream is None:
+            _atomic_text(root,layout.POINTER,layout.pointer_text(vid)+"\r\n")
+        else:
+            with (root/layout.LAUNCHER_NAME).open("rb") as f:
+                if package._hash_stream(f,saved.manifest["files"][layout.LAUNCHER_IN_VERSION][0])!=tuple(
+                        saved.manifest["files"][layout.LAUNCHER_IN_VERSION]):
+                    raise InstallError("Постоянный запускатель изменился.")
+            if any((root/name).exists() or package._reparse(root/name)
+                   for name in (layout.PREVIOUS,layout.REJECTED)):
+                raise InstallError("История появилась во время установки.")
+            _publish_first_pointer_v3(root,vid)
         return vid
 
 
