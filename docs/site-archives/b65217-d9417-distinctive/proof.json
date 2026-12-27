@@ -1,0 +1,11 @@
+{
+  "old_sha256": "d9417b513e12bd0a101f19d622e3caad60c2a9fe1b51620296e8b89cef0db52f",
+  "new_sha256": "f128da3b37cc8e18ead38beacdf620114fbcc0d9289339a48815f7b925324c07",
+  "new_bytes": 52870,
+  "diff_sha256": "1c9097a712690af80349ed9dfaa5bbcadbf3dfe8e64635aa527629d4261eb4ea",
+  "unchanged_css_sha256": "f734835159a41f8c01072599c01b1cc0d8fbbb4c198dea07d873158ec6a1db22",
+  "changed_paths": [
+    "index.html"
+  ],
+  "validation": "other sections identical; all fragment anchors resolve; IDs unique; no external HTTP anchors or competitor names; contact/download exact, source-only, no VPS action"
+}
