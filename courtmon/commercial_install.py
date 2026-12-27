@@ -263,12 +263,17 @@ def rollback(root,checks,expected=None):
         if not cur or not prev or cur==prev or prev in _rejected(root):
             raise InstallError("Нет разрешённой предыдущей версии.")
         _ordinary(root/layout.VERSIONS/cur,True)
-        manifest=layout.load_manifest(root/layout.VERSIONS/cur)
-        if manifest.get("channel")!=signed.CHANNEL:
-            raise InstallError("Текущая версия не относится к коммерческому каналу.")
+        stream=signed.expected_stream_config()
+        if stream is None:
+            manifest=layout.load_manifest(root/layout.VERSIONS/cur)
+            if manifest.get("channel")!=signed.CHANNEL:
+                raise InstallError("Текущая версия не относится к коммерческому каналу.")
+        else:
+            # The current installed executable/inner manifest may be damaged.
+            # The protected signed archive is the authority for rollback order.
+            current=_history(root,cur)
         prior=_history(root,prev)
-        if signed.expected_stream_config() is not None and (
-                type(manifest.get("build")) is not int or prior.build>=manifest["build"]):
+        if stream is not None and prior.build>=current.build:
             raise InstallError("Недопустимый номер предыдущей версии.")
         target=root/layout.VERSIONS/prev
         package.verify_installed(target,prior)
