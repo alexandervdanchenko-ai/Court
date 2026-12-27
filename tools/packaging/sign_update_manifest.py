@@ -58,6 +58,20 @@ def _public_pin(path):
     return key.public_bytes(serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo)
 
 
+def _assert_distinct_v3_inputs(private_key,license_public_key,package,owner_public_key):
+    """Metadata-only guard before reading any V3 input (including hardlink aliases)."""
+    paths=tuple(Path(p) for p in (private_key,license_public_key,package,owner_public_key))
+    resolved=tuple(p.resolve() for p in paths)
+    if len(set(resolved))!=len(paths):
+        raise ValueError("V3 requires distinct input files")
+    if any(not p.is_file() for p in paths):
+        raise ValueError("V3 requires existing input files")
+    for i,first in enumerate(paths):
+        for second in paths[i+1:]:
+            if os.path.samefile(first,second):
+                raise ValueError("V3 input files must not be aliases")
+
+
 def _preflight_v3(private_key,license_public_key,manifest_url,exe,exe_url,package,
                   package_url,version,build,output,hours,notes,*,package_only,stream,owner_public_key):
     S.validate_stream_manifest_url(manifest_url,stream)
@@ -74,16 +88,20 @@ def _preflight_v3(private_key,license_public_key,manifest_url,exe,exe_url,packag
         raise ValueError("V3 notes must be valid UTF-8") from None
     if owner_public_key is None:
         raise ValueError("V3 requires an explicit reviewed owner public key pin")
+    _assert_distinct_v3_inputs(private_key,license_public_key,package,owner_public_key)
     output=Path(output)
     if (not output.parent.is_dir() or os.path.lexists(output)
             or output.resolve() in {Path(p).resolve() for p in (private_key,license_public_key,package,owner_public_key)}):
         raise FileExistsError("V3 output must be a new non-colliding file")
     # Optional API URL must already match the exact archive identity, before key access.
     if package_url is not None:
+        _assert_distinct_v3_inputs(private_key,license_public_key,package,owner_public_key)
         asset=_asset(package,package_url,b"PK")
         if package_url!=S.stream_package_url(manifest_url,stream,build,asset["sha256"]):
             raise ValueError("V3 requires the exact derived immutable package URL")
+    _assert_distinct_v3_inputs(private_key,license_public_key,package,owner_public_key)
     pin=_public_pin(owner_public_key)
+    _assert_distinct_v3_inputs(private_key,license_public_key,package,owner_public_key)
     if pin in (_public_pin(license_public_key),DEV_SERVER_PUBLIC_KEY_PEM):
         raise ValueError("V3 requires a separate reviewed update key pin")
     return pin
@@ -121,6 +139,8 @@ def sign_manifest(private_key, license_public_key, manifest_url, exe, exe_url,
     if os.name == "posix" and key_path.stat().st_mode & 0o077:
         raise ValueError("Закрытый ключ должен быть доступен только владельцу.")
     key = serialization.load_pem_private_key(key_path.read_bytes(), password=key_password)
+    if stream is not None:
+        _assert_distinct_v3_inputs(private_key,license_public_key,package,owner_public_key)
     lic = serialization.load_pem_public_key(Path(license_public_key).read_bytes())
     if not isinstance(key, Ed25519PrivateKey) or not isinstance(lic, Ed25519PublicKey):
         raise ValueError("Нужны ключи Ed25519.")
@@ -131,6 +151,8 @@ def sign_manifest(private_key, license_public_key, manifest_url, exe, exe_url,
     if stream is not None and pub!=pin:
         raise ValueError("Owner private key does not match the reviewed V3 update key pin")
     now = datetime.now(timezone.utc).replace(microsecond=0)
+    if stream is not None:
+        _assert_distinct_v3_inputs(private_key,license_public_key,package,owner_public_key)
     assets = {"package": _asset(package, package_url, b"PK")}
     if stream is not None:
         asset=assets["package"]
@@ -154,6 +176,7 @@ def sign_manifest(private_key, license_public_key, manifest_url, exe, exe_url,
                         ensure_ascii=False, indent=2)
     S.verify_manifest(signed, pub, manifest_url, 0, now=now, expected_stream=stream)
     if stream is not None:
+        _assert_distinct_v3_inputs(private_key,license_public_key,package,owner_public_key)
         from courtmon import commercial_package
         commercial_package._verify_signing_archive(package,signed,public_key=pub,
             manifest_url=manifest_url,expected_stream=stream)
