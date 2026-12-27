@@ -12,7 +12,7 @@ class SignalCallbackTests(unittest.TestCase):
         install_schema(self.c,enabled=True)
         self.c.commit()
         self.q=SignalQueue(self.c,enabled=True)
-        self.order=str(uuid.uuid4())
+        self.order="order-"+uuid.uuid4().hex
         self.q.enroll(self.order,100)
         self.expected=ExpectedOrder("1234567ab","200000000001097",self.order,"synthetic-op",200000)
     def admit(self, **kw):
@@ -36,7 +36,7 @@ class SignalCallbackTests(unittest.TestCase):
         self.assertEqual(self.q.claim(101).order_id,self.order)
         self.assertIsNone(self.q.claim(101))
     def test_inconsistent_binding(self):
-        different=ExpectedOrder(self.expected.customer_code,self.expected.merchant_id,str(uuid.uuid4()),"synthetic-op",200000)
+        different=ExpectedOrder(self.expected.customer_code,self.expected.merchant_id,"order-"+uuid.uuid4().hex,"synthetic-op",200000)
         with patch.object(C,"verify_notice_hint") as verify:
             self.assertEqual(self.admit(resolve_expected=lambda _:different),"not_bound")
             verify.assert_not_called()
@@ -50,7 +50,7 @@ class SignalCallbackTests(unittest.TestCase):
             self.assertEqual(self.admit(),"not_admitted")
         self.assertIsNone(self.q.claim(101))
     def test_unknown_order_not_enrolled(self):
-        unknown=str(uuid.uuid4())
+        unknown="order-"+uuid.uuid4().hex
         expected=ExpectedOrder(self.expected.customer_code,self.expected.merchant_id,unknown,"synthetic-op",200000)
         with patch.object(C,"verify_notice_hint",return_value=self.hint("reconcile_required",expected)):
             self.assertEqual(C.accept_bound_notice(self.q,unknown,b"fixture",resolve_expected=lambda _:expected,

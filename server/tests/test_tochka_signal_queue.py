@@ -39,7 +39,7 @@ class QueueTests(unittest.TestCase):
         install_schema(self.c,enabled=True)
         self.c.commit()
         self.q=SignalQueue(self.c,enabled=True)
-        self.order=str(uuid.uuid4())
+        self.order="order-"+uuid.uuid4().hex
         self.q.enroll(self.order,100)
     def tearDown(self):
         self.c.close()
@@ -52,8 +52,12 @@ class QueueTests(unittest.TestCase):
         self.q=SignalQueue(self.c,enabled=True)
     def test_closed_and_unknown(self):
         with self.assertRaises(QueueError): SignalQueue(self.c)
-        self.assertFalse(self.q.signal(str(uuid.uuid4()),101))
+        self.assertFalse(self.q.signal("order-"+uuid.uuid4().hex,101))
         self.assertIsNone(self.q.claim(101))
+        self.assertEqual(self.state(),"idle")
+    def test_checkout_writer_identifier_shape(self):
+        for invalid in (str(uuid.uuid4()), "order-"+"A"*32, "order-"+"0"*31):
+            with self.assertRaises(QueueError): self.q.enroll(invalid,101)
         self.assertEqual(self.state(),"idle")
     def test_duplicate_signal_and_done_restart(self):
         self.assertTrue(self.q.signal(self.order,101))
@@ -110,7 +114,7 @@ class QueueTests(unittest.TestCase):
     def test_wrong_order_no_call(self):
         self.q.signal(self.order,101)
         adapter=MockCheckout()
-        p=SimpleNamespace(order=SimpleNamespace(order_id=str(uuid.uuid4())))
+        p=SimpleNamespace(order=SimpleNamespace(order_id="order-"+uuid.uuid4().hex))
         with mocked_adapter():
             self.assertTrue(run_bound_once(self.q,adapter,lambda _:p,lambda:101,enabled=True))
         self.assertEqual(adapter.calls,0)

@@ -7,7 +7,7 @@ only a wake-up for that pre-existing order. No raw callback data retained.
 """
 from dataclasses import dataclass
 import sqlite3
-import uuid
+import re
 
 MAX_ATTEMPTS = 4
 LEASE = 60
@@ -30,11 +30,9 @@ def _clock(now):
     return now
 
 def _id(value):
-    try:
-        if type(value) is str and str(uuid.UUID(value)) == value:
-            return value
-    except ValueError:
-        pass
+    # CheckoutQuotes.accept creates "order-" + uuid.uuid4().hex.
+    if type(value) is str and re.fullmatch(r"order-[0-9a-f]{32}", value, re.ASCII):
+        return value
     raise QueueError("invalid_order")
 
 def install_schema(conn, *, enabled=False):

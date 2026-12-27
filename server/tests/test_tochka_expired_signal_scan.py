@@ -12,7 +12,7 @@ from admincenter.tochka_expired_signal_scan import admit_expired_bound_orders
 class FixtureReservations:
     def __init__(self,c): self.c=c
 
-def order(n): return str(UUID(int=n))
+def order(n): return "order-"+UUID(int=n).hex
 
 class LostCallbackTests(unittest.TestCase):
     def setUp(self):

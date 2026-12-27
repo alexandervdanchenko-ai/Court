@@ -86,6 +86,55 @@ class CheckoutTests(unittest.TestCase):
             self.c.rollback()
             raise
 
+    def _accepted_bound_queue_fixture(self):
+        from admincenter.tochka_signal_queue import SignalQueue, install_schema
+        self.offer()
+        token,firm,aid=self.owner()
+        accepted=self.q.accept(token,self.q.quote(token,self.now),self.now,confirmed=True)
+        self.c.execute("BEGIN")
+        install_schema(self.c,enabled=True)
+        self.c.commit()
+        queue=SignalQueue(self.c,enabled=True)
+        return token,accepted,queue
+
+    def _bound_queue_fixture(self,token,accepted):
+        reservation=R.PurchaseReservations(self.c)
+        reservation.reserve(accepted.prepared,token,self.now)
+        claim=reservation.claim(accepted.prepared,token,self.now)
+        data=accepted.prepared.body()["Data"]
+        data.pop("saveCard")
+        data.update(status="CREATED",operationId="fixture-operation",
+                    paymentLink=ORIGIN+"/order/fixture-operation")
+        result=reservation.finalize(accepted.prepared,claim,self.now,http_status=200,
+                                    raw=json.dumps({"Data":data},ensure_ascii=False).encode())
+        self.assertEqual(result.phase,AttemptPhase.OPERATION_BOUND)
+
+    def test_real_writer_identity_and_resolver_binding(self):
+        from admincenter.tochka_pilot_order_resolver import resolve_bound_and_enroll
+        from admincenter.tochka_signal_queue import QueueError
+        token,accepted,queue=self._accepted_bound_queue_fixture()
+        self.assertRegex(accepted.order_id,r"^order-[0-9a-f]{32}$")
+        args=(queue,self.q,accepted.order_id,accepted.prepared.request_digest,self.now)
+        with self.assertRaises(QueueError): resolve_bound_and_enroll(*args)
+        with self.assertRaises(QueueError): resolve_bound_and_enroll(*args,enabled=True)
+        self._bound_queue_fixture(token,accepted)
+        self.assertEqual(resolve_bound_and_enroll(*args,enabled=True),accepted.prepared)
+        self.assertEqual(resolve_bound_and_enroll(*args,enabled=True),accepted.prepared)
+        self.assertEqual(self.c.execute("SELECT COUNT(*) FROM tochka_signal_queue").fetchone()[0],1)
+        self.assertTrue(queue.signal(accepted.order_id,self.now))
+        self.assertEqual(queue.claim(self.now).order_id,accepted.order_id)
+        self.no_credit(accepted)
+
+    def test_resolver_wrong_digest_and_no_prebound_enrollment(self):
+        from admincenter.tochka_pilot_order_resolver import resolve_bound_and_enroll
+        from admincenter.tochka_signal_queue import QueueError
+        token,accepted,queue=self._accepted_bound_queue_fixture()
+        self._bound_queue_fixture(token,accepted)
+        with self.assertRaises(QueueError):
+            resolve_bound_and_enroll(queue,self.q,accepted.order_id,"f"*64,self.now,enabled=True)
+        self.assertEqual(self.c.execute("SELECT COUNT(*) FROM tochka_signal_queue").fetchone()[0],0)
+        self.no_credit(accepted)
+
     def test_complimentary_owner_cannot_create_quote(self):
         self.offer()
         token,firm,aid=self.owner()
