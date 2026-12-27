@@ -238,9 +238,33 @@ def seed_initial(root,vid,expected_build):
                 if package._hash_stream(f,saved.manifest["files"][layout.LAUNCHER_IN_VERSION][0])!=tuple(
                         saved.manifest["files"][layout.LAUNCHER_IN_VERSION]):
                     raise InstallError("Постоянный запускатель изменился.")
+            # Installed/launcher checks can take time. Revalidate the exact preserved
+            # envelope and archive, then check profile and expiry again just before
+            # the exclusive pointer operation.
+            _ordinary(record,True)
+            record_manifest=record/"manifest.json"
+            record_package=record/"package.zip"
+            final_raw=_read_raw(record_manifest)
+            if final_raw!=raw:
+                raise InstallError("Манифест первой сборки изменился.")
+            payload=signed.verify_fresh_manifest(final_raw,0)
+            if payload["build"]!=expected_build or layout.vid_for(payload["version"],payload["build"])!=vid:
+                raise InstallError("Архив первой сборки изменился.")
+            _ordinary(record_package)
+            before=record_package.stat()
+            with record_package.open("rb") as file:
+                package._archive_digest(file,payload["assets"]["package"])
+            _require_blank_v3_profile(root,vid,preserved=True)
+            _ordinary(record,True)
+            _ordinary(record_package)
+            after=record_package.stat()
+            identity=lambda st:(st.st_dev,st.st_ino,st.st_size,st.st_mtime_ns,st.st_ctime_ns)
+            if identity(before)!=identity(after) or _read_raw(record_manifest)!=final_raw:
+                raise InstallError("Сохранённая история первой сборки изменилась.")
             if any((root/name).exists() or package._reparse(root/name)
-                   for name in (layout.PREVIOUS,layout.REJECTED)):
+                   for name in (layout.POINTER,layout.PREVIOUS,layout.REJECTED)):
                 raise InstallError("История появилась во время установки.")
+            signed.verify_fresh_manifest(final_raw,0)
             _publish_first_pointer_v3(root,vid)
         return vid
 
