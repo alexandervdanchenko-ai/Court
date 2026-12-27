@@ -171,33 +171,7 @@ def _sudrf_court_host(url):
 
 
 def _sudrf_card_key(url):
-    host = _sudrf_court_host(url)
-    if not host:
-        return None
-    p = urlparse(url)
-    if p.path != "/modules.php" or p.params:
-        return None
-    q = parse_qs(p.query, keep_blank_values=True)
-    if q.get("name_op") != ["case"] or q.get("name", ["sud_delo"]) != ["sud_delo"]:
-        return None
-
-    def one(*keys, default=""):
-        values = [v for k in keys for v in q.get(k, [])]
-        if not values:
-            return default
-        if any(len(q.get(k, [])) > 1 for k in keys) or len(set(values)) != 1 or not values[0]:
-            raise ValueError("ambiguous selector")
-        return values[0]
-
-    try:
-        ident = one("case_id")
-        opaque = one("case_uid", "_uid")
-        if bool(ident) == bool(opaque):
-            return None
-        return (host, one("srv_num", default="1"), "id" if ident else "uid",
-                ident or opaque, one("delo_id", "_deloId"), one("new", "_new"))
-    except ValueError:
-        return None
+    return sudrf.card_url_key(url)
 
 
 def _sudrf_card_identity(number, uid, url, card, *, resolved):
@@ -396,8 +370,8 @@ def uid_candidates(session, court, uid, kart, *, notes=None, deadline=None, firs
 
 def resolve_card_url(session, db, c):
     """Ссылка на карточку дела: из дела, либо переход по УИД (без капчи) с проверкой совпадения УИД."""
-    if c["url"] and sudrf.is_card_url(c["url"]):
-        return c["url"]
+    if c["url"] and (canonical := sudrf.canonical_card_url(c["url"])):
+        return canonical
     load_v4(db)
     court = court_of(db, c)
     if c["uid"] and court and court["url"]:
@@ -1329,21 +1303,43 @@ def _apply_card(db, c, card, session, download_acts, changes, saved):
 
     if download_acts:
         from . import inbox as IB
+        from .product_scope import commercial
+        immutable = commercial()
+        if immutable:
+            from . import act_storage as AS
         new_acts = []
 
+        def needed(key):
+            return AS.needs_download(db, cid, key) if immutable else not db.act_known(cid, key)
+
+        def destination_folder():
+            current = db.case(cid)
+            if immutable:
+                AS.configured_folder_available(current)
+            return IB.acts_dir(db, current)
+
+        def record_file(name, key, path):
+            if immutable:
+                return AS.record_download(db, cid, name, key, path)
+            db.add_act(cid, name, key, str(path))
+            return False
+
         def save_act(name, key, body, src):
-            folder = IB.acts_dir(db, db.case(cid))      # «_ВХОДЯЩИЕ» привязанной папки или папка дела
-            path = folder / (safe_name(f"{datetime.now():%Y-%m-%d} {name}") + ".html")
+            folder = destination_folder()      # «_ВХОДЯЩИЕ» привязанной папки или папка дела
+            title = f"{datetime.now():%Y-%m-%d} {name}"
+            path = AS.destination(folder, title, ".html", key) if immutable else folder / (safe_name(title) + ".html")
             import html as _h
             data = ("<html><head><meta charset='utf-8'><title>" + _h.escape(name) + "</title></head><body>"
                     + f"<p><i>Источник: {_h.escape(src or '')}</i></p>" + clean_html(body) + "</body></html>").encode("utf-8")
-            # атомарно, как документы mos-gorsud.ru: временный скрытый .part рядом и os.replace с повторами; прерванная
-            # запись не оставляет обрезанного акта, свои давние .part в папке убираются (backlog №3)
+            # В коммерческой версии публикация целиком без перезаписи; в personal прежний атомарный replace.
+            # Незавершённый временный файл не выдаётся как готовый акт.
             sudrf.checkpoint()
-            path = MG.write_atomic(path, data)
-            db.add_act(cid, name, key, str(path))
+            path = MG.write_document(path, data) if immutable else MG.write_atomic(path, data)
+            recovered = record_file(name, key, path)
             new_acts.append(path)
-            changes.append((KIND_ACT, f"Опубликован судебный акт «{name}» — сохранён в папку дела"))
+            activity = (f"Судебный акт «{name}» — восстановлен в папке дела" if recovered else
+                        f"Опубликован судебный акт «{name}» — сохранён в папку дела")
+            changes.append((KIND_ACT, activity))
 
         def save_failed(name, ex, disk=True):
             # ошибка по одному акту (диск, разбор текста акта и др.) не прерывает проверку дела: остальные акты,
@@ -1358,7 +1354,7 @@ def _apply_card(db, c, card, session, download_acts, changes, saved):
             saved[0] = len(changes)
         for name, key, body in card.inline_acts:
             sudrf.checkpoint()
-            if not db.act_known(cid, key):
+            if needed(key):
                 try:
                     save_act(name, key, body, card.url)
                 except MonitoringInterrupted:
@@ -1370,17 +1366,19 @@ def _apply_card(db, c, card, session, download_acts, changes, saved):
                 saved[0] = len(changes)
         for name, url in card.acts:
             sudrf.checkpoint()
-            if db.act_known(cid, url):
+            if not needed(url):
                 continue
             if not _act_attempt_due(db, cid, url):
                 continue                # акт недоступен на сайте суда — редкие попытки, см. ACT_RETRY_DAYS
             try:
                 if MG.is_doc_url(url):          # mos-gorsud.ru: документ скачивается файлом (PDF, Word)
-                    path = MG.download_doc(session, url, IB.acts_dir(db, db.case(cid)), name,
+                    path = MG.download_doc(session, url, destination_folder(), name,
                                            getattr(session, "browser_port", None))
-                    db.add_act(cid, name, url, str(path))
+                    recovered = record_file(name, url, path)
                     new_acts.append(path)
-                    changes.append((KIND_ACT, f"Опубликован документ «{name}» — сохранён в папку дела"))
+                    activity = (f"Документ «{name}» — восстановлен в папке дела" if recovered else
+                                f"Опубликован документ «{name}» — сохранён в папку дела")
+                    changes.append((KIND_ACT, activity))
                 else:
                     save_act(name, url, sudrf.act_text(session.get(url)), url)
                 saved[0] = len(changes)

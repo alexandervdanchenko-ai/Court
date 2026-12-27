@@ -64,11 +64,39 @@ class CalendarTab(QWidget):
         self._dirty=True
         self._queued=False
         self._closed=False
+        from . import ui_calendar_visual as visual
         self._layout=QVBoxLayout(self)
+        self._layout.setContentsMargins(0, 0, 0, 0)
+        self._layout.setSpacing(0)
+        self.setObjectName("desktopCalendar")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setStyleSheet("QWidget#desktopCalendar {background:#F6F8F9;}")
+        self._head = QHBoxLayout()
+        self._head.setContentsMargins(24, 9, 24, 9)
+        logo = QLabel()
+        logo.setPixmap(visual.symbol("calendar").pixmap(25,25))
+        self._head.addWidget(logo)
+        title = QLabel("CourtMonitor")
+        title.setStyleSheet(f"font:700 18px '{visual.family()}';color:#212C36;")
+        self._head.addWidget(title)
+        caption = QLabel("Календарь юриста")
+        caption.setStyleSheet(f"font:15px '{visual.family()}';color:#212C36;border-left:1px solid #BCC6D0;padding-left:12px;margin-left:8px;")
+        self._head.addWidget(caption)
+        self._head.addStretch(1)
+        self._service = QPushButton("Управление")
+        self._service.setCheckable(True)
+        self._service.setStyleSheet(f"font:14px '{visual.family()}';color:#4F5C67;background:white;border:1px solid #D4DDE4;padding:6px 12px;border-radius:7px;")
+        self._head.addWidget(self._service)
+        self._layout.addLayout(self._head)
+        rule = QWidget()
+        rule.setFixedHeight(1)
+        rule.setStyleSheet("background:#D4DDE4")
+        self._layout.addWidget(rule)
         self._info=QLabel("Личный календарь хранится отдельно, только на этом компьютере. "
                           "Резервная копия основной базы не включает календарь.")
         self._info.setWordWrap(True)
         self._info.setTextFormat(Qt.TextFormat.PlainText)
+        self._info.setContentsMargins(18, 4, 18, 4)
         self._layout.addWidget(self._info)
         bar=QHBoxLayout()
         self._backup=QPushButton("Копия календаря")
@@ -76,10 +104,21 @@ class CalendarTab(QWidget):
         self._update=QPushButton("Обновить из локальной базы")
         for b in (self._backup,self._restore,self._update):
             bar.addWidget(b);b.setEnabled(False)
-        bar.addStretch(1);self._layout.addLayout(bar)
+        bar.addStretch(1)
+        self._service_row = QWidget()
+        bar.setContentsMargins(18, 3, 18, 4)
+        self._service_row.setLayout(bar)
+        self._layout.addWidget(self._service_row)
+        self._service_row.hide()
+        self._service.toggled.connect(self._service_row.setVisible)
+        self._service.toggled.connect(lambda show: self._info.setVisible(show or self._info.text() != getattr(self, "_routine", None)))
         self._backup.clicked.connect(self._make_backup)
         self._restore.clicked.connect(self._restore_backup)
         self._update.clicked.connect(self.refresh)
+
+    def _notice(self, text):
+        self._info.setText(text)
+        self._info.setVisible(self._service.isChecked() or text != getattr(self, "_routine", None))
 
     def _access(self):
         from . import license as LIC
@@ -116,7 +155,7 @@ class CalendarTab(QWidget):
         self._view_stale=True
         self._snapshot_status="Личный календарь закрыт."
         self._dirty=True
-        self._info.setText(text)
+        self._notice(text)
         for b in (self._backup,self._restore,self._update):b.setEnabled(False)
         self.accessInvalidated.emit()
 
@@ -216,7 +255,9 @@ class CalendarTab(QWidget):
             from zoneinfo import ZoneInfo
             today=datetime.now(ZoneInfo("Europe/Moscow")).date()
             if self.view is not None and self._tab_active():
-                valid=self.view.set_court_events(events)
+                numbers = {key: str(value[3]) for key, value in identities.items()
+                           if value and value[3]}
+                valid=self.view.set_court_events(events, case_numbers=numbers)
             else:
                 project_calendar(self.store,events,first=today,last=today,today=today)
                 valid=True
@@ -226,12 +267,14 @@ class CalendarTab(QWidget):
                                         for e in events if e.get("case_ref")}
                 self._dirty=False
                 self._view_stale=not self._tab_active()
-                self._info.setText("Личный календарь хранится отдельно на этом ПК. "
-                                   "Резервная копия основной базы его не включает.")
+                self._routine = ("Личный календарь хранится отдельно на этом ПК. "
+                                 "Резервная копия основной базы его не включает.")
+                self._notice(self._routine)
+                self._service.setToolTip(self._routine)
                 self._set_status("Локальный снимок: "+datetime.now().strftime("%H:%M"))
                 self.snapshotChanged.emit()
             else:
-                self._info.setText("Судебный снимок не обновлён; сохранены прежние сведения.")
+                self._notice("Судебный снимок не обновлён; сохранены прежние сведения.")
                 self._set_status("Ошибка чтения. Сохранён прежний снимок.")
         except CalendarAccessError:
             self.invalidate("Личный аккаунт изменился или доступ закрыт.")
@@ -239,7 +282,7 @@ class CalendarTab(QWidget):
             if self.store is not None and self.view is None and not self._widget_active:
                 self.invalidate("Не удалось открыть личный календарь; проверьте доступ и часовой пояс.")
             else:
-                self._info.setText("Не удалось обновить личный календарь. Повторите вручную.")
+                self._notice("Не удалось обновить личный календарь. Повторите вручную.")
                 self._set_status("Ошибка чтения. Сохранён прежний снимок.")
 
     def _case_requested(self,ref):
@@ -250,16 +293,16 @@ class CalendarTab(QWidget):
             # Personal case references currently lack an immutable case key.
             # Do not resolve from a stale/reused row ID, name or party.
             if not item or item.source!="court" or item.case_ref!=ref:
-                self._info.setText("Для личной записи точная привязка дела пока недоступна.")
+                self._notice("Для личной записи точная привязка дела пока недоступна.")
                 return
             self.open_court_ref(ref)
         except (CalendarAccessError,sqlite3.Error):
-            self._info.setText("Карточка дела недоступна.")
+            self._notice("Карточка дела недоступна.")
 
     def _board_directory_requested(self,item):
         ok=self._try_open_board_directory(item)
         if not ok:
-            self._info.setText("Список табло не открыт: проверьте доступ и обновите календарь.")
+            self._notice("Список табло не открыт: проверьте доступ и обновите календарь.")
         return ok
 
     def _try_open_board_directory(self,item):
@@ -296,7 +339,7 @@ class CalendarTab(QWidget):
             identity=self._court_identities.get(ref)
             cid=exact_case_id(self.db,ref,identity)
             if cid is None:
-                self._info.setText("Карточка дела изменилась или недоступна. Обновите календарь.")
+                self._notice("Карточка дела изменилась или недоступна. Обновите календарь.")
                 return False
             self.open_case(cid,identity)
             return True
@@ -306,16 +349,16 @@ class CalendarTab(QWidget):
     def _make_backup(self):
         store=self.store
         if not store:return
-        self._info.setText("Копия содержит личные записи. Выбирайте защищённую папку.")
+        self._notice("Копия содержит личные записи. Выбирайте защищённую папку.")
         chosen,_=QFileDialog.getSaveFileName(self,"Отдельная копия личного календаря",
             "personal-calendar-"+datetime.now().strftime("%Y%m%d-%H%M%S")+".db","SQLite (*.db)")
         if not chosen:return
         try:
             store.backup(chosen)
-            self._info.setText("Копия календаря сохранена в выбранный файл. "
+            self._notice("Копия календаря сохранена в выбранный файл. "
                                "Храните её в защищённом месте; файл содержит личные записи.")
         except (OSError,ValueError,sqlite3.Error,CalendarAccessError):
-            self._info.setText("Копия не создана. Выберите новый файл и проверьте доступ.")
+            self._notice("Копия не создана. Выберите новый файл и проверьте доступ.")
 
     def _restore_backup(self):
         store=self.store
@@ -333,6 +376,6 @@ class CalendarTab(QWidget):
             store.restore(chosen)
             if self.view is not None:self.view.refresh()
             self.snapshotChanged.emit()
-            self._info.setText("Личный календарь восстановлен; сохранена копия состояния до восстановления.")
+            self._notice("Личный календарь восстановлен; сохранена копия состояния до восстановления.")
         except (OSError,ValueError,sqlite3.Error,CalendarAccessError):
-            self._info.setText("Восстановление не выполнено. Проверьте копию и её владельца.")
+            self._notice("Восстановление не выполнено. Проверьте копию и её владельца.")

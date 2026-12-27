@@ -96,12 +96,14 @@ def compact_input(field, chars=None):
     field.setSizePolicy(QSizePolicy.Maximum, field.sizePolicy().verticalPolicy())
 
 
-def wrap_rows(root, min_width=460):
+def wrap_rows(root, min_width=460, *, preserve=()):
     """Строки кнопок и фильтров (QHBoxLayout), которые не помещаются в узкое окно, заменяются переносящимися
     строками (FlowLayout). Благодаря этому окно программы можно уменьшить до ширины экрана ноутбука
     и развернуть на весь экран при любом разрешении и масштабе. Подпись «Показать:» остаётся рядом со своим списком."""
     prepare_window_content(root)
     for lay in root.findChildren(QHBoxLayout):
+        if lay in preserve:
+            continue
         try:
             if lay.minimumSize().width() < min_width:
                 continue

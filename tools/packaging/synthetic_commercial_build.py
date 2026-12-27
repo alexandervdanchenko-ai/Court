@@ -493,7 +493,8 @@ def pyinstaller_args(vid):
             "--collect-data", "grpc_tools", "--collect-binaries", "grpc_tools",
             "--hidden-import", "grpc_tools.protoc", "--icon", "assets/app_commercial.ico",
             "--add-data", "assets/app_commercial.ico;assets", "--version-file", "version_info.txt",
-            "--add-data", "assets/fonts;assets/fonts", "--add-data", "courtmon/inbox_rules.json;courtmon",
+            "--add-data", "assets/fonts;assets/fonts", "--add-data", "courtmon/desk_fonts;courtmon/desk_fonts",
+             "--add-data", "courtmon/inbox_rules.json;courtmon",
             "--add-data", "courtmon/help_ru.html;courtmon",
             "--add-data", "tools/iphone;tools/iphone", "--hidden-import", "PySide6.QtSvg",
             "--name", "CourtMonitor-" + vid, "main.py"]

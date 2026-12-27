@@ -318,6 +318,9 @@ class ActivationForm(QWidget):
 
     def logout(self):
         if LIC.COMMERCIAL_BUILD:
+            from .ui_client_directory_integration import close_clients_for_transition
+            if not close_clients_for_transition(self,self.db):
+                return
             self.key.clear()
             ok, msg = _wait_cursor(lambda: LIC.desktop_logout(self.db))
             self.result.setText(msg)
@@ -330,6 +333,9 @@ class ActivationForm(QWidget):
                                 "Защищённый токен будет удалён с ПК. Если сервер ещё не подтвердил "
                                 "выход, следующему входу может потребоваться дождаться окончания "
                                 "предыдущего разрешения. Ваши дела и документы останутся на ПК. Войти в эту базу можно под прежней почтой.") != QMessageBox.Yes:
+            return
+        from .ui_client_directory_integration import close_clients_for_transition
+        if not close_clients_for_transition(self,self.db):
             return
         if LIC.forget_desktop_session(self.db):
             self.result.setText("Сеанс удалён с этого компьютера. Войдите под прежней почтой.")

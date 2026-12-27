@@ -140,8 +140,11 @@ class Session:
         wait = PAUSE - (time.time() - self._last.get(host, 0))
         if wait > 0:
             time.sleep(wait)
-        options = {"allow_redirects": False} if exact else {}
-        if (batch_check or monitor_guard.get() is not None) and not exact:
+        bound_card = card_url_key(url)
+        # A redirect must not turn a selected public card into the generic
+        # records list or another case. Surface the failure; retain saved data.
+        options = {"allow_redirects": False} if exact or bound_card else {}
+        if (batch_check or monitor_guard.get() is not None) and not exact and not bound_card:
             def before_redirect(response, **kwargs):
                 if response.is_redirect:
                     try:
@@ -180,6 +183,8 @@ class Session:
                     or sorted(parse_qsl(opened.query, keep_blank_values=True)) !=
                        sorted(parse_qsl(response.query, keep_blank_values=True))):
                 raise SudrfError("Адрес ответа высшего суда отличается от запрошенного.")
+        if bound_card and card_url_key(r.url) != bound_card:
+            raise SudrfError("Сайт вернул другой адрес карточки дела; сохранённые данные не изменены.")
         text = r.content.decode(encoding, errors="replace")
         if UNAVAILABLE_RE.search(text) and "casenumber" not in text and 'id="tablcont"' not in text:
             raise SudrfError(f"Сайт {host}: раздел «Судебное делопроизводство» временно недоступен (сообщение сайта).")
@@ -603,15 +608,77 @@ def find_vnkod(html: str):
     return m.group(1) if m else None
 
 
+def _card_host(url):
+    try:
+        p = urlparse(url or "")
+        host = (p.hostname or "").lower()
+        if (p.scheme not in ("http", "https") or not host.endswith(".sudrf.ru")
+                or p.username is not None or p.password is not None or p.port is not None):
+            return ""
+        return host.removeprefix("www.").replace("--", ".")
+    except ValueError:
+        return ""
+
+
+def _normalized_card_parts(url):
+    host = _card_host(url)
+    if not host:
+        return None
+    p = urlparse(url)
+    if p.path != "/modules.php" or p.params or p.fragment:
+        return None
+    # HTML-escaped separators occur when copying a public link from markup.
+    # Do not unescape entity characters in the host/path or arbitrary other URLs.
+    query = p.query.replace(r"\&amp;", "&").replace("&amp;", "&")
+    if "\\" in query or "&amp;" in query:
+        return None
+    p = p._replace(query=query)
+    q = parse_qs(p.query, keep_blank_values=True)
+    if q.get("name_op") != ["case"] or q.get("name", ["sud_delo"]) != ["sud_delo"]:
+        return None
+
+    def one(*keys, default=""):
+        values = [v for k in keys for v in q.get(k, [])]
+        if not values:
+            return default
+        if any(len(q.get(k, [])) > 1 for k in keys) or len(set(values)) != 1 or not values[0]:
+            raise ValueError("ambiguous selector")
+        return values[0]
+
+    try:
+        ident = one("case_id")
+        opaque = one("case_uid", "_uid")
+        if not ident and not opaque:
+            return None
+        selector = "id+uid" if ident and opaque else "id" if ident else "uid"
+        value = (ident, opaque) if ident and opaque else ident or opaque
+        key = (host, one("srv_num", default="1"), selector, value,
+               one("delo_id", "_deloId"), one("new", "_new"))
+        return p.geturl(), key
+    except ValueError:
+        return None
+
+
+def canonical_card_url(url):
+    """Return canonical public case URL only if complete selectors are unambiguous."""
+    parts = _normalized_card_parts(url)
+    return parts[0] if parts else None
+
+
+def card_url_key(url):
+    parts = _normalized_card_parts(url)
+    return parts[1] if parts else None
+
+
 def is_card_url(url: str) -> bool:
-    """Ссылка на карточку дела: по внутреннему номеру (case_id) либо по идентификатору дела (case_uid / _uid —
-    так выглядят ссылки, которые сайты судов некоторых регионов выдают при копировании адреса карточки)."""
-    q = parse_qs(urlparse(url).query)
-    return q.get("name_op", [""])[0] == "case" and any(k in q for k in ("case_id", "case_uid", "_uid"))
+    return canonical_card_url(url) is not None
 
 
 def fetch_card(session, url):
     """Загрузка и разбор карточки дела с перебором равнозначных адресов (см. card_url_variants)."""
+    url = canonical_card_url(url)
+    if not url:
+        raise SudrfError("Некорректная ссылка на карточку дела.")
     last = None
     for variant in card_url_variants(url):
         try:

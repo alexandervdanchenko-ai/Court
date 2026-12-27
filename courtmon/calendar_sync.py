@@ -9,6 +9,7 @@
 import json
 import re
 import uuid
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from xml.etree import ElementTree as ET
 
@@ -23,8 +24,18 @@ PAST_DAYS = 14          # прошедшие заседания остаются
 
 # ---------- события ----------
 def _esc(s):
-    return (str(s or "").replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\r", "")
-            .replace("\n", "\\n"))
+    text = str(s or "").replace("\r\n", "\n").replace("\r", "\n")
+    return text.replace("\\", "\\\\").replace(";", "\\;").replace(",", "\\,").replace("\n", "\\n")
+
+
+def _ics_url(value):
+    """URI property: preserve valid address bytes, omit raw line/control chars."""
+    if not isinstance(value, str) or not value:
+        return ""
+    if any(ch.isspace() or unicodedata.category(ch) in {"Cc", "Cf", "Cs"} for ch in value):
+        return ""
+    # Do not apply TEXT escaping or percent-decode a URI.
+    return value
 
 
 def _fold(line):
@@ -43,7 +54,11 @@ def _fold(line):
 
 
 def _utc(dt):
-    return dt.replace(tzinfo=MSK).astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    # Existing court dates are naive Moscow civil time. Aware instants
+    # already carry their intended offset or IANA-zone fold.
+    if dt.utcoffset() is None:
+        dt = dt.replace(tzinfo=MSK)
+    return dt.astimezone(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
 TALK_RE = re.compile(r"беседа|собеседовани|подготовка дела|подготовка к судебному разбирательству", re.I)
@@ -154,6 +169,21 @@ def _procedural_type(name):
     return "hearing" if "заседан" in text else "unknown"
 
 
+def _arbitration_case(case):
+    """Movement dates of arbitration cases are not appointments.
+
+    The official KAD host or explicitly named arbitrazh court is enough to
+    skip movement rows, never enough to accept a structured card identity.
+    """
+    from urllib.parse import urlsplit
+    try:
+        host = urlsplit(case["url"] or "").hostname
+    except (ValueError, TypeError):
+        host = None
+    court = (case["court_name"] if "court_name" in case.keys() else "") or ""
+    return host == "kad.arbitr.ru" or "арбитраж" in court.casefold()
+
+
 def _collect(db, today=None, *, public_feed=False, public_parties=False,
              past_days=PAST_DAYS, internal=False):
     if type(past_days) is not int or not 0 <= past_days <= 366:
@@ -176,7 +206,7 @@ def _collect(db, today=None, *, public_feed=False, public_parties=False,
     if callable(batch_method):
         cases = list(cases)
         ids = (c["id"] for c in cases if (c["state"] or "") != "Архив"
-               and not kad.is_card_url(c["url"] or ""))
+               and not _arbitration_case(c))
         batches = iter(batch_method(ids))
     for c in cases:
         if (c["state"] or "") == "Архив":
@@ -191,8 +221,10 @@ def _collect(db, today=None, *, public_feed=False, public_parties=False,
         cands = []
         # KAD event_date is the act date, not the assigned hearing. Use only
         # explicit structured appointments or the legacy scalar fallback.
-        is_kad = kad.is_card_url(c["url"] or "")
-        structured = kad_calendar.rows_for_case(c) if is_kad else None
+        is_kad = _arbitration_case(c)
+        # Conservative classification only skips movement rows. Structured
+        # appointments still pass the original card URL + snapshot gate.
+        structured = kad_calendar.rows_for_case(c) if kad.is_card_url(c["url"] or "") else None
         if structured is not None:
             out.extend(kad_calendar.project(c, structured, html.unescape(who), cutoff,
                                             internal=internal, public_feed=public_feed))
@@ -208,7 +240,8 @@ def _collect(db, today=None, *, public_feed=False, public_parties=False,
             if type(case_id) is not int or case_id != c["id"]:
                 raise ValueError("Calendar event batch identity mismatch")
         for index, ev in enumerate(rows):
-            if not HEARING_RE.search(ev["name"] or "") or (internal and re.match(r"^\s*(?:вынесен[оа]?|определени[ея])\b", ev["name"] or "", re.I)):
+            # A determination mentioning a hearing isn't an asserted appointment.
+            if not HEARING_RE.search(ev["name"] or "") or re.match(r"^\s*(?:вынесен[оа]?|определени[ея])\b", ev["name"] or "", re.I):
                 continue
             try:
                 dt = datetime.strptime(ev["event_date"], "%d.%m.%Y")
@@ -275,7 +308,7 @@ def _collect(db, today=None, *, public_feed=False, public_parties=False,
                 desc.append(f"Сведения суда: {result}")
             elif not public_feed and not internal and result and result.split(";")[0].strip() not in (h or "") and (dt.date()<today.date() if unknown else dt<today):
                 desc.append(f"Результат: {result}")
-            url=_public_case_url(c["url"]) if public_feed else c["url"] or ""
+            url=_public_case_url(c["url"]) if public_feed else _ics_url(c["url"])
             if url:
                 desc.append(url)
             side=html.unescape(who).split(": ",1)[-1].strip()
@@ -347,15 +380,16 @@ def _collect(db, today=None, *, public_feed=False, public_parties=False,
         c = db.case(r["case_id"])
         num = ((c["number"] if c else "") or "дело").split("~")[0].strip()
         who = re.sub(r"<[^>]+>", "", defn(c)) if c else ""
+        url = _ics_url(c["url"] if c else "")
         item = {
             "uid": f"deadline-{r['id']}@courtmonitor",
             "summary": f"⚠ Срок: {r['title']} — {num}",
             "all_day": due,
             "location": court_short(r["court_name"] or ""),
             "description": "\n".join(x for x in (html.unescape(who), f"Основание: {r['basis']}" if r["basis"] else "",
-                                                 r["note"] or "", c["url"] if c and c["url"] else "") if x),
+                                                 r["note"] or "", url) if x),
             # за 3 дня и накануне, в 9:00
-            "alarms": ["-P2DT15H", "-PT15H"], "url": (c["url"] if c else "") or "",
+            "alarms": ["-P2DT15H", "-PT15H"], "url": url,
         }
         if internal:
             item.update(kind="deadline",case_ref=str(r["case_id"]) if c else None,
@@ -379,9 +413,9 @@ def vevent(e, stamp=None):
         lines.append(f"LOCATION:{_esc(e['location'])}")
     if e.get("description"):
         lines.append(f"DESCRIPTION:{_esc(e['description'])}")
-    url=e.get("url")
-    # Raw URI property must not inject additional iCalendar lines.
-    if isinstance(url,str) and url.startswith(("https://","http://")) and not any(ord(ch)<32 for ch in url):
+    url=_ics_url(e.get("url"))
+    # Retain this edition's existing HTTP(S) scheme gate as well.
+    if url.startswith(("https://","http://")):
         lines.append(f"URL:{url}")
     for trig in e.get("alarms", []):
         lines += ["BEGIN:VALARM", "ACTION:DISPLAY", f"DESCRIPTION:{_esc(e['summary'])}", f"TRIGGER:{trig}", "END:VALARM"]
@@ -558,8 +592,9 @@ def _public_case_url(url):
     # Only public court origins: never publish local/GAS authenticated links or
     # credentials contained in URL userinfo, fragments or unknown query fields.
     from urllib.parse import urlsplit, parse_qsl
+    url = _ics_url(url)
     try:
-        p=urlsplit(url or "")
+        p=urlsplit(url)
         host=p.hostname or ""
         if p.scheme not in ("http","https") or p.username or p.password or p.fragment or p.port:
             return ""

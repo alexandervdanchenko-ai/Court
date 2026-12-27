@@ -1,10 +1,10 @@
 """Local native calendar view. Integration must supply an owner-scoped store.
 
-Visual reference: CourtMonitor's default burgundy/graphite theme. Dense flat
+Visual reference: CourtMonitor B+C slate calendar. Dense flat
 grid, light canvas, semantic colors plus textual type/status. No separate app,
 timer, network request, main-window integration, or system-calendar writes.
 """
-from calendar import monthrange
+from . import ui_calendar_visual as V
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta, timezone
 from html import escape
@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from . import theme
+from .ui_calendar_schedule import CalendarSchedule, simultaneous, place
 from .internal_calendar import CalendarConflict, PersonalDraft, project_calendar, PROCEDURAL_LABELS
 
 UTC = timezone.utc
@@ -30,8 +31,7 @@ MONTHS = ("январь","февраль","март","апрель","май","и
           "август","сентябрь","октябрь","ноябрь","декабрь")
 NAMES = {"hearing":"Заседание","deadline":"Срок","meeting":"Встреча",
          "task":"Задача","note":"Заметка"}
-COLORS = {"hearing":"#910029","deadline":"#805000","meeting":"#235787",
-          "task":"#39404B","note":"#5E6774"}
+COLORS = V.TYPES
 STATUSES = {"open":"Открыто", "completed":"Выполнено", "cancelled":"Отменено",
             "unconfirmed":"Требуется проверка"}
 PERSONAL_KINDS = ("meeting","task","note")
@@ -101,39 +101,8 @@ def _approved_color(key, legacy):
     return theme.color(key, legacy) if theme.current() == "courtmonitor_light" else legacy
 
 
-def _event_colors():
-    if theme.current() != "courtmonitor_light":
-        return COLORS
-    return dict(COLORS, hearing=theme.color("accent", COLORS["hearing"]),
-                deadline=theme.color("warningText", COLORS["deadline"]),
-                task=theme.color("text2", COLORS["task"]),
-                note=theme.color("muted", COLORS["note"]))
-
-
-def _calendar_style(qss):
-    if theme.current() != "courtmonitor_light":
-        return qss
-    # Match the approved theme tokens, keeping the historical local geometry.
-    qss=qss.replace("background:#39404B;color:#FFFFFF;",
-                    "background:@accent@;color:@onAccent@;")
-    qss=qss.replace("border:1px solid #39404B;border-radius:6px;",
-                    "border:1px solid @accent@;border-radius:6px;")
-    qss=qss.replace("background:#FFFFFF;color:#2A3039;border:1px solid #CBD6DC;",
-                    "background:@field@;color:#2A3039;border:1px solid @inputBorder@;")
-    qss=qss.replace("background:#FFFFFF;color:#39404B;border:1px solid #CBD6DC;",
-                    "background:#FFFFFF;color:#39404B;border:1px solid @inputBorder@;")
-    tokens={"#ECF4F7":"canvas","#2A3039":"text","#39404B":"text2",
-            "#FFFFFF":"surface","#F5F9FB":"raised","#CBD6DC":"line",
-            "#E3EBEF":"line2","#D6E2E8":"sel","#E1EBEF":"paneHover",
-            "#97A0AB":"muted","#910029":"focus","@accent@":"accent",
-            "@onAccent@":"onAccent","@inputBorder@":"inputBorder","@field@":"field"}
-    for old,key in tokens.items():
-        qss=qss.replace(old,theme.color(key,old))
-    return qss
-
-
 def _color(item):
-    return QColor(_event_colors().get(item.kind,_approved_color("text2","#39404B")))
+    return QColor(V.SUB if item.status=="cancelled" or item.time_unknown else V.TYPES.get(item.kind,V.SUB))
 
 
 def _event_name(item):
@@ -157,7 +126,7 @@ def _label(item):
         when="Время не указано"
     elif item.start:
         when=item.start.strftime("%H:%M")
-        if item.end:
+        if item.end and item.source == "personal":
             when+=" - "+item.end.strftime("%H:%M")
     elif item.first is None:
         when="Без даты"
@@ -190,7 +159,7 @@ def _personal_id(item):
 
 def _add_month(d,delta):
     y,m=divmod(d.year*12+d.month-1+delta,12)
-    return date(y,m+1,min(d.day,monthrange(y,m+1)[1]))
+    return date(y,m+1,1)
 
 
 class PersonalEventDialog(QDialog):
@@ -276,7 +245,7 @@ class PersonalEventDialog(QDialog):
         form.addRow(tz)
         self.error=QLabel("")
         self.error.setTextFormat(Qt.TextFormat.PlainText)
-        self.error.setStyleSheet("color:"+_approved_color("dangerText","#910029"))
+        self.error.setStyleSheet("color:"+_approved_color("dangerText","#A02C35"))
         self.error.setWordWrap(True)
         outer.addWidget(self.error)
         buttons=QDialogButtonBox(QDialogButtonBox.StandardButton.Save|QDialogButtonBox.StandardButton.Cancel)
@@ -350,6 +319,12 @@ class _CalendarGrid(QTableWidget):
         self.sizeChanged.emit()
 
 
+def _presentation(item):
+    kind = _event_name(item)
+    label = kind if item.source == "court" else "Личное · " + kind
+    return label, _event_title(item, kind), STATUSES.get(item.status, item.status)
+
+
 class InternalCalendarView(QWidget):
     """Native month/week/day view with explicit local update entry points.
 
@@ -377,33 +352,20 @@ class InternalCalendarView(QWidget):
         self._pending_projection=None
         self._items={}
         self._day_items={}
+        self._conflicts = set()
+        self._standalone = parent is None
         self.selected_hour=None
         self._refreshing=False
         self.setObjectName("internalCalendar")
-        self.setStyleSheet(_calendar_style("""
-            QWidget#internalCalendar {background:#ECF4F7;color:#2A3039;}
-            QWidget#internalCalendar QLabel#periodTitle {font-size:17px;font-weight:600;color:#39404B;}
-            QWidget#internalCalendar QTableWidget,QWidget#internalCalendar QListWidget {
-                background:#FFFFFF;alternate-background-color:#F5F9FB;border:1px solid #CBD6DC;
-                gridline-color:#E3EBEF;color:#2A3039;selection-background-color:#D6E2E8;
-                selection-color:#2A3039;}
-            QWidget#internalCalendar QHeaderView::section {background:#F5F9FB;color:#39404B;border:0;
-                border-bottom:1px solid #CBD6DC;padding:4px;}
-            QWidget#internalCalendar QPushButton {background:#FFFFFF;color:#39404B;border:1px solid #CBD6DC;
-                border-radius:5px;padding:4px 8px;}
-            QWidget#internalCalendar QPushButton:hover {background:#E1EBEF;}
-            QWidget#internalCalendar QPushButton:disabled {color:#97A0AB;background:#F5F9FB;}
-            QWidget#internalCalendar QPushButton:focus {border:1px solid #910029;}
-            QWidget#internalCalendar QTabBar::tab {background:#F5F9FB;color:#39404B;padding:5px 8px;}
-            QWidget#internalCalendar QTabBar::tab:selected {background:#FFFFFF;border-bottom:2px solid #910029;}
-            QWidget#internalCalendar QComboBox,QWidget#internalCalendar QDateEdit {
-                background:#FFFFFF;color:#2A3039;border:1px solid #CBD6DC;padding:3px;}
-            QWidget#internalCalendar QPushButton#newRecord {background:#39404B;color:#FFFFFF;
-                border:1px solid #39404B;border-radius:6px;padding:5px 12px;}
-            QWidget#internalCalendar QPushButton#newRecord:focus {border:2px solid #910029;}
-        """))
-        root=QVBoxLayout(self);root.setContentsMargins(8,8,8,8);root.setSpacing(6)
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self.setStyleSheet(V.visual_style() + """
+            QWidget#internalCalendar QTableWidget#scheduleTable::item {padding:3px 9px;}
+        """)
+        root=QVBoxLayout(self)
+        root.setContentsMargins(14,14,14,8)
+        root.setSpacing(12)
         top=QHBoxLayout()
+        top.setSpacing(7)
         self.prev=QPushButton("‹");self.prev.setAccessibleName("Предыдущий период")
         self.next=QPushButton("›");self.next.setAccessibleName("Следующий период")
         self.prev.setMaximumWidth(34);self.next.setMaximumWidth(34)
@@ -411,31 +373,95 @@ class InternalCalendarView(QWidget):
         self.period=QLabel();self.period.setObjectName("periodTitle")
         self.period.setTextFormat(Qt.TextFormat.PlainText)
         self.mode=QComboBox()
-        for title,mode in (("Месяц","month"),("Неделя","week"),("День","day")):
+        for title,mode in (("Месяц","month"),("Неделя","week"),("День","day"),("Список","list")):
             self.mode.addItem(title,mode)
         self.jump=_date_edit(self.anchor)
         self.jump.setAccessibleName("Перейти к дате")
-        for w in (self.prev,self.now,self.next):top.addWidget(w)
-        top.addWidget(self.period,1); top.addWidget(self.mode)
+
+        self.mode.setAccessibleName("Режим календаря")
+        self.filter_label = QLineEdit()
+        self.filter_label.setPlaceholderText("Поиск в календаре")
+        self.filter_label.setAccessibleName("Поиск по событию и месту")
+        self.filter_label.setClearButtonEnabled(True)
+        self.filter_label.setMinimumWidth(96)
+        self.hours = QCheckBox("Часы и задачи")
+        self.hours.setToolTip("Показать сетку часов, просроченные записи и события без даты")
+        from PySide6.QtWidgets import QSizePolicy
+        self.period.setSizePolicy(QSizePolicy.Policy.Ignored,QSizePolicy.Policy.Preferred)
+        top.addWidget(self.period,3)
+        for w in (self.prev,self.now,self.next):
+            top.addWidget(w)
+        self.switches = QWidget()
+        switch_layout = QHBoxLayout(self.switches)
+        self.switches.setObjectName("switches")
+        switch_layout.setContentsMargins(3,3,3,3)
+        switch_layout.setSpacing(2)
+        self.mode_buttons = {}
+        for i, key in enumerate(("day", "week", "month", "list"), 1):
+            index = self.mode.findData(key)
+            button = QPushButton(self.mode.itemText(index))
+            button.setObjectName("scheduleDate")
+            button.setCheckable(True)
+            button.setAutoExclusive(True)
+            button.setShortcut(f"Alt+{i}")
+            button.setToolTip(f"{button.text()} (Alt+{i})")
+            button.clicked.connect(lambda _, j=index: self.mode.setCurrentIndex(j))
+            self.mode_buttons[key] = button
+            switch_layout.addWidget(button)
+        top.addStretch(1)
+        top.addWidget(self.switches)
+        top.addWidget(self.mode)
+        self.panel = QPushButton(V.symbol("filters",V.INK),"Фильтры")
+        self.panel.setObjectName("filterPanel")
+        self.panel.setCheckable(True)
+        self.panel.setShortcut("Ctrl+F")
+        self.panel.setStatusTip("Фильтры, поиск и действия с записью")
+        self.panel.setToolTip("Поиск, дата, действия и повестка (Ctrl+F)")
+        top.addStretch(1)
+        top.addWidget(self.panel)
         root.addLayout(top)
+        tools = QWidget()
+        tools.hide()
+        self.panel.toggled.connect(tools.setVisible)
+        self.panel.toggled.connect(lambda shown: self.filter_label.setFocus() if shown else None)
+        tools_layout = QVBoxLayout(tools)
+        tools_layout.setContentsMargins(0,0,0,0)
         controls=QHBoxLayout()
-        self.new=QPushButton("+ Запись");self.new.setObjectName("newRecord")
+        self.new=QPushButton(V.symbol("add",V.PAPER),"Добавить");self.new.setObjectName("newRecord")
         self.edit=QPushButton("Изменить")
         self.done=QPushButton("Выполнено")
         self.remove=QPushButton("Удалить")
         self.case=QPushButton("Карточка дела")
         self.filter=QComboBox();self.filter.addItem("Все виды",None)
         for k,title in NAMES.items():self.filter.addItem(title,k)
-        controls.addWidget(self.new);controls.addWidget(self.edit);controls.addWidget(self.done)
-        controls.addWidget(self.remove);controls.addStretch(1);controls.addWidget(self.filter)
-        root.addLayout(controls)
-        legend=QHBoxLayout()
-        for k,col in _event_colors().items():
-            l=QLabel("● "+NAMES[k]);l.setStyleSheet("color:"+col)
-            legend.addWidget(l)
-        legend.addStretch(1)
-        root.addLayout(legend)
+        top.addWidget(self.new);controls.addWidget(self.edit);controls.addWidget(self.done)
+        controls.addWidget(self.remove)
+        self.details=QPushButton("Подробнее")
+        controls.addWidget(self.case)
+        controls.addWidget(self.details)
+        controls.addStretch(1)
+        tools_layout.addLayout(controls)
+        filters = QHBoxLayout()
+        self.filter.setAccessibleName("Вид события")
+        filters.addWidget(self.filter_label, 1)
+        filters.addWidget(self.filter)
+        filters.addWidget(self.hours)
+        filters.addWidget(self.jump)
+        self.show_agenda = QCheckBox("Повестка")
+        self.show_agenda.toggled.connect(self._layout_mode)
+        filters.addWidget(self.show_agenda)
+        tools_layout.addLayout(filters)
+        root.addWidget(tools)
+        self.schedule = CalendarSchedule(self)
+        self.schedule.table.setObjectName("scheduleTable")
+        self.schedule.selected.connect(self._schedule_selected)
+        self.schedule.activated.connect(self._show_details)
+        self.schedule.dayRequested.connect(self._date_clicked)
+        self.schedule.hide()
+        root.addWidget(self.schedule, 1)
         self.grid=_CalendarGrid()
+        self.grid.setItemDelegate(V.MonthCell(self.grid))
+        self.grid.horizontalHeader().setDefaultAlignment(Qt.AlignmentFlag.AlignCenter)
         self.grid.setAccessibleName("Сетка календаря")
         self.grid.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.grid.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
@@ -448,12 +474,8 @@ class InternalCalendarView(QWidget):
             w.setAccessibleName(title);self.agenda.addTab(w,title);self.lists[key]=w
             w.itemSelectionChanged.connect(self._buttons)
             w.itemDoubleClicked.connect(lambda _item:self._activate_record())
-        side=QWidget(); side_layout=QVBoxLayout(side);side_layout.setContentsMargins(0,0,0,0)
-        side_layout.addWidget(self.jump)
+        side=self.side=QWidget(); side_layout=QVBoxLayout(side);side_layout.setContentsMargins(0,0,0,0)
         side_layout.addWidget(self.agenda,1)
-        self.details=QPushButton("Подробнее")
-        actions=QHBoxLayout();actions.addWidget(self.case);actions.addWidget(self.details)
-        side_layout.addLayout(actions)
         self.split=QSplitter(Qt.Orientation.Horizontal)
         self.split.addWidget(self.grid);self.split.addWidget(side)
         self.split.setStretchFactor(0,3);self.split.setStretchFactor(1,1)
@@ -462,11 +484,15 @@ class InternalCalendarView(QWidget):
         root.addWidget(self.split,1)
         self.status=QLabel("Личный календарь · данные суда показываются только после локальной загрузки")
         self.status.setTextFormat(Qt.TextFormat.PlainText);self.status.setWordWrap(True)
+        self.status.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.status.setObjectName("calendarStatus")
         root.addWidget(self.status)
         self.prev.clicked.connect(lambda:self.navigate(-1));self.next.clicked.connect(lambda:self.navigate(1))
         self.now.clicked.connect(lambda:self.set_date(self.today))
         self.mode.currentIndexChanged.connect(self._mode_changed)
-        self.filter.currentIndexChanged.connect(self.refresh)
+        self.filter.currentIndexChanged.connect(self._refilter)
+        self.filter_label.textChanged.connect(self._refilter)
+        self.hours.toggled.connect(self._toggle_hours)
         self.jump.dateChanged.connect(lambda q:self.set_date(_day(q)))
         self.grid.sizeChanged.connect(self._fit_grid_rows)
         self.grid.currentCellChanged.connect(self._cell_selected)
@@ -495,6 +521,80 @@ class InternalCalendarView(QWidget):
         wanted=Qt.Orientation.Vertical if self.width()<860 else Qt.Orientation.Horizontal
         if self.split.orientation()!=wanted:
             self.split.setOrientation(wanted)
+        width = self.width()
+        margin = round(width*.024) if width>850 else 9
+        self.layout().setContentsMargins(margin,16,margin,8)
+        compact = width < 1000
+        self.period.setMaximumWidth(360 if width>=1150 else 180)
+        self.switches.setVisible(not compact)
+        self.mode.setVisible(compact)
+        self.panel.setText("Фильтры" if width>=730 else "")
+        self.panel.setAccessibleName("Фильтры и действия")
+        self.new.setText("Добавить" if width>=730 else "Запись")
+        self.case.setText("Карточка дела" if width>=860 else "Дело")
+        self.hours.setText("Часы и задачи" if width>=860 else "Часы")
+        if self._standalone and self.mode.currentData()=="day" and event.oldSize().width()>=860 and width<860:
+            self.hours.setChecked(True)
+        self.period.setStyleSheet("QLabel#periodTitle{font-size:18px;}" if width<1150 else "")
+        self.schedule.single = width <= 950
+        self.schedule.narrow = width <= 760
+        self._refilter()
+
+    def _date_clicked(self, day):
+        if self.mode.currentData()=="week" and self.schedule.single:
+            self.set_date(day)
+        else:
+            self._open_day(day)
+
+    def _toggle_hours(self, *_):
+        if self._projection is not None and not self._refreshing:
+            self._render(self._projection)
+
+    def _layout_mode(self, *_):
+        mode = self.mode.currentData()
+        self.mode_buttons[mode].setChecked(True)
+        self.hours.setVisible(mode in ("day", "week"))
+        legacy = mode == "month" or (mode in ("day", "week") and self.hours.isChecked())
+        self.schedule.setVisible(not legacy)
+        self.side.setVisible(self.show_agenda.isChecked() or mode!="month")
+        self.split.setVisible(legacy)
+        self.show_agenda.setVisible(mode=="month")
+        if not legacy:
+            self.selected_hour = None
+            self.agenda.setCurrentIndex(0)
+            self.schedule.fit()
+        self._buttons()
+
+    def _refilter(self, *_):
+        if self._projection is not None and not self._refreshing:
+            self._render(self._projection)
+
+    def _open_day(self, day):
+        self.mode.blockSignals(True)
+        self.mode.setCurrentIndex(self.mode.findData("day"))
+        self.mode.blockSignals(False)
+        self.set_date(day)
+
+    def _schedule_selected(self, day, event_id):
+        if self._refreshing:
+            return
+        previous = self.anchor
+        self.anchor = max(MIN_DAY, min(MAX_DAY, day))
+        self.selected_hour = None
+        self.jump.blockSignals(True)
+        self.jump.setDate(_qday(self.anchor))
+        self.jump.blockSignals(False)
+        self.agenda.setCurrentIndex(0)
+        if self.anchor != previous:
+            self._show_day()
+        listing = self.lists["day"]
+        listing.setCurrentRow(-1)
+        for i in range(listing.count()):
+            if listing.item(i).data(ROLE) == event_id:
+                listing.setCurrentRow(i)
+                break
+        self._buttons()
+
 
     def _range(self):
         mode=self.mode.currentData()
@@ -502,14 +602,14 @@ class InternalCalendarView(QWidget):
             first=self.display_anchor.replace(day=1)
             first-=timedelta(days=first.weekday())
             return first,first+timedelta(days=41)
-        if mode=="week":
+        if mode in ("week", "list"):
             first=self.display_anchor-timedelta(days=self.display_anchor.weekday())
             return first,first+timedelta(days=6)
         return self.anchor,self.anchor
 
     def navigate(self,direction):
         mode=self.mode.currentData()
-        d=_add_month(self.display_anchor,direction) if mode=="month" else self.display_anchor+timedelta(days=direction*(7 if mode=="week" else 1))
+        d=_add_month(self.display_anchor,direction) if mode=="month" else self.display_anchor+timedelta(days=direction*(7 if mode in ("week", "list") else 1))
         self.set_date(d)
 
     def set_date(self,d):
@@ -523,7 +623,7 @@ class InternalCalendarView(QWidget):
         self.selected_hour=None
         self.refresh()
 
-    def set_court_events(self,events):
+    def set_court_events(self,events,*,case_numbers=None):
         """Receive a complete local snapshot; retain last good data if invalid."""
         try:
             candidate=tuple(dict(e) for e in events)
@@ -531,6 +631,7 @@ class InternalCalendarView(QWidget):
         except (ValueError,KeyError,TypeError,AttributeError,OverflowError,sqlite3.Error):
             self.status.setText("Судебные данные не обновлены: сохранён последний корректный снимок.")
             return False
+        self.schedule.numbers=dict(case_numbers or {})
         self._court=candidate
         if self._projection is not None and not self.isVisible():
             self._pending_projection=True
@@ -551,6 +652,9 @@ class InternalCalendarView(QWidget):
 
     def _project(self,court):
         first,last=self._range()
+        if self.mode.currentData()=="day":
+            first-=timedelta(days=first.weekday())
+            last=first+timedelta(days=6)
         return project_calendar(self.store,court,first=first,last=last,today=self.today,
                                 view_timezone=self.view_timezone)
 
@@ -570,13 +674,28 @@ class InternalCalendarView(QWidget):
             self._projection=result
             self._pending_projection=None
             keep=self.filter.currentData()
-            visible=lambda item: keep is None or item.kind==keep
+            self._conflicts = simultaneous(result.scheduled)
+            query = self.filter_label.text().strip().casefold()
+            self.panel.setText(("Фильтры" if self.width()>=730 else "")+
+                               (" •" if query or keep else ""))
+
+            def visible(item):
+                if keep is not None and item.kind != keep:
+                    return False
+                if not query:
+                    return True
+                text = " ".join((*_presentation(item), place(item), _label(item), self.schedule.numbers.get(str(item.case_ref),"")))
+                return query in text.casefold()
+
             scheduled=[e for e in result.scheduled if visible(e)]
             overdue=[e for e in result.overdue if visible(e)]
             undated=[e for e in result.undated if visible(e)]
             self._items={e.id:e for e in scheduled+overdue+undated}
             first,last=self._range()
             self._day_items={}
+            monday=self.anchor-timedelta(days=self.anchor.weekday())
+            self.schedule.counts={d:sum(e.first<=d<=e.last for e in scheduled)
+                                  for d in (monday+timedelta(days=i) for i in range(7))}
             for e in scheduled:
                 d=max(first,e.first)
                 until=min(last,e.last)
@@ -593,14 +712,22 @@ class InternalCalendarView(QWidget):
                 self.period.setText(f"{MONTHS[self.display_anchor.month-1].capitalize()} {self.display_anchor.year}")
             else:
                 self._hour_grid(first,last)
-                self.period.setText(first.strftime("%d.%m.%Y") if first==last else
-                                    first.strftime("%d.%m")+" - "+last.strftime("%d.%m.%Y"))
+                title = (V.date_label(first)+", "+V.RUS.dayName(first.isoweekday()).lower()
+                         if first==last else V.date_label(first)+" – "+V.date_label(last))
+                self.period.setText(title if self.width()>=1150 and self.period.fontMetrics().horizontalAdvance(title)<=self.period.width() else (first.strftime("%d.%m.%Y") if first==last else first.strftime("%d.%m")+" – "+last.strftime("%d.%m")))
             self.grid.blockSignals(False)
             self._show_day()
             self._fill("overdue",overdue)
             self._fill("undated",undated)
             self.agenda.setTabText(1,f"Просрочено ({len(overdue)})")
             self.agenda.setTabText(2,f"Без даты ({len(undated)})")
+            mode = self.mode.currentData()
+            if mode != "month":
+                current = self.lists["day"].currentItem()
+                self.schedule.display(mode, self.anchor, self._day_items, self._conflicts,
+                                      _presentation, V.BRAND, V.ALERT,
+                                      current.data(ROLE) if current else None)
+            self._layout_mode()
             self._buttons()
         finally:
             self._refreshing=False
@@ -616,11 +743,14 @@ class InternalCalendarView(QWidget):
         cell.setData(ROLE,d.isoformat())
         cell.setData(ROLE+1,hour)
         cell.setTextAlignment(Qt.AlignmentFlag.AlignTop|Qt.AlignmentFlag.AlignLeft)
-        if items and len({e.kind for e in items})==1:cell.setForeground(_color(items[0]))
+        if items and len({e.kind for e in items}) == 1:
+            # The cell role is the category. The month delegate styles each
+            # individual entry by state, including cancelled and unknown times.
+            cell.setForeground(QColor(COLORS.get(items[0].kind,V.SUB)) if hour is None else _color(items[0]))
         if d==self.today:
-            cell.setBackground(QColor(_approved_color("accentTint","#E1EBEF")))
+            cell.setBackground(QColor(V.WASH))
         elif self.mode.currentData()=="month" and d.month!=self.display_anchor.month:
-            cell.setBackground(QColor(_approved_color("raised","#F5F9FB")))
+            cell.setBackground(QColor(V.BG))
         tooltip="<br>".join(escape(x[:700]) for x in labels[:30])
         if total>30:tooltip+=f"<br>ещё {total-30}"
         if tooltip:cell.setToolTip("<qt>"+tooltip+"</qt>")
@@ -651,14 +781,20 @@ class InternalCalendarView(QWidget):
                 if cell is None:continue
                 day=date.fromisoformat(cell.data(ROLE))
                 events=self._day_items.get(day,[])
-                lines=[str(day.day)]
-                if events:
-                    if h<55:
-                        lines.append(_count_label(len(events)))
-                    else:
-                        limit=1 if h<80 else 3
-                        lines.extend(_month_label(e) for e in events[:limit])
-                        if len(events)>limit:lines.append(f"ещё {len(events)-limit}")
+                warning = any(e.id in self._conflicts for e in events)
+                entries = [(_month_label(e), _color(e).name()) for e in events]
+                cell.setData(V.CELL, (day.day, entries, day.month != self.display_anchor.month,
+                                      day == self.today, warning))
+                accessible = [day.strftime("%d.%m.%Y"), _count_label(len(events))]
+                if warning:
+                    accessible.append("Совпадение начала")
+                accessible.extend(_label(e) for e in events)
+                cell.setData(Qt.ItemDataRole.AccessibleTextRole, "\n".join(accessible))
+                lines = [str(day.day) + ("  !" if warning else "")]
+                preview = V.month_lines(entries, h - int(self.grid.showGrid()))
+                if not preview and events:
+                    lines[0] += " · " + str(len(events))
+                lines.extend(label for label, _ in preview)
                 text="\n".join(lines)
                 if cell.text()!=text:cell.setText(text)
         cell=self.grid.currentItem()
@@ -693,6 +829,8 @@ class InternalCalendarView(QWidget):
         w.blockSignals(True);w.clear()
         for e in items:
             title=_label(e)
+            if e.id in self._conflicts:
+                title += " · ! Совпадение начала"
             if key=="overdue" and e.due:title=e.due.strftime("%d.%m.%Y")+" · "+title
             row=QListWidgetItem(title)
             row.setData(ROLE,e.id)
@@ -757,7 +895,21 @@ class InternalCalendarView(QWidget):
         if d.exec()==QDialog.DialogCode.Accepted:
             try:self.store.create(d.result_draft)
             except Exception:self._failed_write();return
+            draft=d.result_draft
+            target=draft.start.astimezone(self.zone).date() if draft.start else draft.day or draft.due
+            self._reset_filters()
+            self.hours.setChecked(False)
+            if target:
+                self._open_day(target)
+            else:
+                self.mode.setCurrentIndex(self.mode.findData("month"))
+                self.show_agenda.setChecked(True)
+                self.agenda.setCurrentIndex(2)
             self._saved()
+
+    def _reset_filters(self):
+        self.filter.setCurrentIndex(0)
+        self.filter_label.clear()
 
     def edit_record(self):
         try:r=self._record()
@@ -800,11 +952,49 @@ class InternalCalendarView(QWidget):
 
     def _show_details(self):
         item=self._item()
-        if not item:return
+        while item:
+            target=self._detail_dialog(item)
+            if not target or not self._projection or not self.isEnabled() or self.isHidden():
+                break
+            candidate=next((e for e in self._projection.scheduled if e.id==target),None)
+            if not candidate or target not in self._conflicts:
+                break
+            if target not in self._items:
+                self._reset_filters()
+            self._schedule_selected(candidate.first,target)
+            self._refilter()
+            item=self._item()
+            if not item or item.id!=target:
+                break
+
+    def _detail_dialog(self,item):
+        chosen=[]
         d=QDialog(self);d.setWindowTitle("Сведения о событии")
+        d.setStyleSheet("QDialog{background:white;} QPlainTextEdit{border:1px solid #D4DDE4;border-radius:9px;padding:10px;color:#212C36;background:#F6F8F9;font:15px '"+V.family()+"';}")
         layout=QVBoxLayout(d)
         info=QPlainTextEdit();info.setReadOnly(True)
-        info.setPlainText("\n".join(x for x in (_label(item),item.location,item.notes) if x))
+        kind, title, state = _presentation(item)
+        stamp = item.first.strftime("%d.%m.%Y") if item.first else "Без даты"
+        if item.last and item.last != item.first and item.source == "personal":
+            stamp += " - " + item.last.strftime("%d.%m.%Y")
+        if item.start and not item.time_unknown:
+            stamp += item.start.strftime(" · %H:%M")
+            if item.end and item.source == "personal":
+                stamp += item.end.strftime(" - %H:%M")
+            stamp += " · " + self.view_timezone
+        elif item.time_unknown:
+            stamp += " · Время не указано"
+        heading = QLabel(kind + " · " + state)
+        heading.setTextFormat(Qt.TextFormat.PlainText)
+        heading.setWordWrap(True)
+        heading_color=V.SUB if item.status=="cancelled" or item.time_unknown else V.ALERT if item.status=="unconfirmed" else V.BRAND
+        heading.setStyleSheet("font:700 18px '"+V.family()+"';color:"+heading_color+";padding:8px;")
+        layout.addWidget(heading)
+        warning = "! Совпадение начала" if item.id in self._conflicts else ""
+        number=self.schedule.numbers.get(str(item.case_ref),"")
+        if number and item.source=="court":
+            title=title.removeprefix(number+" · ")
+        info.setPlainText("\n\n".join(x for x in (stamp, title, number, place(item), warning, item.notes) if x))
         layout.addWidget(info)
         if self._board_directory:
             from .commercial_board_directory_ui import board_directory_action, MSK
@@ -814,8 +1004,21 @@ class InternalCalendarView(QWidget):
                 board.setToolTip(action[1])
                 board.clicked.connect(lambda:self.boardDirectoryRequested.emit(item))
                 layout.addWidget(board)
+        if warning:
+            instant=item.start.astimezone(UTC).replace(second=0,microsecond=0)
+            group=[e.id for e in self._projection.scheduled if e.id in self._conflicts and
+                   e.start.astimezone(UTC).replace(second=0,microsecond=0)==instant]
+            nav=QHBoxLayout()
+            for step,text in ((-1,"Предыдущее совпадение"),(1,"Следующее совпадение")):
+                button=QPushButton(text)
+                key=group[(group.index(item.id)+step)%len(group)]
+                button.clicked.connect(lambda _,k=key:(chosen.append(k),d.accept()))
+                nav.addWidget(button)
+            layout.addLayout(nav)
         close=QPushButton("Закрыть");close.clicked.connect(d.accept);layout.addWidget(close)
         geometry=self.screen().availableGeometry() if self.screen() else None
         d.resize(min(500,geometry.width()-30) if geometry else 500,
                  min(400,geometry.height()-50) if geometry else 400)
         d.exec()
+        d.deleteLater()
+        return chosen[0] if chosen else None

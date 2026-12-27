@@ -46,6 +46,8 @@ class _ReportWorker(QThread):
             db = Database(self.path)
             operation = diag.email_envelope if self.by_mail else diag.submit
             self.outcome = (True, operation(db, self.preview, consent=True))
+        except diag.SupportSendError as ex:
+            self.outcome = (False, ex.code)
         except Exception:
             # Never render an exception that might contain paths, credentials or URLs.
             self.outcome = (False, None)
@@ -233,8 +235,9 @@ class SupportReportDialog(QDialog):
         worker.deleteLater()
         self.worker = None
         if not ok:
-            self.status.setText("Сервер не подтвердил отчёт. Проверьте вход и связь; "
-                                "для повтора сохранён тот же номер отчёта.")
+            code = result if isinstance(result, str) and result in diag.SEND_FAILURES else "unconfirmed"
+            self.status.setText(diag.SEND_FAILURES[code] +
+                " Для повтора в том же сеансе сохранён прежний номер отчёта.")
         elif by_mail:
             # An envelope is a time-limited, account-bound ticket. It is not mailed
             # by CourtMonitor, and must be saved only at the user's chosen destination.

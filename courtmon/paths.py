@@ -147,9 +147,55 @@ def db_path() -> Path:
 _root_cache = {}
 
 
+class CasesRootUnavailable(OSError):
+    """The commercial profile's case-material location is not available."""
+
+    def __init__(self):
+        super().__init__("Папка материалов дел недоступна или её настройку не удалось прочитать. "
+                         "Проверьте диск и папку в настройках. Прежняя папка не заменена.")
+
+
+def configured_cases_directory(value):
+    """Explicit commercial choice; never create a missing configured directory."""
+    try:
+        if not isinstance(value, str) or not value.strip():
+            raise CasesRootUnavailable()
+        p = Path(value.strip())
+        if not p.is_absolute() or not p.is_dir():
+            raise CasesRootUnavailable()
+        return p
+    except (OSError, ValueError, TypeError):
+        raise CasesRootUnavailable() from None
+
+
+def _commercial_cases_root() -> Path:
+    import sqlite3
+    from contextlib import closing
+    try:
+        # A failed settings read is different from a deliberately empty setting.
+        # Read-only URI: never create an empty replacement SQLite database.
+        uri = db_path().resolve(strict=True).as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=5)) as con:
+            row = con.execute("SELECT value FROM settings WHERE key = 'cases_dir'").fetchone()
+        if row is not None and not isinstance(row[0], str):
+            raise CasesRootUnavailable()
+        custom = row[0].strip() if row is not None else ""
+        if custom:
+            return configured_cases_directory(custom)
+        p = app_dir() / "Дела"
+        p.mkdir(parents=True, exist_ok=True)
+        return p
+    except (OSError, sqlite3.Error, ValueError, TypeError):
+        raise CasesRootUnavailable() from None
+
+
 def cases_root() -> Path:
     """Папка для дел: из настроек (например, папка внутри OneDrive) или «Документы\Мониторинг дел\Дела».
     Значение запоминается на минуту (при сборке снимка для телефона и отчётов оно нужно для каждого дела)."""
+    from .product_scope import commercial
+    if commercial():
+        # Do not keep a stale commercial location after the disk/path changes.
+        return _commercial_cases_root()
     import time
     key = str(db_path())
     hit = _root_cache.get(key)

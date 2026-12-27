@@ -154,6 +154,10 @@ class CalendarViewTests(unittest.TestCase):
         v=self.view
         with patch("courtmon.calendar_sync.collect_internal",return_value=self.court) as collector:
             v.navigate(1);v.navigate(-1)
+            # B+C month navigation targets the first. Restore the fixture day
+            # explicitly before testing the rejected snapshot and split.
+            self.assertEqual(v.anchor,DAY.replace(day=1))
+            v.set_date(DAY)
             v.mode.setCurrentIndex(v.mode.findData("day"))
             collector.assert_not_called()
             self.assertTrue(v.refresh_court(object()))

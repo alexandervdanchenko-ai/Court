@@ -35,6 +35,23 @@ class LocalPreview:
 LOCAL_FORMAT = "courtmon-support-local/1"
 
 
+# Fixed local UI labels. Never derive them from a server body or exception.
+SEND_FAILURES = {
+    "sign_in": "Для отправки войдите в личный аккаунт и проверьте лицензию.",
+    "session_changed": "Сеанс изменился. Для нового сеанса сформируйте новый отчёт.",
+    "unavailable": "Отправка отчётов сейчас недоступна на сервере. Повторите позже.",
+    "network": "Нет связи с сервером. Проверьте подключение к интернету и повторите отправку.",
+    "rate_limit": "Слишком много попыток. Повторите отправку позже.",
+    "unconfirmed": "Сервер не подтвердил отчёт. Повторите отправку позже.",
+}
+
+
+class SupportSendError(ValueError):
+    def __init__(self, code):
+        self.code = code if code in SEND_FAILURES else "unconfirmed"
+        super().__init__(SEND_FAILURES[self.code])
+
+
 def _digest(token):
     return hashlib.sha256(token.encode("ascii")).hexdigest()
 
@@ -126,9 +143,11 @@ def _send(db,preview,consent,mail=False):
     if not isinstance(preview,Preview) or not lic.COMMERCIAL_BUILD:
         raise ValueError("Отчёт недоступен.")
     token=lic._secure_account_token(db)
-    if (not token or not hmac.compare_digest(_digest(token),preview.session_digest)
+    if not token:
+        raise SupportSendError("sign_in")
+    if (not hmac.compare_digest(_digest(token),preview.session_digest)
             or lic.install_id(db)!=preview.install_id):
-        raise ValueError("Аккаунт изменился. Создайте новый отчёт.")
+        raise SupportSendError("session_changed")
     try:
         body=json.loads(preview.text)
         if set(body)!={"client_report_id","app_version","build","os","os_build","events","consent"} or body["consent"] is not True:
@@ -141,25 +160,36 @@ def _send(db,preview,consent,mail=False):
     except (ValueError,TypeError,AttributeError,KeyError):
         raise ValueError("Некорректное содержание отчёта.") from None
     endpoint="/api/account/desktop/support/"+("mail-ticket" if mail else "reports")
+    from requests.exceptions import ConnectionError, Timeout
     try:
         status,data=lic._account_post(db,endpoint,{"install_id":preview.install_id,"report":body},token)
+    except (ConnectionError, Timeout):
+        raise SupportSendError("network") from None
     except Exception:
-        raise ValueError("Сервер недоступен. Повторите отправку того же отчёта.") from None
-    if status!=200:
-        raise ValueError("Сервер не принял отчёт. Проверьте вход или повторите позже.")
-    if not isinstance(data,dict) or data.get("report")!=body:
-        raise ValueError("Сервер не подтвердил точное содержание отчёта.")
+        raise SupportSendError("unconfirmed") from None
+    if type(status) is not int or status != 200:
+        code = {401:"sign_in", 403:"unavailable", 404:"unavailable", 405:"unavailable",
+                429:"rate_limit"}.get(status, "unconfirmed") if type(status) is int else "unconfirmed"
+        raise SupportSendError(code)
+    try:
+        # Strict JSON comparison also distinguishes true from 1, unlike Python
+        # dict equality. A malformed acknowledgment can never report success.
+        if (not isinstance(data,dict) or json.dumps(data.get("report"),sort_keys=True,allow_nan=False)
+                != json.dumps(body,sort_keys=True,allow_nan=False)):
+            raise ValueError()
+    except (ValueError,TypeError,RecursionError):
+        raise SupportSendError("unconfirmed") from None
     if mail:
         ticket=data.get("ticket")
         if not isinstance(ticket,str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}",ticket):
-            raise ValueError("Не получен номер обращения.")
+            raise SupportSendError("unconfirmed")
         return {"ticket":ticket,"report":body}
     try:
         ack=data["report_id"]
         if str(uuid.UUID(ack))!=ack or uuid.UUID(ack).version!=4:
             raise ValueError()
     except (ValueError,TypeError,AttributeError,KeyError):
-        raise ValueError("Сервер не подтвердил номер обращения.") from None
+        raise SupportSendError("unconfirmed") from None
     return ack
 
 

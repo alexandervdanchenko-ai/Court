@@ -1,4 +1,5 @@
 """Вкладка «Настройки»: Telegram-бот, расписание, уведомления, автозапуск."""
+import sqlite3
 from pathlib import Path
 
 from PySide6.QtCore import Qt, QUrl
@@ -10,7 +11,8 @@ from PySide6.QtWidgets import (
 
 from . import __version__
 from . import blocks as BLK
-from .paths import app_dir, cases_root
+from .paths import (app_dir, cases_root, CasesRootUnavailable,
+                    configured_cases_directory)
 from .service import autostart_enabled, set_autostart, setting
 from .settings_layout import help_label
 
@@ -209,17 +211,40 @@ class SettingsTab(QWidget):
 
         # --- папка для дел ---
         g5 = QGroupBox("Материалы дел"); f5 = QFormLayout(g5)
-        self.cases_dir = QLineEdit(db.get_setting("cases_dir", "") or str(cases_root()))
+        from .product_scope import commercial
+        saved_cases_dir = effective_cases_dir = root_error = ""
+        try:
+            saved_cases_dir = db.get_setting("cases_dir", "")
+            if commercial() and not isinstance(saved_cases_dir, str):
+                raise CasesRootUnavailable()
+            effective_cases_dir = str(cases_root())
+        except (sqlite3.Error, OSError, UnicodeError):
+            if not commercial():
+                raise
+            # Unknown is not a blank setting. Do not retry via folder suggestions.
+            if not isinstance(saved_cases_dir, str):
+                saved_cases_dir = ""
+            root_error = str(CasesRootUnavailable())
+        self.cases_dir = QLineEdit(saved_cases_dir or effective_cases_dir)
+        self._cases_dir_initial = self.cases_dir.text().strip()
         bd = QPushButton("Обзор…"); bd.clicked.connect(self.browse_cases_dir)
         dh = QHBoxLayout(); dh.addWidget(self.cases_dir); dh.addWidget(bd)
         f5.addRow("Папка для дел:", dh)
+        self._cases_dir_warning = None
+        if root_error:
+            self._cases_dir_warning = QLabel(root_error)
+            self._cases_dir_warning.setWordWrap(True)
+            f5.addRow("", self._cases_dir_warning)
         f5.addRow("", help_label("Акты сохраняются в выбранную папку; OneDrive отправляет их в облако.", "Укажите папку внутри OneDrive (например, «C:\\Users\\…\\OneDrive\\Дела»): судебные акты будут "
                              "сохраняться туда и синхронизироваться с облаком. Для отдельного дела можно указать "
                              "собственную папку в его карточке («Папка дела»)."))
         from . import folders as _FD
         cr = db.get_setting("case_roots", "")
-        if not cr:                    # предложение: корни, в которых уже лежат привязанные папки дел
-            cr = "\n".join(r for r in _FD.roots(db) if not _FD.is_service(r))
+        if not cr and not root_error:  # предложение: корни, в которых уже лежат привязанные папки дел
+            try:
+                cr = "\n".join(r for r in _FD.roots(db) if not _FD.is_service(r))
+            except CasesRootUnavailable:
+                cr = ""
         self.case_roots = QPlainTextEdit(cr)
         self.case_roots.setMaximumHeight(70)
         self.case_roots.setPlaceholderText("C:\\Users\\…\\OneDrive\\001 ДЕЛА — по одной папке в строке")
@@ -571,7 +596,18 @@ class SettingsTab(QWidget):
         # --- резервные копии ---
         from . import backup
         g7 = QGroupBox("Резервные копии базы"); f7 = QFormLayout(g7)
-        self.backup_dir = QLineEdit(db.get_setting("backup_dir", "") or str(backup.backup_dir(db)))
+        from .product_scope import commercial
+        if commercial():
+            try:
+                backup_display = backup.read_backup_setting(db.path)
+                if not backup_display.strip():
+                    backup_display = str(backup.backup_dir(db))
+            except backup.BackupDestinationUnavailable:
+                backup_display = ""
+        else:
+            backup_display = db.get_setting("backup_dir", "") or str(backup.backup_dir(db))
+        self.backup_dir = QLineEdit(backup_display)
+        self._initial_backup_display = backup_display
         bdb = QPushButton("Обзор…"); bdb.clicked.connect(self.browse_backup_dir)
         bdh = QHBoxLayout(); bdh.addWidget(self.backup_dir); bdh.addWidget(bdb)
         f7.addRow("Папка для копий:", bdh)
@@ -582,7 +618,7 @@ class SettingsTab(QWidget):
         b_now = QPushButton("Сделать копию сейчас"); b_now.clicked.connect(lambda: (self.svc.backup_now(), self._backup_info()))
         b_res = QPushButton("Восстановить из копии…"); b_res.clicked.connect(self.restore_backup)
         b_open = QPushButton("Открыть папку копий")
-        b_open.clicked.connect(lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(backup.backup_dir(self.db)))))
+        b_open.clicked.connect(self._open_backup_folder)
         kb.addWidget(b_now); kb.addWidget(b_res); kb.addWidget(b_open); kb.addStretch()
         f7.addRow("", kb)
         self.backup_label = QLabel(""); f7.addRow("Последние копии:", self.backup_label)
@@ -750,11 +786,11 @@ class SettingsTab(QWidget):
             f4.addRow("", rb)
         self._pages["look"].addWidget(g4)
 
-        info = QLabel(f"<b>Мониторинг судебных дел</b>, версия {__version__}<br>"
-                      f"Рабочая папка: {app_dir()}<br>Папки дел и судебные акты: {cases_root()}<br>"
-                      "Все сведения хранятся только на этом компьютере; для резервной копии скопируйте рабочую папку.")
-        info.setTextFormat(Qt.RichText); info.setWordWrap(True)
-        self._pages["look"].addWidget(info)
+        self._settings_home = str(app_dir())
+        self._paths_info = QLabel()
+        self._paths_info.setTextFormat(Qt.RichText); self._paths_info.setWordWrap(True)
+        self._update_paths_info(effective_cases_dir or root_error)
+        self._pages["look"].addWidget(self._paths_info)
         if LIC.COMMERCIAL_BUILD:
             from .offline_help import user_guide_button
             help_button = user_guide_button(self.window())
@@ -1014,7 +1050,12 @@ class SettingsTab(QWidget):
             return
         try:
             from . import backup
-            backup.make_backup(backup.backup_dir(self.db), note="перед подключением синхронизации")
+            from .product_scope import commercial
+            if commercial():
+                backup.make_backup(backup.backup_dir(self.db), note="перед подключением синхронизации",
+                                   require_existing=True)
+            else:
+                backup.make_backup(backup.backup_dir(self.db), note="перед подключением синхронизации")
         except Exception as ex:  # noqa
             if QMessageBox.question(self, "Совместная работа", f"Не удалось сохранить резервную копию: {ex}\n"
                                     "Подключить без резервной копии?") != QMessageBox.Yes:
@@ -1318,8 +1359,22 @@ class SettingsTab(QWidget):
 
     def _backup_info(self):
         from . import backup
-        items = backup.list_backups(backup.backup_dir(self.db))[:3]
+        try:
+            items = backup.list_backups(backup.backup_dir(self.db))[:3]
+        except backup.BackupDestinationUnavailable as ex:
+            self.backup_label.setText(str(ex))
+            self.backup_label.setWordWrap(True)
+            return
         self.backup_label.setText("; ".join(f"{t:%d.%m.%Y %H:%M}" for _f, t in items) or "копий ещё нет")
+
+    def _open_backup_folder(self):
+        from . import backup
+        try:
+            folder = backup.backup_dir(self.db)
+        except backup.BackupDestinationUnavailable as ex:
+            QMessageBox.warning(self, "Резервные копии", str(ex))
+            return
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(folder)))
 
     def measure_load(self):
         """Замер в фоне (1 секунда): память и процессор программы, окна браузера, копии для Claude Desktop;
@@ -1364,15 +1419,30 @@ class SettingsTab(QWidget):
         from PySide6.QtWidgets import QFileDialog
         d = QFileDialog.getExistingDirectory(self, "Папка для резервных копий", self.backup_dir.text())
         if d:
+            from .product_scope import commercial
+            if commercial():
+                from . import backup
+                try:
+                    backup.configured_backup_path(d)
+                    backup.read_backup_setting(self.db.path)
+                except backup.BackupDestinationUnavailable as ex:
+                    QMessageBox.warning(self, "Резервные копии", str(ex))
+                    return
             self.backup_dir.setText(d)
             self.db.set_setting("backup_dir", d)
+            self._initial_backup_display = d
             self._backup_info()
 
     def restore_backup(self):
         from pathlib import Path
         from PySide6.QtWidgets import QFileDialog
         from . import backup
-        path, _ = QFileDialog.getOpenFileName(self, "Восстановить базу из копии", str(backup.backup_dir(self.db)),
+        try:
+            folder = str(backup.backup_dir(self.db))
+        except backup.BackupDestinationUnavailable as ex:
+            QMessageBox.warning(self, "Резервные копии", str(ex))
+            return
+        path, _ = QFileDialog.getOpenFileName(self, "Восстановить базу из копии", folder,
                                               "Копии базы (*.db)")
         if not path:
             return
@@ -1532,6 +1602,13 @@ class SettingsTab(QWidget):
             if d not in lines:
                 lines.append(str(Path(d)))
             self.case_roots.setPlainText("\n".join(lines))
+
+    def _update_paths_info(self, location):
+        from html import escape
+        self._paths_info.setText(
+            f"<b>Мониторинг судебных дел</b>, версия {__version__}<br>"
+            f"Рабочая папка: {escape(self._settings_home)}<br>Папки дел и судебные акты: {escape(location)}<br>"
+            "Все сведения хранятся только на этом компьютере; для резервной копии скопируйте рабочую папку.")
 
     def browse_cases_dir(self):
         from PySide6.QtWidgets import QFileDialog
@@ -1824,12 +1901,29 @@ class SettingsTab(QWidget):
     def _save_impl(self):
         from .service import parse_times
         from . import telegram_channel
+        from .product_scope import commercial
+        cases_changed = commercial() and self.cases_dir.text().strip() != self._cases_dir_initial
+        if commercial() and cases_changed:
+            try:
+                configured_cases_directory(self.cases_dir.text())
+            except CasesRootUnavailable as ex:
+                QMessageBox.warning(self, "Папка материалов дел", str(ex))
+                return
         if self.tg_sync_on.isChecked() and not telegram_channel.CHAT_RE.fullmatch(self.tg_sync_chat.text().strip()):
             QMessageBox.warning(self, "Telegram-резерв", "Укажите положительный числовой ID приватного чата Telegram.")
             return
         if not parse_times(self.check_times.text()) and self.check_times.text().strip():
             QMessageBox.warning(self, "Проверьте", "Время проверок укажите через запятую, например: 07:30, 13:00, 18:00")
             return
+        from .product_scope import commercial
+        if commercial() and self.backup_dir.text().strip() != self._initial_backup_display.strip():
+            from . import backup
+            try:
+                backup.read_backup_setting(self.db.path)
+                backup.configured_backup_path(self.backup_dir.text().strip())
+            except backup.BackupDestinationUnavailable as ex:
+                QMessageBox.warning(self, "Резервные копии", str(ex))
+                return
         self.db.set_setting("check_times", ", ".join(parse_times(self.check_times.text())))
         self.db.set_setting("summary_time", (parse_times(self.summary_time.text()) or ["08:00"])[0])
         self.db.set_setting("summary_enabled", "1" if self.summary_on.isChecked() else "0")
@@ -1849,8 +1943,12 @@ class SettingsTab(QWidget):
         self.db.set_setting("browser_engine", self.browser_engine.currentData())
         from . import cdp as _cdp
         _cdp.set_engine(self.browser_engine.currentData())
-        if self.backup_dir.text().strip():
+        if self.backup_dir.text().strip() and (not commercial() or
+                self.backup_dir.text().strip() != self._initial_backup_display.strip()):
             self.db.set_setting("backup_dir", self.backup_dir.text().strip())
+            if commercial():
+                self._initial_backup_display = self.backup_dir.text().strip()
+                self._backup_info()
         self._cal_save()
         self.db.set_setting("gas_enabled", "1" if self.gas_on.isChecked() else "0")
         self.db.set_setting("gas_interval", self.gas_interval.text().strip() or "30")
@@ -1868,7 +1966,15 @@ class SettingsTab(QWidget):
         self.db.set_setting("mos_role", self.mos_role.currentText().strip() or "Частное лицо")
         self.db.set_setting("gas_autologin", "1" if self.gas_auto.isChecked() else "0")
         self.db.set_setting("browser_path", self.browser_path.text().strip())
-        self.db.set_setting("cases_dir", self.cases_dir.text().strip())
+        # A missing/unreadable location is not permission to reset the setting.
+        if not commercial() or cases_changed:
+            self.db.set_setting("cases_dir", self.cases_dir.text().strip())
+            self._cases_dir_initial = self.cases_dir.text().strip()
+            if cases_changed:
+                if self._cases_dir_warning is not None:
+                    self._cases_dir_warning.clear()
+                    self._cases_dir_warning.hide()
+                self._update_paths_info(self._cases_dir_initial)
         self.db.set_setting("case_roots", "\n".join(x.strip() for x in self.case_roots.toPlainText().splitlines() if x.strip()))
         self.db.set_setting("acts_to_inbox", "1" if self.acts_inbox.isChecked() else "0")
         self.db.set_setting("inbox_autosort", "1" if self.inbox_auto.isChecked() else "0")

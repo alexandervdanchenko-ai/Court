@@ -100,6 +100,8 @@ def open_url(url, db=None):
     url = with_scheme(url)
     if not is_web(url):
         return False
+    from .sudrf import canonical_card_url
+    url = canonical_card_url(url) or url
     path, _ = resolve(db)
     if path:
         try:

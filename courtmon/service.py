@@ -34,7 +34,8 @@ DEFAULTS = {
 
 
 def setting(db, key):
-    return db.get_setting(key, DEFAULTS.get(key, ""))
+    default = "0" if key == "close_to_tray" and lic.COMMERCIAL_BUILD else DEFAULTS.get(key, "")
+    return db.get_setting(key, default)
 
 
 def parse_times(s):
@@ -1488,7 +1489,10 @@ class Service(QObject):
                     self.status.emit(f"Резервная копия базы сохранена: {p.name}")
             except Exception as ex:  # noqa
                 botmod.log(f"Резервная копия: {ex}")
-                self.status.emit("Не удалось сохранить ежедневную резервную копию. Повторим позже.")
+                if isinstance(ex, backup.BackupDestinationUnavailable):
+                    self.status.emit(f"Ежедневная копия не сохранена: {ex}")
+                else:
+                    self.status.emit("Не удалось сохранить ежедневную резервную копию. Повторим позже.")
             finally:
                 if worker_db is not None:
                     worker_db.conn.close()
@@ -1498,11 +1502,18 @@ class Service(QObject):
     def backup_now(self, note=""):
         """Резервная копия базы в фоне; результат — в строке состояния."""
         from . import backup
-        folder = backup.backup_dir(self.db)
+        try:
+            folder = backup.backup_dir(self.db)
+        except backup.BackupDestinationUnavailable as ex:
+            self.status.emit(f"Не удалось сохранить резервную копию базы: {ex}")
+            return
 
         def work():
             try:
-                p = backup.make_backup(folder, note=note)
+                if lic.COMMERCIAL_BUILD:
+                    p = backup.make_backup(folder, note=note, require_existing=True)
+                else:
+                    p = backup.make_backup(folder, note=note)
                 self.status.emit(f"Резервная копия базы сохранена: {p.name}")
             except Exception as ex:  # noqa
                 botmod.log(f"Резервная копия: {ex}")

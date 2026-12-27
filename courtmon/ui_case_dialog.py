@@ -331,7 +331,12 @@ class CaseDialog(QDialog):
         rep.setToolTip("Все сведения по всем инстанциям, общая хронология и тексты сохранённых судебных актов — в одном документе")
         parties = QPushButton("Стороны спора…"); parties.clicked.connect(self.open_parties)
         parties.setToolTip("Сведения об участниках для искового заявления (ст. 131 ГПК РФ) и форм подачи документов")
-        top.addWidget(rep); top.addWidget(parties); top.addStretch()
+        top.addWidget(rep); top.addWidget(parties)
+        from .build_config import COMMERCIAL_BUILD
+        if COMMERCIAL_BUILD:
+            clients = QPushButton("Клиенты…"); clients.clicked.connect(self.open_clients)
+            top.addWidget(clients)
+        top.addStretch()
         v.addLayout(top)
         self.browser = QTextBrowser(); self.browser.setOpenLinks(False)
         from PySide6.QtGui import QTextOption, QTextTable, QTextLength
@@ -353,6 +358,12 @@ class CaseDialog(QDialog):
         from .ui_case_parties import PartiesWindow
         from .ui_windows import show_window
         show_window(PartiesWindow(self.db, self._case_id, self.window()), key=("parties", self._case_id))
+
+    def open_clients(self):
+        from .ui_client_directory_integration import open_case_clients
+        cid = self._case_id
+        if cid is not None:
+            open_case_clients(self, self.db, cid, source_current=lambda: self.isVisible() and self._case_id == cid)
 
     def _open_link(self, url):
         from .browser import open_link
@@ -559,9 +570,11 @@ class CaseDialog(QDialog):
 
     # ---------- загрузка с сайта ----------
     def fetch(self):
+        from . import sudrf
         if not self.fetch_btn.isEnabled() or self._kad_ticket is not None:
             return
         url = self.url.text().strip() or (self.smart.text().strip() if self.smart.text().startswith("http") else "")
+        url = sudrf.canonical_card_url(url) or url
         court_id = self.court.currentData()
         court = self.db.court(court_id) if court_id else None
         uid = K.normalize_uid(self.uid.text())
@@ -816,8 +829,13 @@ class CaseDialog(QDialog):
 
     def browse_folder(self):
         from PySide6.QtWidgets import QFileDialog
-        from .paths import cases_root
-        d = QFileDialog.getExistingDirectory(self, "Папка дела", self.folder.text() or str(cases_root()))
+        from .paths import cases_root, CasesRootUnavailable
+        try:
+            start = self.folder.text() or str(cases_root())
+        except CasesRootUnavailable as ex:
+            QMessageBox.warning(self, "Папка дела", str(ex))
+            return
+        d = QFileDialog.getExistingDirectory(self, "Папка дела", start)
         if d:
             self.folder.setText(d)
 
@@ -851,10 +869,15 @@ class CaseDialog(QDialog):
     def add_folder(self):
         """Привязать к делу ещё одну папку (первая становится основной)."""
         from PySide6.QtWidgets import QFileDialog
-        from .paths import cases_root
+        from .paths import cases_root, CasesRootUnavailable
         if self._case_id is None:
             return
-        d = QFileDialog.getExistingDirectory(self, "Добавить папку дела", self.folder.text() or str(cases_root()))
+        try:
+            start = self.folder.text() or str(cases_root())
+        except CasesRootUnavailable as ex:
+            QMessageBox.warning(self, "Папка дела", str(ex))
+            return
+        d = QFileDialog.getExistingDirectory(self, "Добавить папку дела", start)
         if not d:
             return
         self.db.add_case_folder(self._case_id, d)
@@ -1017,7 +1040,9 @@ class CaseDialog(QDialog):
             self.hint.setText(denied_message)
 
     def _accept_fields(self, admission):
+        from . import sudrf
         url = self.url.text().strip()
+        url = sudrf.canonical_card_url(url) or url
         court_id = self.court.currentData()
         if court_id is None:
             idx = self.court.findText(self.court.currentText())

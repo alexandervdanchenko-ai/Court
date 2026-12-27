@@ -78,6 +78,10 @@ class PartiesWindow(QDialog):
         self.form.addRow("Процессуальное положение:", self.role)
         self.form.addRow("Вид лица:", self.kind)
         self.form.addRow("", self.client)
+        from .build_config import COMMERCIAL_BUILD
+        if COMMERCIAL_BUILD:
+            b_client = QPushButton("Карточка клиента…"); b_client.clicked.connect(self.open_client_card)
+            self.form.addRow("", b_client)
         compact_labels = {"passport_issued": "Паспорт: выдача и код",
                           "driver_license": "Вод. удостоверение: серия и №",
                           "vehicle_cert": "СТС: серия и номер"}
@@ -182,6 +186,7 @@ class PartiesWindow(QDialog):
         self.role_filter.setCurrentIndex(max(0, self.role_filter.findData(selected_role)))
         self.role_filter.blockSignals(False)
         self._draw(select)
+        self._notify_clients()
 
     def _filter_changed(self, *_):
         if self._loading:
@@ -243,6 +248,7 @@ class PartiesWindow(QDialog):
             return
         self.current = target
         self._fill(P.get(self.db, self.current) if self.current else None)
+        self._notify_clients()
 
     def _fill(self, p):
         self._loading = True
@@ -355,6 +361,20 @@ class PartiesWindow(QDialog):
                                 + ("" if n else " Все строки уже импортированы или сведения скрыты на сайте.")
                                 + "\\nРанее внесённые реквизиты не объединяются по имени и не перезаписываются. "
                                   "Доверителя отметьте вручную.")
+
+    def _notify_clients(self):
+        from .build_config import COMMERCIAL_BUILD
+        if COMMERCIAL_BUILD:
+            from .ui_client_directory_integration import notify_clients
+            notify_clients(self, self.db)
+
+    def open_client_card(self):
+        if self._dirty or self.current is None or not self.client.isChecked():
+            QMessageBox.information(self, "Клиенты", "Отметьте доверителя и сохраните выбранную роль."); return
+        from .ui_client_directory_integration import open_case_clients
+        pid, cid = self.current, self.case_id
+        open_case_clients(self, self.db, cid, party_id=pid,
+                          source_current=lambda: self.isVisible() and self.case_id == cid and self.current == pid)
 
     def copy_one(self):
         if self.current is None:

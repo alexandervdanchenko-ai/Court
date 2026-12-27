@@ -192,6 +192,9 @@ def begin(w, action, callback, *, allowed=None, automatic=False, launch=None):
                 or getattr(w, "_quit", False) or getattr(w, "_handover", False)
                 or updater.commercial_current_matches() is not True):
             return False
+        registry = getattr(w, "client_registry", None)
+        if registry is not None and registry.has_editing():
+            return False
         if w.svc.busy() is not False or _gui_work_idle(w, allowed) is not True:
             return False
         if automatic and getattr(w, "_lazy_tabs", {}).get("settings") is w.tabs.currentWidget():
@@ -216,6 +219,9 @@ def begin(w, action, callback, *, allowed=None, automatic=False, launch=None):
             pass
         return False
     try:
+        registry = getattr(w, "client_registry", None)
+        if registry is not None:
+            registry.invalidate_all()
         w._commercial_switch = Switch(w, token, action, callback, allowed, launch, automatic)
     except Exception:
         try:

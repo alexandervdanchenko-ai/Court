@@ -86,3 +86,53 @@ def test_network_failure_does_not_disclose_error_or_token(env):
     with pytest.raises(ValueError) as error:
         diag.submit(db,preview,True)
     assert token[0] not in str(error.value)
+
+
+@pytest.mark.parametrize("status,code",[(401,"sign_in"),(403,"unavailable"),(404,"unavailable"),
+                                        (405,"unavailable"),(429,"rate_limit"),(500,"unconfirmed"),
+                                        (200.0,"unconfirmed"),(None,"unconfirmed")])
+def test_send_failure_uses_only_fixed_reason_and_retains_preview(env,status,code):
+    db,_,calls,lic=env
+    preview=prepare(db,[{"component":"unknown","code":"unknown","count":1}])
+    text=preview.text
+    lic._account_post=lambda *args: (status,{"error":"private path and response marker"})
+    with pytest.raises(diag.SupportSendError) as error:
+        diag.submit(db,preview,True)
+    assert error.value.code==code and str(error.value)==diag.SEND_FAILURES[code]
+    assert preview.text==text and not calls
+
+
+def test_network_and_malformed_ack_have_distinct_safe_reasons(env):
+    from requests.exceptions import Timeout, ConnectionError
+    db,_,_,lic=env
+    preview=prepare(db)
+    def fail(exception):
+        def post(*args): raise exception("private path and token marker")
+        return post
+    for exception,code in ((Timeout,"network"),(ConnectionError,"network"),(ValueError,"unconfirmed")):
+        lic._account_post=fail(exception)
+        with pytest.raises(diag.SupportSendError) as error:
+            diag.submit(db,preview,True)
+        assert error.value.code==code and "marker" not in str(error.value)
+    bad=json.loads(preview.text)
+    bad["events"][0]["count"]=True  # Python equality is not exact JSON identity.
+    for result in ({"report_id":str(uuid.uuid4()),"report":bad},
+                   {"report_id":"not-an-id","report":json.loads(preview.text)},None):
+        lic._account_post=lambda *args: (200,result)
+        with pytest.raises(diag.SupportSendError) as error:
+            diag.submit(db,preview,True)
+        assert error.value.code=="unconfirmed"
+
+
+def test_offline_preview_remains_bound_no_send_on_new_session(env):
+    db,token,calls,_=env
+    preview=prepare(db)
+    token[0]=""
+    with pytest.raises(diag.SupportSendError) as error:
+        diag.submit(db,preview,True)
+    assert error.value.code=="sign_in" and not calls
+    token[0]="b"*43
+    with pytest.raises(diag.SupportSendError) as error:
+        diag.submit(db,preview,True)
+    assert error.value.code=="session_changed" and not calls
+    assert json.loads(preview.text)["client_report_id"]

@@ -287,3 +287,34 @@ def test_personal_edition_remote_result_and_save_unchanged(scenario, monkeypatch
     s.dialog.accepted.connect(lambda: admissions.append((s.active(), s.db.save_case(s.dialog.result_data))))
     s.dialog._accept()
     assert s.count_cases() == 1 and admissions[0][0] == 0
+
+def test_escaped_composite_sudrf_dialog_fetch_canonicalizes_actual_dispatch(scenario):
+    s = scenario
+    canonical = URL + "&case_uid=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee&delo_id=1540005"
+    escaped = canonical.replace("&", "&amp;")
+    assert sudrf.canonical_card_url(escaped) == canonical
+    s.dialog.url.setText(escaped)
+    start(s)  # worker replaced by fixture; never a network request
+    dispatched = s.calls[-1][1][0]
+    assert dispatched == canonical
+    assert "case_id=9999999999" in dispatched and "case_uid=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" in dispatched
+    s.dialog._fetched(None, "synthetic cancelled request")
+    assert s.count_cases() == 0
+
+
+def test_escaped_composite_sudrf_dialog_manual_save_canonicalizes_persisted_url(scenario):
+    s = scenario
+    canonical = URL + "&case_uid=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee&delo_id=1540005"
+    card = sudrf.CaseCard(url=canonical, number=NUMBER, court_name=COURT, info={})
+    court = s.db.ensure_court(canonical, card)
+    s.dialog.court.addItem(court["name"], court["id"])
+    s.dialog.court.setCurrentIndex(s.dialog.court.findData(court["id"]))
+    s.dialog.url.setText(canonical.replace("&", "&amp;"))
+    s.dialog.number.setText(NUMBER)
+    saved = []
+    s.dialog.accepted.connect(lambda: saved.append(s.db.save_case(s.dialog.result_data)))
+    s.dialog._accept()
+    assert len(saved) == 1
+    row = s.db.case(saved[0])
+    assert row["url"] == canonical
+    assert "case_id=9999999999" in row["url"] and "case_uid=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee" in row["url"]

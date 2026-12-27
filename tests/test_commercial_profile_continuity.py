@@ -53,6 +53,8 @@ def profile(tmp_path,key,monkeypatch):
     (personal/"home.txt").write_text(str(original),encoding="utf-8")
     (original/"sentinel").write_bytes(b"personal")
     home=tmp_path/"commercial"; home.mkdir()
+    # Explicitly selected destination must already exist for positive updates.
+    (home/"backups").mkdir()
     # Existing selected profile predates the durable marker; identify it before
     # testing migration, then exercise the normal same-channel update.
     pre=Database(home/"court_monitor.db")
@@ -207,4 +209,18 @@ def test_normal_updater_entrypoint_and_maintenance(profile,tmp_path,key,monkeypa
     finally:
         db.conn.close()
     assert install.verify_active_history(root)==new
+    unchanged(profile)
+
+
+def test_missing_selected_backup_dir_refuses_switch_without_fallback(profile,tmp_path,key):
+    root,old,home,*_=profile
+    selected=home/"backups"
+    selected.rmdir()
+    target,new=staged(tmp_path,key,42)
+    before={p.relative_to(home) for p in home.iterdir()}
+    with pytest.raises((backup.BackupDestinationUnavailable,install.InstallError)):
+        install.activate(target,root,old,41,checks())
+    assert install.verify_active_history(root)==old
+    assert not selected.exists()
+    assert {p.relative_to(home) for p in home.iterdir()}==before
     unchanged(profile)

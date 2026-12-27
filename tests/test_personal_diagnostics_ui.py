@@ -139,3 +139,50 @@ def test_cabinet_opens_only_fixed_public_url(env,monkeypatch):
     assert opened==["https://license.example.invalid/account"]
     assert not calls
     panel.close()
+
+
+@pytest.mark.parametrize("status,expected",[(401,"войдите"),(403,"недоступна"),(404,"недоступна"),
+                                              (405,"недоступна"),(429,"попыток"),(500,"не подтвердил")])
+def test_support_failure_message_retry_same_id(env,monkeypatch,status,expected):
+    app,db,calls=env
+    def reply(db_arg, endpoint, body, token):
+        calls.append(body)
+        return status,{"error":"private URL secret marker"}
+    monkeypatch.setattr(lic,"_account_post",reply)
+    dlg=SupportReportDialog(db)
+    dlg.prepare_report(); dlg.consent.setChecked(True)
+    initial=dlg.preview.text
+    for _ in range(2):
+        dlg._start(False); wait_done(app,dlg)
+        assert expected in dlg.status.text().lower()
+        assert "прежний номер отчёта" in dlg.status.text()
+        assert "secret marker" not in dlg.status.text()
+        assert dlg.preview.text==initial and dlg.send_button.isEnabled()
+    assert calls[0]==calls[1] and calls[0]["report"]["client_report_id"]==json.loads(initial)["client_report_id"]
+    dlg.close()
+
+
+def test_support_http_status_without_reading_proxy_body(monkeypatch):
+    import requests
+    class Response:
+        status_code=404
+        def json(self): raise ValueError("private proxy body")
+    class Session:
+        trust_env=True
+        def __enter__(self): return self
+        def __exit__(self,*args): pass
+        def post(self,url,**kwargs):
+            assert self.trust_env is False and kwargs["allow_redirects"] is False
+            return Response()
+    monkeypatch.setattr(requests,"Session",Session)
+    monkeypatch.setattr(lic,"server_url",lambda _:"https://support-fixture.invalid")
+    for code in (401,403,404,405,429):
+        Response.status_code=code
+        assert lic._account_post(None,"/api/account/desktop/support/reports",{},"a"*43)==(code,{})
+        assert lic._account_post(None,"/api/account/desktop/support/mail-ticket",{},"a"*43)==(code,{})
+    Response.status_code=404
+    with pytest.raises(ValueError):
+        lic._account_post(None,"/api/account/desktop/login",{})
+    Response.status_code=302
+    with pytest.raises(ValueError):
+        lic._account_post(None,"/api/account/desktop/support/reports",{},"a"*43)

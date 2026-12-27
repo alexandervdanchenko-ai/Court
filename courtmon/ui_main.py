@@ -202,7 +202,7 @@ def _calc_img():
 
 
 class CasesTab(QWidget):
-    def __init__(self, db, service, parent=None):
+    def __init__(self, db, service, parent=None, *, desktop=False):
         super().__init__(parent)
         self.db = db
         self.svc = service
@@ -304,7 +304,7 @@ class CasesTab(QWidget):
                                 "сворачивает и разворачивает её.")
         self.group_f.setCurrentIndex(max(0, self.group_f.findData(self.db.get_setting("cases_group_mode") or "none")))
         self.group_f.currentIndexChanged.connect(self._group_mode_changed)
-        compact_filters = theme.current() in ("fluent_light", "courtmonitor_light")
+        compact_filters = desktop or theme.current() in ("fluent_light", "courtmonitor_light")
         self.filter.setMinimumWidth(120 if compact_filters else 220)
         for cb in (self.cat, self.state_f, self.sort_f, self.group_f):
             cb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -388,6 +388,7 @@ class CasesTab(QWidget):
         self.money_bar.linkActivated.connect(lambda l: self.calculators())
         self.svc.greeting_status.connect(lambda m: self._status(m, 15000))
         self.money_bar.setContentsMargins(8, 2, 8, 4)
+        self.secondary_toolbar = tb2
         rl.addWidget(tb); rl.addWidget(tb2)
         if compact_filters:rl.addWidget(fl)
         else:rl.addLayout(fl)
@@ -440,7 +441,7 @@ class CasesTab(QWidget):
             tb2.setVisible(False)    # те же действия — на панели задач
             self.pane = pane
             if theme.is_branded():
-                compact_actions = theme.current() in ("fluent_light", "courtmonitor_light")
+                compact_actions = desktop or theme.current() in ("fluent_light", "courtmonitor_light")
                 preference = self.db.get_setting("pane_hidden")
                 hidden = preference == "1" or (compact_actions and preference != "0")
                 pane.frame.setVisible(not hidden)
@@ -479,6 +480,7 @@ class CasesTab(QWidget):
                 first = tb.actions()[0]
                 tb.insertAction(first, tg); tb.insertSeparator(first)
             self.table.itemSelectionChanged.connect(self.show_details)
+            self.table.itemSelectionChanged.connect(self._client_selection_changed)
         outer.addWidget(right)
         if hasattr(self, "_pane_layout"):
             self._layout_task_pane()
@@ -516,6 +518,11 @@ class CasesTab(QWidget):
         from . import resources as R
         with R.timed("Обновление реестра дел", slow=1.0):
             self._refresh()
+            if hasattr(self, "_desktop"):
+                self._desktop.updated()
+        registry = getattr(self.window(), "client_registry", None)
+        if registry is not None:
+            registry.recheck_all()
 
     def _refresh(self):
         from . import chains as CH
@@ -552,6 +559,9 @@ class CasesTab(QWidget):
             if not _registry_matches_text(c, groups_of, text):
                 continue
             rows.append(c)
+        desk = getattr(self, "_desktop", None)
+        if desk is not None:
+            rows = desk.filter_clients(rows, len(allc), near)
         writ_of = WR.state_many(self.db, rows)
         # дела одной цепочки — подряд, по инстанциям; цепочки — по ближайшему заседанию
         first = {}
@@ -857,6 +867,9 @@ class CasesTab(QWidget):
                                ("Анализ дела (Markdown, ИИ)", self.case_brief), ("План к заседанию", self.hearing_plan),
                                ("Стороны спора…", self.case_parties)):
                 m.addAction(text, slot)
+            from .build_config import COMMERCIAL_BUILD
+            if COMMERCIAL_BUILD:
+                m.addAction("Клиенты по делу…", self.case_clients)
             from . import casebrief as CB
             from . import inbox as IB
             c = self.db.case(cid)
@@ -1015,6 +1028,8 @@ class CasesTab(QWidget):
 
     # ---------- столбцы: выбор, порядок, ширина ----------
     def header_menu(self, pos):
+        if getattr(self, "_desk_compact", False):
+            self._desktop.standard(True)
         from PySide6.QtWidgets import QMenu
         m = QMenu(self)
         m.addSection("Столбцы")
@@ -1040,11 +1055,13 @@ class CasesTab(QWidget):
         self._save_header()
 
     def _save_header(self, *_):
-        if getattr(self, "_restoring", False):
+        if getattr(self, "_restoring", False) or getattr(self, "_desk_compact", False):
             return
         self._header_timer.start()
 
     def _save_header_now(self):
+        if getattr(self, "_desk_compact", False):
+            return
         state = bytes(self.table.horizontalHeader().saveState().toBase64()).decode()
         self.db.set_setting(HEADER_KEY, state)
 
@@ -1058,6 +1075,8 @@ class CasesTab(QWidget):
 
     def select_case(self, cid):
         """Выделить дело в реестре (при необходимости сбросив фильтры) и прокрутить к нему."""
+        if hasattr(self, "_desktop") and self._desktop.by_client:
+            self._desktop.mode(0)
         for attempt in range(2):
             for r in range(self.table.rowCount()):
                 it = self.table.item(r, 0)
@@ -1140,6 +1159,11 @@ class CasesTab(QWidget):
         if first is not None:
             self.table.selectRow(first)
 
+    def _client_selection_changed(self):
+        registry = getattr(self.window(), "client_registry", None)
+        if registry is not None:
+            registry.recheck_all()
+
     def current_id(self):
         r = self.table.currentRow()
         if r < 0 or self.table.isRowHidden(r):
@@ -1147,7 +1171,7 @@ class CasesTab(QWidget):
         it = self.table.item(r, 0)
         return it.data(Qt.UserRole) if it is not None else None
 
-    def add_case(self):
+    def add_case(self, *, focus_link=False):
         def save(d):
             cid = self.db.save_case(d.result_data)
             try:                                 # уверенно найденная папка дела привязывается сразу
@@ -1159,7 +1183,10 @@ class CasesTab(QWidget):
             if d.result_data["monitored"]:
                 self._check([cid])
         from .ui_case_dialog import CaseDialog
-        show_window(CaseDialog(self.db, parent=self), on_accept=save)
+        dialog = CaseDialog(self.db, parent=self)
+        show_window(dialog, on_accept=save)
+        if focus_link:
+            dialog.url.setFocus()
 
     def calculators(self):
         """Окно калькуляторов: компенсация по ст. 236 ТК РФ и рабочие дни по производственному календарю."""
@@ -1418,6 +1445,13 @@ class CasesTab(QWidget):
             QMessageBox.information(self, "Стороны спора", "Выберите дело в списке."); return
         from .ui_case_parties import PartiesWindow
         show_window(PartiesWindow(self.db, cid, self), key=("parties", cid))
+
+    def case_clients(self):
+        from .ui_client_directory_integration import open_case_clients
+        cid = self.current_id()
+        if cid is None:
+            QMessageBox.information(self, "Клиенты", "Выберите дело в списке."); return
+        open_case_clients(self, self.db, cid, source_current=lambda: self.current_id() == cid)
 
     def hearing_plan(self):
         """План подготовки к заседанию: действия по делу (из анализа ИИ и добавленные вручную)."""
@@ -2021,6 +2055,8 @@ class ChangesTab(QWidget):
                 self.table.setItem(r, col, it)
         self.table.setSortingEnabled(True)
         self.table.sortItems(0, Qt.DescendingOrder)
+        if hasattr(self, "_desktop"):
+            self._desktop.journal_updated()
 
 
 class LazyTab(QWidget):
@@ -2280,13 +2316,19 @@ class MainWindow(QMainWindow):
         self.svc.mos_status.connect(lambda t: self._remember("mos", t))
         self.svc.phonebook_status.connect(lambda t: self._remember("phonebook", t))
         from . import theme
-        compact_nav = theme.current() in ("fluent_light", "courtmonitor_light")
+        from . import license as LIC
+        if LIC.COMMERCIAL_BUILD:
+            from .ui_client_directory_integration import ClientDirectoryRegistry
+            self.client_registry = ClientDirectoryRegistry(self, db)
+        # The launcher's license preflight and show_normal remain authoritative.
+        desktop = LIC.COMMERCIAL_BUILD and LIC.ui_allowed(db)
+        compact_nav = desktop or theme.current() in ("fluent_light", "courtmonitor_light")
         if compact_nav:
             from .ui_compact_navigation import CompactTabs
             self.tabs = CompactTabs()
         else:
             self.tabs = QTabWidget()
-        self.cases_tab = CasesTab(db, self.svc)
+        self.cases_tab = CasesTab(db, self.svc, desktop=True) if desktop else CasesTab(db, self.svc)
         self.changes_tab = ChangesTab(db)
         self.tabs.addTab(self.cases_tab, "Дела")
         self.tabs.addTab(self.changes_tab, "Журнал изменений")
@@ -2308,7 +2350,6 @@ class MainWindow(QMainWindow):
             self.tabs.addTab(self._lazy_tabs["courts"], "Суды")
         self._lazy_tabs["settings"] = LazyTab(self._make_settings_tab)
         self.tabs.addTab(self._lazy_tabs["settings"], "Настройки")
-        from . import license as LIC
         if LIC.COMMERCIAL_BUILD:
             self.b_personal_cabinet = QPushButton("Личный кабинет")
             self.b_personal_cabinet.setToolTip("Открыть личный кабинет CourtMonitor внутри программы")
@@ -2318,6 +2359,10 @@ class MainWindow(QMainWindow):
         # Existing Alt+ indexes remain unchanged. No calendar module/DB until opened.
         self._lazy_tabs["calendar"] = LazyTab(self._make_calendar_tab)
         self.tabs.addTab(self._lazy_tabs["calendar"], "Календарь")
+        if LIC.COMMERCIAL_BUILD:
+            from .ui_client_directory_integration import ClientDirectoryPage
+            self.clients_page = ClientDirectoryPage(self.client_registry)
+            self.tabs.addTab(self.clients_page, "Клиенты")
         self.svc.checked.connect(self._calendar_dirty)
         self.svc.deadlines_done.connect(self._calendar_dirty)
         self.svc.mos_done.connect(self._calendar_dirty)
@@ -2335,14 +2380,15 @@ class MainWindow(QMainWindow):
         brand = theme.is_branded()
         for i in range(self.tabs.count()):
             name = {"Дела": "cases", "Журнал изменений": "journal", "Сроки": "calendar", "ГАС «Правосудие»": "web",
-                    "Мосгорсуд": "web", "Суды": "courts", "Настройки": "settings", "Календарь": "calendar"}.get(self.tabs.tabText(i))
+                    "Мосгорсуд": "web", "Суды": "courts", "Настройки": "settings", "Календарь": "calendar", "Клиенты": "person_search"}.get(self.tabs.tabText(i))
             if name:
                 self.tabs.setTabIcon(i, icons.icon(name))
         self.tabs.setIconSize(QSize(16, 16))
-        if brand:
+        if brand or desktop:
             self.tabs.setDocumentMode(True)
             central = QWidget(); cl = QVBoxLayout(central); cl.setContentsMargins(0, 0, 0, 0); cl.setSpacing(0)
-            cl.addWidget(self._brand_bar())
+            if brand:
+                cl.addWidget(self._brand_bar())
             if compact_nav:
                 from .ui_compact_navigation import CompactNavigation
                 self.navigation = CompactNavigation(self.tabs, getattr(self, "b_personal_cabinet", None))
@@ -2362,7 +2408,15 @@ class MainWindow(QMainWindow):
         self.svc.toast.connect(self._toast)
         self._make_captcha_ui()
         from .ui_common import fit_to_screen, wrap_rows
-        wrap_rows(self)
+        if desktop:
+            # Desktop owns these layouts and changes their direction/order.
+            preserve = (self.navigation.button.parentWidget().layout(),
+                        *(group.layout() for group in self.cases_tab.responsive_filters.groups))
+            wrap_rows(self, preserve=preserve)
+            from .ui_desktop_abc import Desktop
+            self.desktop_abc = Desktop(self)
+        else:
+            wrap_rows(self)
         fit_to_screen(self, 1300, 780, 0.96, 0.92)
         self._restore_window()
         if db.get_setting("claude_desktop") == "1":     # файл программы перенесён — запись в Claude Desktop обновляется
@@ -2505,7 +2559,10 @@ class MainWindow(QMainWindow):
         лицензировании ничего не делает. Данные и папки дел не удаляются; выход без разблокировки - обычное
         завершение программы (мониторинг и бот при блокировке остановлены service.py)."""
         from . import license as LIC
+        registry = getattr(self, "client_registry", None)
         if getattr(self, "_commercial_switch", None) is not None:
+            if registry is not None:
+                registry.invalidate_all()
             calendar = self._lazy_built("calendar")
             if calendar is not None and (calendar.store is not None or calendar._widget_active):
                 calendar.invalidate("Личный календарь закрыт на время смены версии.")
@@ -2513,6 +2570,11 @@ class MainWindow(QMainWindow):
         if self._lock_dlg_open:
             return
         locked = LIC.hard_locked(self.db)
+        if registry is not None:
+            if locked:
+                registry.invalidate_all()
+            else:
+                registry.recheck_all()
         calendar = self._lazy_built("calendar")
         if calendar is not None:
             calendar.recheck_access(locked)
@@ -2673,6 +2735,8 @@ class MainWindow(QMainWindow):
         self.db.set_setting("theme", key)
         theme.apply(QApplication.instance(), key)
         title = dict(theme.choices()).get(key, key)
+        if hasattr(self, "desktop_abc"):
+            self.desktop_abc.apply_theme()
         self._theme_btn.setText("Оформление: " + title)
         if QMessageBox.question(self, "Оформление", f"Оформление «{title}» применено. Значки, эмблема и боковая панель "
                                 "обновятся после перезапуска программы. Перезапустить сейчас?") == QMessageBox.Yes:
@@ -3092,6 +3156,9 @@ class MainWindow(QMainWindow):
             return False
 
     def _finish_quit(self):
+        registry = getattr(self, "client_registry", None)
+        if registry is not None:
+            registry.invalidate_all()
         self._quit = True
         from .build_config import COMMERCIAL_BUILD
         if COMMERCIAL_BUILD:
@@ -3135,6 +3202,10 @@ class MainWindow(QMainWindow):
         if getattr(self, "_commercial_switch_exiting", False) or getattr(self, "_hard_exit", False):
             self._finish_quit()
             return
+        registry = getattr(self, "client_registry", None)
+        if registry is not None and registry.has_editing():
+            from PySide6.QtWidgets import QMessageBox
+            QMessageBox.information(self, "Клиенты", "Сохраните или отмените редактирование карточки клиента."); return
         dlg = getattr(self, "_quit_wait_dialog", None)
         if dlg is not None:
             dlg.raise_(); dlg.activateWindow()
@@ -3202,9 +3273,22 @@ class MainWindow(QMainWindow):
 
     def open_case_from_journal(self, cid, what="card"):
         """Переход из журнала изменений к делу: карточка, строка реестра, движение, цепочка, сайт, папка."""
+        from . import license as LIC
+        if not LIC.ui_allowed(self.db):
+            self.enforce_license_lock()
+            return
+        if not self.db.case(cid):
+            self.statusBar().showMessage("Карточка дела недоступна. Обновите журнал.")
+            return
         ct = self.cases_tab
         self.tabs.setCurrentWidget(ct)
-        ct.select_case(cid)
+        if (not ct.select_case(cid) or ct.current_id() != cid or
+                not self.db.case(cid)):
+            self.statusBar().showMessage("Не удалось точно выбрать дело. Карточка не открыта.")
+            return
+        if not LIC.ui_allowed(self.db):
+            self.enforce_license_lock()
+            return
         if what == "card":
             ct.edit_case()
         elif what == "events":

@@ -507,6 +507,12 @@ def _account_post(db, endpoint, body, token=None):
                                 allow_redirects=False)
         if 300 <= response.status_code < 400:
             raise ValueError("Переадресация сервера лицензий запрещена.")
+        # Support may be blocked by a proxy returning an HTML error page.
+        # Only the fixed support endpoints need these status classifications;
+        # no response content, URL, or credentials are returned to their UI.
+        if (endpoint in ("/api/account/desktop/support/reports", "/api/account/desktop/support/mail-ticket")
+                and response.status_code in (401, 403, 404, 405, 429)):
+            return response.status_code, {}
         try:
             data = response.json()
         except ValueError:

@@ -429,7 +429,8 @@ class CommercialAdmissionContractTest(unittest.TestCase):
         lic = types.SimpleNamespace(COMMERCIAL_BUILD=True, ui_allowed=lambda _: True,
                                     background_allowed=lambda _: True, paid_operation=paid)
         maintenance = types.SimpleNamespace(pending=lambda _:False)
-        with patch.dict(sys.modules, {"courtmon.license":lic,"courtmon.maintenance":maintenance}):
+        import courtmon as package
+        with patch.object(package, "license", lic, create=True), patch.object(package, "maintenance", maintenance, create=True), patch.dict(sys.modules, {"courtmon.license":lic,"courtmon.maintenance":maintenance}):
             guard = CommercialClientAdmission(db, lambda target:target is db)
             self.assertTrue(guard.allowed())
             with guard.operation():
