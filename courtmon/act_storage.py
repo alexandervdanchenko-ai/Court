@@ -35,10 +35,17 @@ def _digest(path):
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(path, flags)
     with os.fdopen(fd, "rb") as stream:
-        if _identity(os.fstat(stream.fileno())) != before:
+        opened = _identity(os.fstat(stream.fileno()))
+        if opened is None:
+            return None
+        # Windows Python 3.12 path stat and descriptor stat can expose different
+        # st_ctime_ns on the same freshly published file. Compare the shared
+        # stable identity at open, and independently require the full identity
+        # of each observation source to remain unchanged during hashing.
+        if (opened[:4] != before[:4] if os.name == "nt" else opened != before):
             return None
         digest = hashlib.file_digest(stream, "sha256").digest()
-        if _identity(os.fstat(stream.fileno())) != before or _identity(path.lstat()) != before:
+        if _identity(os.fstat(stream.fileno())) != opened or _identity(path.lstat()) != before:
             return None
     return digest
 
@@ -96,12 +103,28 @@ def file_available(path):
     if not path:
         return False
     try:
-        # Count a placeholder as an existing reference, not a missing file.
-        # Avoid opening it or automatically downloading a second copy.
-        st = Path(path).stat()
-        return stat.S_ISREG(st.st_mode) and (st.st_size > 0 or bool(getattr(st, "st_file_attributes", 0) & (0x1000 | 0x40000 | 0x400000)))
+        prior = Path(path)
+        # A relative/drive-relative or malformed reference has no proven
+        # origin here. Preserve it until the user can resolve its location.
+        if not prior.is_absolute():
+            return True
+        # Never follow a prior alias; a nonregular object or a placeholder is
+        # not evidence that the indexed document is absent.
+        st = prior.lstat()
+        if not stat.S_ISREG(st.st_mode) or getattr(st, "st_file_attributes", 0) & (0x400 | 0x1000 | 0x40000 | 0x400000):
+            return True
+        return st.st_size > 0
     except FileNotFoundError:
-        return False
+        # A missing leaf inside a reachable ordinary directory is recoverable.
+        # A vanished parent (drive, cloud root, server share, moved directory)
+        # leaves the location unknown and must not silently repoint the row.
+        try:
+            parent = prior.parent.lstat()
+            if stat.S_ISDIR(parent.st_mode) and not getattr(parent, "st_file_attributes", 0) & (0x400 | 0x1000 | 0x40000 | 0x400000):
+                return False
+        except (OSError, ValueError, TypeError):
+            pass
+        return True
     except (OSError, ValueError, TypeError):
         # An inaccessible/malformed prior reference is not proven absent.
         # Keep it rather than silently repointing the existing record.

@@ -195,6 +195,35 @@ class ActStorageTests(unittest.TestCase):
         AS.configured_folder_available({"folder":str(self.root)})
         AS.configured_folder_available({"folder":""})
 
+    def test_existing_nonregular_prior_reference_preserved(self):
+        old = self.root / "directory-not-document"
+        old.mkdir()
+        self.db.add_act(1, "fixture", A, str(old))
+        self.assertFalse(AS.needs_download(self.db, 1, A))
+        self.assertEqual(AS.record_path(self.db, 1, A), str(old))
+
+    def test_relative_reference_preserved(self):
+        old = "unresolved-relative-name.pdf"
+        self.db.add_act(1, "fixture", A, old)
+        self.assertFalse(AS.needs_download(self.db, 1, A))
+        self.assertEqual(AS.record_path(self.db, 1, A), old)
+
+    def test_lost_parent_preserves_prior_reference(self):
+        old = str(self.root / "unavailable-directory" / "document.pdf")
+        self.db.add_act(1, "fixture", A, old)
+        self.assertFalse(AS.needs_download(self.db, 1, A))
+        self.assertEqual(AS.record_path(self.db, 1, A), old)
+
+    def test_dangling_alias_preserves_prior_reference(self):
+        alias = self.root / "old-alias.pdf"
+        try:
+            alias.symlink_to(self.root / "missing.pdf")
+        except (OSError, NotImplementedError):
+            self.skipTest("symlink permission unavailable")
+        self.db.add_act(1, "fixture", A, str(alias))
+        self.assertFalse(AS.needs_download(self.db, 1, A))
+        self.assertEqual(AS.record_path(self.db, 1, A), str(alias))
+
     def test_personal_legacy_replace_unchanged(self):
         old=self.root/(safe_name(f"{datetime.now():%Y-%m-%d} Судебный акт")+".pdf")
         old.write_bytes(b"legacy")
