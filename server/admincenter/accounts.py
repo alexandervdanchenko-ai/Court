@@ -6,6 +6,7 @@
 без настроенного transport выдача challenge не включается.
 """
 import hashlib
+import hmac
 import json
 import re
 import secrets
@@ -162,6 +163,7 @@ class Accounts:
         self._owner_enrollment_restricted = owner_enrollment_restricted
         self._ordinary_policy = None
         self._ordinary_policy_documents = None
+        self._ordinary_invite = None
         self.db.executescript(ACCOUNT_SCHEMA)
         self.dummy_hash = generate_password_hash(secrets.token_urlsafe(32), method="scrypt")
 
@@ -173,6 +175,7 @@ class Accounts:
         self._owner_email_fingerprint = owner_email_fingerprint
         self._ordinary_policy = None
         self._ordinary_policy_documents = None
+        self._ordinary_invite = None
 
     def configure_ordinary_registration(self, policy, *, offer_bytes, consent_bytes):
         """Trusted startup composition only. No request path enables signup.
@@ -184,6 +187,8 @@ class Accounts:
         """
         if self._owner_enrollment_restricted or self._ordinary_policy is not None:
             raise ValueError("Ordinary registration configuration is not available")
+        if (self._ordinary_invite is None and self.db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ordinary_pilot_invite'").fetchone()):
+            raise ValueError("Closed pilot admission must not become public registration")
         checked = verify_reviewed_document_bytes(policy, offer_bytes, consent_bytes)
         if max(len(offer_bytes), len(consent_bytes)) > 256 * 1024:
             raise AcceptanceError("Reviewed documents too large")
@@ -197,6 +202,51 @@ class Accounts:
         self.db.commit()
         self._ordinary_policy_documents = documents
         self._ordinary_policy = checked
+
+    def configure_invited_ordinary_registration(self, policy, *, offer_bytes, consent_bytes,
+                                                fingerprint, expected_digest, expires_at):
+        """Explicit isolated pilot composition, never called by the account WSGI.
+
+        Only a single operator-chosen, keyed email digest can register. The
+        caller must supply reviewed documents and a trusted private fingerprint
+        provider; neither is HTTP data. The durable singleton cannot be replaced.
+        """
+        if (self._owner_enrollment_restricted or self._ordinary_policy is not None
+                or not callable(fingerprint) or not isinstance(expected_digest,str)
+                or not re.fullmatch(r"[a-f0-9]{64}",expected_digest)
+                or type(expires_at) is not int or not self.now() < expires_at <= self.now()+86400
+                or self.db.in_transaction):
+            raise ValueError("Invalid invited registration configuration")
+        verify_reviewed_document_bytes(policy,offer_bytes,consent_bytes)
+        self.db.execute("BEGIN IMMEDIATE")
+        try:
+            self.db.execute("""CREATE TABLE IF NOT EXISTS ordinary_pilot_invite (
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1), email_digest TEXT NOT NULL,
+                expires_at INTEGER NOT NULL, consumed_account INTEGER REFERENCES personal_accounts(id))""")
+            row=self.db.execute("SELECT email_digest,expires_at,consumed_account FROM ordinary_pilot_invite WHERE singleton=1").fetchone()
+            if row is None:
+                self.db.execute("INSERT INTO ordinary_pilot_invite VALUES(1,?,?,NULL)",(expected_digest,expires_at))
+            elif (row[0],row[1])!=(expected_digest,expires_at):
+                raise ValueError("Pilot invitation cannot be replaced")
+            self.db.commit()
+        except BaseException:
+            self.db.rollback(); raise
+        # Configure only after the fixed persistent admission exists. On a
+        # failure here the ordinary policy remains unset and invite is closed.
+        self._ordinary_invite=(fingerprint,expected_digest,expires_at)
+        self.configure_ordinary_registration(policy,offer_bytes=offer_bytes,consent_bytes=consent_bytes)
+
+    def _invited_ordinary_locked(self,email,now):
+        if self._ordinary_invite is None:
+            return True
+        try:
+            fingerprint,digest,expires_at=self._ordinary_invite
+            row=self.db.execute("SELECT email_digest,expires_at,consumed_account FROM ordinary_pilot_invite WHERE singleton=1").fetchone()
+            derived=fingerprint(email)
+            return bool(row and row[2] is None and (row[0],row[1])==(digest,expires_at)
+                        and now<expires_at and isinstance(derived,str) and hmac.compare_digest(derived,digest))
+        except Exception:
+            return False
 
     def registration_policy_preview(self):
         if self._owner_enrollment_restricted or self._ordinary_policy is None:
@@ -294,6 +344,9 @@ class Accounts:
                 if not self._restricted_owner_fingerprint_locked(email, now) or self._account(email):
                     self.db.commit()
                     return None
+            if purpose == "register" and not restricted and not self._invited_ordinary_locked(email, self.now()):
+                self.db.commit()
+                return None
             # Лимит адреса и IP учитывается независимо от существования аккаунта.
             a = self._bump("challenge:ip:" + ip, 20, now)
             b = self._bump("challenge:email:" + email, 3, now) if a else False
@@ -364,6 +417,8 @@ class Accounts:
                 if not self._bump("complete:ip:" + ip, 30, now):
                     raise AuthError("Слишком много попыток. Повторите позже.")
             if purpose == "register":
+                if not restricted and not self._invited_ordinary_locked(email,now):
+                    raise AuthError("Недействительный или просроченный токен.")
                 if account:
                     raise AuthError("Недействительный или просроченный токен.")
                 # Trial стартует только после проверки владения почтой; создание подписки и аккаунта атомарно.
@@ -379,6 +434,10 @@ class Accounts:
                     account_id = insert_verified_ordinary_account_locked(self.db,
                         policy=self._ordinary_policy, acceptance=acceptance, email=email,
                         hashed_password=hashed, firm_id=firm_id, now=now, trial_until=now + TRIAL_DAYS*86400)
+                if not restricted and self._ordinary_invite is not None:
+                    changed=self.db.execute("UPDATE ordinary_pilot_invite SET consumed_account=? WHERE singleton=1 AND consumed_account IS NULL",(account_id,)).rowcount
+                    if changed != 1:
+                        raise AuthError("Недействительный или просроченный токен.")
                 if self._owner_email_fingerprint is not None:
                     from .owner_complimentary import bind_verified_registration_locked
                     bound = bind_verified_registration_locked(
