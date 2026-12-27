@@ -148,12 +148,15 @@ def main(argv=None):
                         help="строгий режим: обязательны production-ключ и HTTPS-адрес")
     parser.add_argument("--update-public-key", help="отдельный открытый ключ Ed25519 подписи обновлений")
     parser.add_argument("--update-manifest", help="фиксированный HTTPS URL подписанного манифеста")
+    parser.add_argument("--v3-channel",choices=("development","internal","beta","stable"),
+                        help="явный V3 канал Windows x64; без него прежнее поведение")
     parser.add_argument("--experimental-personal-mobile", action="store_true", help="только изолированная тестовая сборка личной мобильной синхронизации; по умолчанию выключено")
     parser.add_argument("--build", type=int, help="необязательный номер BUILD для updater.current_build()")
     parser.add_argument("--output", default=str(DEFAULT_OUTPUT), help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     try:
-        output = write_config(args.public_key, args.server, args.commercial, args.output, args.build, args.update_public_key, args.update_manifest, args.experimental_personal_mobile)
+        stream=("courtmonitor-commercial","windows","x64",args.v3_channel) if args.v3_channel is not None else None
+        output = write_config(args.public_key, args.server, args.commercial, args.output, args.build, args.update_public_key, args.update_manifest, args.experimental_personal_mobile, update_expected_stream=stream)
     except (OSError, ValueError) as ex:
         parser.error(str(ex))
     print(f"Конфигурация клиента создана: {output} ({'commercial' if args.commercial else 'development'})")
