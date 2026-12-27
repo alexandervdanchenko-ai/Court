@@ -297,3 +297,37 @@ def verify_active_history(root):
         if layout.read_pointer(root)!=vid:
             raise InstallError("Активная версия изменилась.")
         return vid
+
+
+def verify_active_identity(root,current_build):
+    """Read independently verified installed archive identity under the update lock."""
+    root=_root(root)
+    with _locked(root):
+        vid=layout.read_pointer(root)
+        if (not layout.valid_vid(vid) or vid in _rejected(root)
+                or type(current_build) is not int or not vid.endswith(f"-b{current_build}")):
+            raise InstallError("Активная сборка не подтверждена.")
+        folder=root/HISTORY/vid
+        _ordinary(folder,True)
+        raw=_read_raw(folder/"manifest.json")
+        key,url=signed.config()
+        envelope=signed._parse(raw)
+        try:
+            meta=envelope["payload"]
+            when=signed._time(meta["issued_at"])
+            format_id=meta["format"]
+        except (KeyError,TypeError):
+            raise InstallError("Некорректный архивный манифест.") from None
+        # V1/V2 are permitted only as verified protected installation history.
+        stream=signed.expected_stream_config() if format_id==signed.STREAM_FORMAT else None
+        if format_id==signed.STREAM_FORMAT and stream is None:
+            raise InstallError("Архив истории V3 не соответствует каналу.")
+        payload=signed.verify_manifest(raw,key,url,0,now=when,expected_stream=stream)
+        verified=package._verify_verified_archive(folder/"package.zip",payload)
+        if verified.vid!=vid or verified.build!=current_build:
+            raise InstallError("Архив истории предназначен для другой версии.")
+        package.verify_installed(root/layout.VERSIONS/vid,verified)
+        if layout.read_pointer(root)!=vid:
+            raise InstallError("Активная версия изменилась.")
+        asset=payload["assets"]["package"]
+        return (verified.build,verified.version,asset["size"],asset["sha256"])
