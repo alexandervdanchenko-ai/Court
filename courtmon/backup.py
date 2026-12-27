@@ -19,7 +19,57 @@ PREFIX = "court_monitor_"
 MARKER = "restore_pending.txt"
 
 
-def backup_dir(db=None) -> Path:
+class BackupDestinationUnavailable(OSError):
+    """The configured backup destination cannot be used; never substitute another folder."""
+
+
+def configured_backup_path(value):
+    """Validate a nonblank selected directory without creating it."""
+    try:
+        if not isinstance(value, str) or not value.strip() or "\\x00" in value:
+            raise ValueError
+        p = Path(value)
+        if not p.is_absolute() or not p.is_dir():
+            raise ValueError
+    except (OSError, ValueError, TypeError):
+        raise BackupDestinationUnavailable(
+            "Папка резервных копий недоступна. Подключите прежний диск или выберите существующую папку. "
+            "Другая папка автоматически не используется.") from None
+    return p
+
+
+def read_backup_setting(source):
+    """Read only the local setting; a missing row is a known default."""
+    try:
+        con = _connect_existing(Path(source))
+        try:
+            row = con.execute("SELECT value FROM settings WHERE key=?", ("backup_dir",)).fetchone()
+        finally:
+            con.close()
+        if row is None:
+            return ""
+        if not isinstance(row[0], str):
+            raise ValueError
+        return row[0]
+    except (sqlite3.Error, OSError, ValueError, TypeError):
+        raise BackupDestinationUnavailable(
+            "Не удалось прочитать настройку папки резервных копий. "
+            "Проверьте доступность рабочей базы; другая папка автоматически не используется.") from None
+
+
+def backup_dir(db=None, *, source=None) -> Path:
+    from .build_config import COMMERCIAL_BUILD
+    if COMMERCIAL_BUILD and (db is not None or source is not None):
+        value = read_backup_setting(source if source is not None else db.path)
+        if value.strip():
+            return configured_backup_path(value)
+        # A successfully read empty/missing setting explicitly selects the default.
+        try:
+            p = app_dir() / "Резервные копии"
+            p.mkdir(parents=True, exist_ok=True)
+            return p
+        except OSError:
+            raise BackupDestinationUnavailable("Папка резервных копий по умолчанию недоступна.") from None
     custom = (db.get_setting("backup_dir", "") if db is not None else "") or ""
     p = Path(custom) if custom.strip() else app_dir() / "Резервные копии"
     try:
@@ -71,8 +121,11 @@ def _validate(conn, *, full=True, compatible=True):
         raise ValueError("копия требует более новой версии программы")
 
 
-def _save_snapshot(src, folder: Path, note="", keep=KEEP):
-    folder.mkdir(parents=True, exist_ok=True)
+def _save_snapshot(src, folder: Path, note="", keep=KEEP, *, require_existing=False):
+    if require_existing:
+        configured_backup_path(str(folder))
+    else:
+        folder.mkdir(parents=True, exist_ok=True)
     suffix = f"_{note}" if note else ""
     if "/" in suffix or "\\" in suffix:
         raise ValueError("недопустимое имя резервной копии")
@@ -97,11 +150,12 @@ def _save_snapshot(src, folder: Path, note="", keep=KEEP):
     return target
 
 
-def make_backup(folder: Path, source: Path = None, note: str = "", keep: int = KEEP) -> Path:
+def make_backup(folder: Path, source: Path = None, note: str = "", keep: int = KEEP, *,
+                require_existing=False) -> Path:
     source = Path(source or db_path())
     src = _connect_existing(source)
     try:
-        return _save_snapshot(src, folder, note, keep)
+        return _save_snapshot(src, folder, note, keep, require_existing=require_existing)
     finally:
         src.close()
 
@@ -133,7 +187,11 @@ def daily(db):
     today = datetime.now().strftime("%Y-%m-%d")
     if db.get_setting("last_backup_day") == today:
         return None
-    path = make_backup(backup_dir(db), db.path)
+    from .build_config import COMMERCIAL_BUILD
+    if COMMERCIAL_BUILD:
+        path = make_backup(backup_dir(db), db.path, require_existing=True)
+    else:
+        path = make_backup(backup_dir(db), db.path)
     db.set_setting("last_backup_day", today)
     return path
 

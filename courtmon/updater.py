@@ -298,7 +298,7 @@ def install_and_restart(new_file: Path, extra_args=(), launch=True, maintenance_
     launch=False — только подменить файл (запуск — launch_new, см. MainWindow.handover)."""
     if _commercial_mode():
         import sqlite3
-        from . import __version__, commercial_install, layout, maintenance
+        from . import __version__, backup, commercial_install, layout, maintenance
         from .paths import db_path
         from .product_scope import is_own_root
         if not is_frozen() or not versioned() or not is_own_root(layout.version_root()):
@@ -314,6 +314,8 @@ def install_and_restart(new_file: Path, extra_args=(), launch=True, maintenance_
         try:
             vid = commercial_install.activate(Path(new_file), root, current_vid, current_build(),
                                                [commercial_db_schema_check, backup_before_switch])
+        except backup.BackupDestinationUnavailable as ex:
+            raise UpdateError(f"Обновление не выполнено: {ex} Прежняя версия не заменена.") from None
         except (ValueError, OSError, layout.LayoutError):
             raise UpdateError("Коммерческое обновление не активировано. Проверьте подпись, "
                               "целостность пакета и резервную копию; прежняя версия не заменена.") from None
@@ -387,7 +389,7 @@ def commercial_previous():
 def rollback_commercial(expected, maintenance_token):
     """Manual GUI only; signed historical archive and current DB verified by core."""
     import sqlite3
-    from . import commercial_install, maintenance, layout
+    from . import backup, commercial_install, maintenance, layout
     from .paths import db_path
     try:
         maintenance.require(db_path(), maintenance_token)
@@ -395,6 +397,8 @@ def rollback_commercial(expected, maintenance_token):
             raise UpdateError("Выбранная предыдущая версия изменилась.")
         return commercial_install.rollback(layout.version_root(),
                                           [commercial_db_schema_check, backup_before_switch], expected)
+    except backup.BackupDestinationUnavailable as ex:
+        raise UpdateError(f"Откат не выполнен: {ex} Активная версия не изменена.") from None
     except (maintenance.MaintenanceBusy, ValueError, OSError, layout.LayoutError, sqlite3.Error):
         raise UpdateError("Откат не выполнен: требуется подтверждённая история и совместимая резервная копия.") from None
 
@@ -548,7 +552,8 @@ def backup_before_switch(vdir, manifest):
     Без копии переключение не выполняется. Восстановление - штатное (Настройки, резервные копии)."""
     from . import backup
     from .paths import db_path
-    if not db_path().exists():
+    source = db_path()
+    if not _commercial_mode() and not source.exists():
         return None
 
     class _Settings:
@@ -558,7 +563,15 @@ def backup_before_switch(vdir, manifest):
     vid = (manifest or {}).get("vid")
     note = "перед_обновлением" + (f"_{vid}" if vid else "")
     try:
-        path = backup.make_backup(backup.backup_dir(_Settings()), note=note)
+        if _commercial_mode():
+            path = backup.make_backup(backup.backup_dir(source=source), source, note=note,
+                                      require_existing=True)
+        else:
+            path = backup.make_backup(backup.backup_dir(_Settings()), note=note)
+    except backup.BackupDestinationUnavailable:
+        if _commercial_mode():
+            raise
+        return "Не удалось сохранить резервную копию базы."
     except Exception as ex:  # noqa - нет места, нет доступа к папке и т.п.
         return f"не удалось сделать резервную копию базы перед переходом на другую версию: {ex}"
     _journal(f"Резервная копия базы перед переходом на версию {vid or 'новую'}: {path}")
