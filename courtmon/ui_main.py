@@ -3222,9 +3222,22 @@ class MainWindow(QMainWindow):
 
     def open_case_from_journal(self, cid, what="card"):
         """Переход из журнала изменений к делу: карточка, строка реестра, движение, цепочка, сайт, папка."""
+        from . import license as LIC
+        if not LIC.ui_allowed(self.db):
+            self.enforce_license_lock()
+            return
+        if not self.db.case(cid):
+            self.statusBar().showMessage("Карточка дела недоступна. Обновите журнал.")
+            return
         ct = self.cases_tab
         self.tabs.setCurrentWidget(ct)
-        ct.select_case(cid)
+        if (not ct.select_case(cid) or ct.current_id() != cid or
+                not self.db.case(cid)):
+            self.statusBar().showMessage("Не удалось точно выбрать дело. Карточка не открыта.")
+            return
+        if not LIC.ui_allowed(self.db):
+            self.enforce_license_lock()
+            return
         if what == "card":
             ct.edit_case()
         elif what == "events":
