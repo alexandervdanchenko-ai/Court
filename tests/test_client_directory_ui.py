@@ -179,6 +179,68 @@ class NativeClientUiTest(unittest.TestCase):
         self.assertTrue(w.save_button.isVisible())
         self.assertNotIn("2000-02-31", w.status.text())
 
+    def test_host_invalidates_open_preview_on_record_or_link_change(self):
+        w = self.widget
+        for change in ("revision", "link"):
+            self.select(self.cid)
+            self.click(w.reveal_button)
+            self.click(w.preview_button)
+            preview = w._preview
+            self.click(preview.checks["passport_number"])
+            self.assertIn("SYNTHETIC-ONLY", preview.output.toPlainText())
+            if change == "revision":
+                self.store.edit(self.cid, 1, {**FIELDS, "first_name": "Updated"})
+            else:
+                self.store.unlink(1, self.cid)
+            w.invalidate()
+            APP.processEvents()
+            self.assertFalse(preview.isVisible())
+            self.assertEqual(preview.output.toPlainText(), "")
+            self.assertTrue(all(not field.text() for field in w.fields.values()))
+            self.assertEqual(w.list.count(), 0)
+            w.refresh_list()
+
+    def test_admission_denial_on_reveal_clears_visible_record(self):
+        w = self.widget
+        self.click(w.reveal_button)
+        self.admitted = False
+        self.click(w.reveal_button)
+        self.assertTrue(all(not field.text() for field in w.fields.values()))
+        self.assertEqual(w.list.count(), 0)
+
+    def test_denial_in_open_preview_closes_and_clears_host(self):
+        w = self.widget
+        self.click(w.reveal_button)
+        self.click(w.preview_button)
+        preview = w._preview
+        self.click(preview.checks["passport_number"])
+        self.admitted = False
+        self.click(preview.checks["first_name"])
+        self.assertFalse(preview.isVisible())
+        self.assertEqual(preview.output.toPlainText(), "")
+        self.assertTrue(all(not field.text() for field in w.fields.values()))
+        self.assertEqual(w.list.count(), 0)
+        self.assertFalse(w.isEnabled())
+
+    def test_long_name_compact_logical_screen(self):
+        w = self.widget
+        cid = self.store.create({**FIELDS, "last_name": "Long synthetic name " * 200})
+        self.store.link(1, cid)
+        w.refresh_list()
+        self.select(cid)
+        w.resize(683, 475)
+        APP.processEvents()
+        self.assertLessEqual(w.width(), 683)
+        self.assertLessEqual(w.height(), 475)
+        self.assertGreater(w.scroll.viewport().height(), 130)
+        for key in ("preview_button", "unlink_button", "edit_button", "reveal_button"):
+            button = getattr(w, key)
+            self.assertTrue(button.isVisible())
+            self.assertTrue(w.rect().contains(button.mapTo(w, QPoint(button.width()-1, button.height()-1))))
+        self.click(w.edit_button)
+        self.assertTrue(w.save_button.isVisible())
+        self.assertTrue(w.cancel_button.isVisible())
+
     def test_compact_actions_and_synthetic_screenshots(self):
         w = self.widget
         proof = os.environ.get("CM_CLIENT_UI_PROOF")

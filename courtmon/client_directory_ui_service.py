@@ -22,6 +22,10 @@ class LocalClientService:
         if not ok:
             raise ClientError("Локальный доступ недоступен.")
 
+    def check_access(self):
+        """Explicit local admission check for UI lifecycle boundaries."""
+        self._allowed()
+
     def search(self, query=""):
         self._allowed()
         self._query(query)

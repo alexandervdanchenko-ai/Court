@@ -109,6 +109,13 @@ class DraftPreview(QDialog):
             for check in self.checks.values():
                 check.setEnabled(False)
             self.output.setPlainText("Предпросмотр недоступен. Откройте его заново.")
+            try:
+                self.service.check_access()
+            except Exception:
+                host = self.parentWidget()
+                if host is not None and callable(getattr(host, "lock", None)):
+                    host.lock()
+                self.reject()
 
     def done(self, result):
         self.output.clear()
@@ -128,7 +135,7 @@ class ClientDirectoryWidget(QWidget):
         self._linked = False
         self._preview = None
         self.setStyleSheet(_STYLE)
-        self.setMinimumSize(720, 490)
+        self.setMinimumSize(650, 440)
         outer = QVBoxLayout(self)
         outer.setContentsMargins(12, 12, 12, 12)
         top = _label("Клиенты", heading=True)
@@ -139,6 +146,7 @@ class ClientDirectoryWidget(QWidget):
         except Exception:
             info = "Контекст дела недоступен"
         self.context = _label(info, hint=True)
+        self.context.setMaximumHeight(self.context.fontMetrics().lineSpacing() * 2 + 8)
         outer.addWidget(self.context)
         split = QSplitter()
         outer.addWidget(split, 1)
@@ -170,6 +178,7 @@ class ClientDirectoryWidget(QWidget):
         right_layout.setContentsMargins(8, 0, 0, 0)
         head = QHBoxLayout()
         self.title = _label("Выберите клиента", heading=True)
+        self.title.setMaximumHeight(self.title.fontMetrics().lineSpacing() * 2 + 8)
         head.addWidget(self.title, 1)
         self.reveal_button = _button("Показать паспорт")
         self.edit_button = _button("Редактировать")
@@ -270,30 +279,43 @@ class ClientDirectoryWidget(QWidget):
         self.links_label.clear()
         self._mode()
 
-    def lock(self):
-        """Host calls on admission revocation; no retained visible record."""
+    def invalidate(self):
+        """Host signal on record/link/context change. Clear without opening data.
+
+        If the case context changes, the host must construct a new widget for
+        that case. No polling, automatic refresh or retained preview.
+        """
         if self._preview is not None:
             self._preview.reject()
             self._preview = None
         self._clear()
         self.list.clear()
         self.search_box.clear()
+        self.context.setText("Данные изменились. Обновите список.")
+        self.status.clear()
+
+    def lock(self):
+        """Host calls on admission revocation; no retained visible record."""
+        self.invalidate()
         self.context.setText("Доступ закрыт")
         self.setEnabled(False)
 
     def refresh_list(self, *_):
-        if self._editing:
+        if self._editing or not self._ensure_access():
             return
         wanted = self._selected
         self._reveal = False
         self.reveal_button.setText("Показать паспорт")
         try:
             records, limited = self.service.search(self.search_box.text())
+            info = ("Контекст: " + self.service.label(self.case_id) if self.case_id is not None
+                    else "Локальный справочник")
         except Exception:
-            self._clear()
-            self.list.clear()
+            self.invalidate()
+            self.context.setText("Контекст дела недоступен")
             self.status.setText("Справочник недоступен.")
             return
+        self.context.setText(info)
         self.list.blockSignals(True)
         self.list.clear()
         target = None
@@ -332,7 +354,7 @@ class ClientDirectoryWidget(QWidget):
             links = self.service.links(cid)
             labels = [self.service.label(case_id) for case_id in links]
         except Exception:
-            self._clear()
+            self.invalidate()
             self.status.setText("Карточка недоступна.")
             return
         self._selected, self._revision, self._archived = cid, revision, archived
@@ -345,7 +367,17 @@ class ClientDirectoryWidget(QWidget):
         self.links_label.setText("\n".join(labels) if labels else "Нет связанных дел")
         self._mode()
 
+    def _ensure_access(self):
+        try:
+            self.service.check_access()
+        except Exception:
+            self.lock()
+            return False
+        return True
+
     def new_client(self):
+        if not self._ensure_access():
+            return
         self._clear()
         self._editing = True
         self.title.setText("Новый клиент")
@@ -353,6 +385,8 @@ class ClientDirectoryWidget(QWidget):
         self.fields["last_name"].setFocus()
 
     def edit_client(self):
+        if not self._ensure_access():
+            return
         if self._selected is not None and not self._archived:
             self._load(self._selected, editing=True)
 
@@ -363,11 +397,14 @@ class ClientDirectoryWidget(QWidget):
             self._load(selected)
 
     def save_client(self):
+        if not self._ensure_access():
+            return
         try:
             cid = self.service.save(self._selected, self._revision,
                                     {key: editor.text() for key, editor in self.fields.items()})
         except Exception:
-            self.status.setText("Не удалось сохранить. Проверьте поля и доступ.")
+            if self._ensure_access():
+                self.status.setText("Не удалось сохранить. Проверьте поля и доступ.")
             return
         self._clear()
         self._selected = cid
@@ -376,12 +413,16 @@ class ClientDirectoryWidget(QWidget):
         self.status.setText("Карточка сохранена.")
 
     def toggle_reveal(self):
+        if not self._ensure_access():
+            return
         if self._selected is not None and not self._editing:
             self._reveal = not self._reveal
             self.reveal_button.setText("Скрыть паспорт" if self._reveal else "Показать паспорт")
             self._load(self._selected)
 
     def link_client(self):
+        if not self._ensure_access():
+            return
         if self.case_id is None or self._selected is None or self._editing:
             return
         try:
@@ -389,9 +430,12 @@ class ClientDirectoryWidget(QWidget):
             self._load(self._selected)
             self.status.setText("Клиент связан с делом.")
         except Exception:
-            self.status.setText("Не удалось связать клиента с делом.")
+            if self._ensure_access():
+                self.status.setText("Не удалось связать клиента с делом.")
 
     def unlink_client(self):
+        if not self._ensure_access():
+            return
         if self.case_id is None or self._selected is None or self._editing:
             return
         try:
@@ -399,12 +443,16 @@ class ClientDirectoryWidget(QWidget):
             self._load(self._selected)
             self.status.setText("Связь снята; карточка клиента сохранена.")
         except Exception:
-            self.status.setText("Не удалось снять связь.")
+            if self._ensure_access():
+                self.status.setText("Не удалось снять связь.")
 
     def open_preview(self):
+        if not self._ensure_access():
+            return
         if not self._linked or self._selected is None or self._editing:
             return
         if self._preview is not None:
             self._preview.reject()
         self._preview = DraftPreview(self.service, self._selected, self._revision, self.case_id, self)
-        self._preview.open()
+        if self._ensure_access():
+            self._preview.open()
