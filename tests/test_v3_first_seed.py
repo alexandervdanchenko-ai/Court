@@ -103,3 +103,70 @@ def test_v3_first_pointer_never_replaces_concurrent_pointer(tmp_path,key,monkeyp
     with pytest.raises(FileExistsError):
         install.seed_initial(root,vid,41)
     assert sentinel.read_bytes()==b"another pointer"
+
+
+def during_final_launcher_hash(monkeypatch,root,callback):
+    original=package._hash_stream
+    count=0
+    def wrapped(file,max_size):
+        nonlocal count
+        result=original(file,max_size)
+        if str(file.name)==str(root/layout.LAUNCHER_NAME):
+            count+=1
+            if count==2:
+                callback()
+        return result
+    monkeypatch.setattr(package,"_hash_stream",wrapped)
+
+
+def test_v3_initial_late_expiry_refuses_pointer_and_preserves_record(tmp_path,key,monkeypatch):
+    from datetime import datetime,timedelta
+    root,vid,staging=setup_v3(tmp_path,key,monkeypatch)
+    advanced=False
+    class Clock(datetime):
+        @classmethod
+        def now(cls,tz=None):
+            value=datetime.now(tz)
+            return value+timedelta(days=2) if advanced else value
+    def advance():
+        nonlocal advanced
+        advanced=True
+    monkeypatch.setattr(signed,"datetime",Clock)
+    during_final_launcher_hash(monkeypatch,root,advance)
+    with pytest.raises(signed.SignedUpdateError):
+        install.seed_initial(root,vid,41)
+    assert advanced
+    assert not (root/layout.POINTER).exists()
+    assert not staging.exists()
+    assert (root/install.HISTORY/vid/"package.zip").is_file()
+    assert (root/install.HISTORY/vid/"manifest.json").is_file()
+    # Existing preserved record is not silently removed or reused by a retry.
+    with pytest.raises(install.InstallError):
+        install.seed_initial(root,vid,41)
+    assert (root/install.HISTORY/vid/"package.zip").is_file()
+
+
+def test_v3_initial_late_profile_appearance_refuses_pointer(tmp_path,key,monkeypatch):
+    root,vid,staging=setup_v3(tmp_path,key,monkeypatch)
+    profile=paths.documents_dir()/scope.documents_folder()
+    sentinel=profile/"court_monitor.db"
+    def other_profile_appears():
+        profile.mkdir(parents=True)
+        sentinel.write_bytes(b"untouched")
+    during_final_launcher_hash(monkeypatch,root,other_profile_appears)
+    with pytest.raises(install.InstallError):
+        install.seed_initial(root,vid,41)
+    assert sentinel.read_bytes()==b"untouched"
+    assert not (root/layout.POINTER).exists()
+    assert (root/install.HISTORY/vid/"package.zip").is_file()
+
+
+@pytest.mark.parametrize("target",["manifest.json","package.zip"])
+def test_v3_initial_late_preserved_record_change_refuses_pointer(tmp_path,key,monkeypatch,target):
+    root,vid,staging=setup_v3(tmp_path,key,monkeypatch)
+    record=root/install.HISTORY/vid
+    during_final_launcher_hash(monkeypatch,root,lambda:(record/target).write_bytes(b"tamper"))
+    with pytest.raises((signed.SignedUpdateError,package.PackageError,install.InstallError)):
+        install.seed_initial(root,vid,41)
+    assert not (root/layout.POINTER).exists()
+    assert (record/target).read_bytes()==b"tamper"
