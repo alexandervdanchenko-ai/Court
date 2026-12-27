@@ -191,3 +191,56 @@ def test_same_case_ids_in_different_database_are_never_shared():
     finally:
         first.conn.close()
         second.conn.close()
+
+
+def _unresolved_arbitration_fixture():
+    db=fixture_database(3)
+    db.conn.execute("PRAGMA query_only=OFF")
+    db.conn.execute("UPDATE courts SET name='Арбитражный суд (учебный)' WHERE id=2")
+    # Named arbitration court without URL, and official host without valid card
+    # path. Both can have movement dates from old imported/saved data.
+    db.conn.execute("UPDATE cases SET court_id=2,next_hearing='2027-01-05 11:00' WHERE id=2")
+    db.conn.execute("UPDATE cases SET url='https://kad.arbitr.ru/not-a-card',next_hearing='2027-01-06 00:00' WHERE id=3")
+    db.conn.commit()
+    db.conn.execute("PRAGMA query_only=ON")
+    return db
+
+
+def test_unresolved_arbitration_case_never_reads_movement_or_misaligns_batch():
+    db=_unresolved_arbitration_fixture()
+    try:
+        scalar,_,_=measured(ScalarAdapter(db),db)
+        result,queries,_=measured(db,db)
+        assert result==scalar
+        assert len(queries)==1 and "case_id IN (1)" in queries[0]
+        ordinary=[e for e in result if e.get("case_ref")=="1" and e["kind"]=="hearing"]
+        assert len(ordinary)==4
+        second=[e for e in result if e.get("case_ref")=="2"]
+        third=[e for e in result if e.get("case_ref")=="3"]
+        assert len(second)==len(third)==1
+        assert second[0]["source_identity"]==third[0]["source_identity"]=="case_next_slot"
+        assert second[0]["uid"]=="hearing-2-next-slot@courtmonitor-local"
+        assert second[0]["start"]==datetime(2027,1,5,11)
+        assert third[0]["all_day"]==date(2027,1,6) and "start" not in third[0]
+        excluded=[e for e in result if e.get("case_ref")=="4"]
+        assert not excluded
+    finally:
+        db.conn.close()
+
+
+def test_legacy_projections_exclude_unresolved_arbitration_and_determination():
+    db=_unresolved_arbitration_fixture()
+    try:
+        now=datetime.combine(TODAY,datetime.min.time())
+        for public_feed in (False,True):
+            events=collect(db,now,public_feed=public_feed)
+            uids={e["uid"] for e in events}
+            assert "hearing-2-202701051100@courtmonitor" in uids
+            assert "hearing-3-20270106-unknown@courtmonitor" in uids
+            assert {uid for uid in uids if uid.startswith("hearing-2-")}=={"hearing-2-202701051100@courtmonitor"}
+            assert {uid for uid in uids if uid.startswith("hearing-3-")}=={"hearing-3-20270106-unknown@courtmonitor"}
+            assert "hearing-1-202701021400@courtmonitor" not in uids  # determination date
+            assert "hearing-1-202701021030@courtmonitor" in uids  # actual hearing
+            assert not any(uid.startswith("hearing-4-") for uid in uids)
+    finally:
+        db.conn.close()

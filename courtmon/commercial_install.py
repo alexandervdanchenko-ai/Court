@@ -148,6 +148,15 @@ def _history(root,vid):
     return verified
 
 
+def _confirm_target(root,directory,verified):
+    # Backup and compatibility checks may take time. Reopen the exact history
+    # used by verify_active_history before changing any selection metadata.
+    saved=_history(root,verified.vid)
+    if saved!=verified:
+        raise InstallError("Сохранённая сборка изменилась во время проверки.")
+    package.verify_installed(directory,saved)
+
+
 def seed_initial(root,vid,expected_build):
     """Initial Authenticode-trusted setup only; archive signed by the update key.
 
@@ -220,7 +229,10 @@ def activate(staged,root,current_vid,current_build,checks):
         try:
             zip_path=work/"package.zip"
             _copy_verified(staged,zip_path,payload["assets"]["package"])
-            (work/"manifest.json").write_bytes(raw)
+            with (work/"manifest.json").open("xb") as envelope:
+                envelope.write(raw)
+                envelope.flush()
+                os.fsync(envelope.fileno())
             extracted=work/"extracted"
             verified=package.verify_archive(zip_path,raw,current_build,extracted)
             if candidate.exists() or package._reparse(candidate):
@@ -237,7 +249,7 @@ def activate(staged,root,current_vid,current_build,checks):
                 os.replace(work,record)
             # All file checks and a successful database backup precede pointer activation.
             _checks(candidate,verified,checks)
-            package.verify_installed(candidate,verified)
+            _confirm_target(root,candidate,verified)
             # Check expiry again immediately before activation.
             signed.verify_manifest(raw,key,url,current_build)
             _switch(root,current_vid,vid)
@@ -264,7 +276,7 @@ def rollback(root,checks,expected=None):
         target=root/layout.VERSIONS/prev
         package.verify_installed(target,prior)
         _checks(target,prior,checks)
-        package.verify_installed(target,prior)
+        _confirm_target(root,target,prior)
         rejected_before=_rejected(root)
         existed=(root/layout.REJECTED).exists()
         rejected=rejected_before|{cur}
