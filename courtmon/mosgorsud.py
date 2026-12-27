@@ -629,6 +629,20 @@ def write_atomic(path: Path, data: bytes) -> Path:
     return _write_atomic(Path(path), data)
 
 
+def write_document(path: Path, data: bytes) -> Path:
+    """Immutable publication used only for commercial ordinary court acts."""
+    from .act_storage import publish
+    f, tmp = _tmp_beside(path)
+    try:
+        with f:
+            f.write(data)
+        _set_attrs(tmp, _FILE_ATTRIBUTE_NORMAL)
+        return publish(tmp, path, checkpoint=checkpoint)
+    except BaseException:
+        _unlink(tmp)
+        raise
+
+
 def tmp_beside(path: Path):
     """(открытый на запись файл, путь) временного .part рядом с path для потоковой записи; затем replace_file.
     При ошибке до замены временный файл удаляет вызывающий код (см. kad.download_doc)."""
@@ -653,7 +667,7 @@ def _expected_length(r):
     return n if n >= 0 else None
 
 
-def _save_stream(r, path: Path):
+def _save_stream(r, path: Path, *, immutable=False):
     """Потоковое сохранение ответа: порциями CHUNK во временный файл рядом с path, затем os.replace (с повторами,
     см. _replace). Документ сохраняется полностью или не сохраняется вовсе. Ошибки сети пробрасываются как есть,
     неполное или пустое тело - _Incomplete, ошибки диска - _LocalWrite. Возвращает (число байт, путь файла)."""
@@ -678,7 +692,12 @@ def _save_stream(r, path: Path):
         if expected is not None and size != expected:
             raise _Incomplete(f"файл получен не полностью: {size} из {expected} байт")
         try:
-            final = _replace(tmp, path)
+            if immutable:
+                from .act_storage import publish
+                _set_attrs(tmp, _FILE_ATTRIBUTE_NORMAL)
+                final = publish(tmp, path, checkpoint=checkpoint)
+            else:
+                final = _replace(tmp, path)
         except OSError as e:
             raise _LocalWrite(e)
     except BaseException:
@@ -696,6 +715,10 @@ def download_doc(session, url, folder: Path, name, port=None):
         raise SudrfError("Недопустимый адрес документа Мосгорсуда.")
     from .monitor import safe_name
     stamp = f"{datetime.now():%Y-%m-%d} {name}"
+    from .product_scope import commercial
+    immutable = commercial()
+    if immutable:
+        from .act_storage import destination
     path, ext, why = None, "", ""
     try:
         checkpoint()
@@ -710,12 +733,14 @@ def download_doc(session, url, folder: Path, name, port=None):
                 why = "вместо файла сайт суда вернул страницу"
             if r.status_code == 200 and "text/html" not in ctype:
                 ext = _ext(r.headers.get("Content-Disposition", ""), ctype)
-                dest = folder / (safe_name(stamp) + (ext or ".pdf"))
+                dest = (destination(folder, stamp, ext or ".pdf", url) if immutable
+                        else folder / (safe_name(stamp) + (ext or ".pdf")))
                 try:
                     folder.mkdir(parents=True, exist_ok=True)
                 except OSError as e:
                     raise _LocalWrite(e)
-                _size, path = _save_stream(r, dest)
+                _size, path = (_save_stream(r, dest, immutable=True) if immutable
+                               else _save_stream(r, dest))
     except SudrfError:
         raise
     except _LocalWrite as e:
@@ -755,8 +780,11 @@ def download_doc(session, url, folder: Path, name, port=None):
     if not data:
         raise SudrfError(f"не удалось скачать документ «{name}»" + (f" ({why})" if why else ""))
     folder.mkdir(parents=True, exist_ok=True)
-    path = folder / (safe_name(stamp) + (ext or ".pdf"))
-    path = write_atomic(path, data)     # путь через браузер: данные уже в памяти (base64 из вкладки)
+    if immutable:
+        path = write_document(destination(folder, stamp, ext or ".pdf", url), data)
+    else:
+        path = folder / (safe_name(stamp) + (ext or ".pdf"))
+        path = write_atomic(path, data)     # путь через браузер: данные уже в памяти (base64 из вкладки)
     del data
     from .monitor import mark_downloaded
     mark_downloaded(path, url)
