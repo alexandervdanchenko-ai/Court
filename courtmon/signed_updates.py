@@ -115,12 +115,20 @@ def validate_stream_manifest_url(manifest_url, expected_stream):
         raise SignedUpdateError("Некорректный путь манифеста V3.")
 
 
-def _verify_stream_paths(manifest_url, asset, expected_stream, build):
+def stream_package_url(manifest_url, expected_stream, build, sha256):
+    """Derive the immutable Windows x64 artifact URL from trusted scope and package identity."""
     validate_stream_manifest_url(manifest_url, expected_stream)
+    if (type(build) is not int or not 1<=build<=2**31-1
+            or type(sha256) is not str or not re.fullmatch(r"[a-f0-9]{64}",sha256)):
+        raise SignedUpdateError("Некорректная идентичность пакета V3.")
     prefix = _stream_prefix(expected_stream)
-    expected_path = (f"{prefix}/b{build}/{asset['sha256']}/"
-                     "CourtMonitor-commercial-win64.zip")
-    if "?" in asset["url"] or "#" in asset["url"] or urlsplit(asset["url"]).path != expected_path:
+    return (f"https://{urlsplit(manifest_url).netloc}{prefix}/b{build}/{sha256}/"
+            "CourtMonitor-commercial-win64.zip")
+
+
+def _verify_stream_paths(manifest_url, asset, expected_stream, build):
+    expected_url = stream_package_url(manifest_url,expected_stream,build,asset["sha256"])
+    if asset["url"] != expected_url:
         raise SignedUpdateError("Пакет V3 не имеет неизменяемого пути.")
 
 
