@@ -816,8 +816,13 @@ class CaseDialog(QDialog):
 
     def browse_folder(self):
         from PySide6.QtWidgets import QFileDialog
-        from .paths import cases_root
-        d = QFileDialog.getExistingDirectory(self, "Папка дела", self.folder.text() or str(cases_root()))
+        from .paths import cases_root, CasesRootUnavailable
+        try:
+            start = self.folder.text() or str(cases_root())
+        except CasesRootUnavailable as ex:
+            QMessageBox.warning(self, "Папка дела", str(ex))
+            return
+        d = QFileDialog.getExistingDirectory(self, "Папка дела", start)
         if d:
             self.folder.setText(d)
 
@@ -851,10 +856,15 @@ class CaseDialog(QDialog):
     def add_folder(self):
         """Привязать к делу ещё одну папку (первая становится основной)."""
         from PySide6.QtWidgets import QFileDialog
-        from .paths import cases_root
+        from .paths import cases_root, CasesRootUnavailable
         if self._case_id is None:
             return
-        d = QFileDialog.getExistingDirectory(self, "Добавить папку дела", self.folder.text() or str(cases_root()))
+        try:
+            start = self.folder.text() or str(cases_root())
+        except CasesRootUnavailable as ex:
+            QMessageBox.warning(self, "Папка дела", str(ex))
+            return
+        d = QFileDialog.getExistingDirectory(self, "Добавить папку дела", start)
         if not d:
             return
         self.db.add_case_folder(self._case_id, d)

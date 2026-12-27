@@ -10,7 +10,8 @@ from PySide6.QtWidgets import (
 
 from . import __version__
 from . import blocks as BLK
-from .paths import app_dir, cases_root
+from .paths import (app_dir, cases_root, CasesRootUnavailable,
+                    configured_cases_directory)
 from .service import autostart_enabled, set_autostart, setting
 from .settings_layout import help_label
 
@@ -209,17 +210,31 @@ class SettingsTab(QWidget):
 
         # --- папка для дел ---
         g5 = QGroupBox("Материалы дел"); f5 = QFormLayout(g5)
-        self.cases_dir = QLineEdit(db.get_setting("cases_dir", "") or str(cases_root()))
+        saved_cases_dir = db.get_setting("cases_dir", "") or ""
+        root_error = ""
+        try:
+            effective_cases_dir = str(cases_root())
+        except CasesRootUnavailable as ex:
+            effective_cases_dir = ""
+            root_error = str(ex)
+        self.cases_dir = QLineEdit(saved_cases_dir or effective_cases_dir)
+        self._cases_dir_initial = self.cases_dir.text().strip()
         bd = QPushButton("Обзор…"); bd.clicked.connect(self.browse_cases_dir)
         dh = QHBoxLayout(); dh.addWidget(self.cases_dir); dh.addWidget(bd)
         f5.addRow("Папка для дел:", dh)
+        if root_error:
+            warning = QLabel(root_error); warning.setWordWrap(True)
+            f5.addRow("", warning)
         f5.addRow("", help_label("Акты сохраняются в выбранную папку; OneDrive отправляет их в облако.", "Укажите папку внутри OneDrive (например, «C:\\Users\\…\\OneDrive\\Дела»): судебные акты будут "
                              "сохраняться туда и синхронизироваться с облаком. Для отдельного дела можно указать "
                              "собственную папку в его карточке («Папка дела»)."))
         from . import folders as _FD
         cr = db.get_setting("case_roots", "")
         if not cr:                    # предложение: корни, в которых уже лежат привязанные папки дел
-            cr = "\n".join(r for r in _FD.roots(db) if not _FD.is_service(r))
+            try:
+                cr = "\n".join(r for r in _FD.roots(db) if not _FD.is_service(r))
+            except CasesRootUnavailable:
+                cr = ""
         self.case_roots = QPlainTextEdit(cr)
         self.case_roots.setMaximumHeight(70)
         self.case_roots.setPlaceholderText("C:\\Users\\…\\OneDrive\\001 ДЕЛА — по одной папке в строке")
@@ -750,8 +765,9 @@ class SettingsTab(QWidget):
             f4.addRow("", rb)
         self._pages["look"].addWidget(g4)
 
+        from html import escape
         info = QLabel(f"<b>Мониторинг судебных дел</b>, версия {__version__}<br>"
-                      f"Рабочая папка: {app_dir()}<br>Папки дел и судебные акты: {cases_root()}<br>"
+                      f"Рабочая папка: {app_dir()}<br>Папки дел и судебные акты: {escape(effective_cases_dir or root_error)}<br>"
                       "Все сведения хранятся только на этом компьютере; для резервной копии скопируйте рабочую папку.")
         info.setTextFormat(Qt.RichText); info.setWordWrap(True)
         self._pages["look"].addWidget(info)
@@ -1824,6 +1840,14 @@ class SettingsTab(QWidget):
     def _save_impl(self):
         from .service import parse_times
         from . import telegram_channel
+        from .product_scope import commercial
+        cases_changed = commercial() and self.cases_dir.text().strip() != self._cases_dir_initial
+        if commercial() and cases_changed:
+            try:
+                configured_cases_directory(self.cases_dir.text())
+            except CasesRootUnavailable as ex:
+                QMessageBox.warning(self, "Папка материалов дел", str(ex))
+                return
         if self.tg_sync_on.isChecked() and not telegram_channel.CHAT_RE.fullmatch(self.tg_sync_chat.text().strip()):
             QMessageBox.warning(self, "Telegram-резерв", "Укажите положительный числовой ID приватного чата Telegram.")
             return
@@ -1868,7 +1892,10 @@ class SettingsTab(QWidget):
         self.db.set_setting("mos_role", self.mos_role.currentText().strip() or "Частное лицо")
         self.db.set_setting("gas_autologin", "1" if self.gas_auto.isChecked() else "0")
         self.db.set_setting("browser_path", self.browser_path.text().strip())
-        self.db.set_setting("cases_dir", self.cases_dir.text().strip())
+        # A missing/unreadable location is not permission to reset the setting.
+        if not commercial() or cases_changed:
+            self.db.set_setting("cases_dir", self.cases_dir.text().strip())
+            self._cases_dir_initial = self.cases_dir.text().strip()
         self.db.set_setting("case_roots", "\n".join(x.strip() for x in self.case_roots.toPlainText().splitlines() if x.strip()))
         self.db.set_setting("acts_to_inbox", "1" if self.acts_inbox.isChecked() else "0")
         self.db.set_setting("inbox_autosort", "1" if self.inbox_auto.isChecked() else "0")

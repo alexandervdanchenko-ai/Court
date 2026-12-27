@@ -116,7 +116,10 @@ def excepthook(exc_type, exc, tb):
         # проверки сборки (Packaging) и замеры: ошибка записана в error.log и отчёт; модальное окно не показывается,
         # иначе процесс без человека у экрана ждёт нажатия кнопки бесконечно
         return
-    if commercial_log:
+    from courtmon.paths import CasesRootUnavailable
+    if isinstance(exc, CasesRootUnavailable):
+        body = str(CasesRootUnavailable())
+    elif commercial_log:
         body = ("Произошла ошибка.\n\n" + visible_error + "\n\n"
                 "Технические сведения сохранены локально. Для обращения в поддержку сформируйте "
                 "структурированный отчёт в личном кабинете программы.")
