@@ -39,13 +39,17 @@ def _asset(path, url, signature):
 
 
 def sign_manifest(private_key, license_public_key, manifest_url, exe, exe_url,
-                  package, package_url, version, build, output, hours=24, notes="", *, package_only=False, key_password=None):
+                  package, package_url, version, build, output, hours=24, notes="", *, package_only=False, key_password=None, stream=None):
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
     key_path = Path(private_key)
     output = Path(output)
     if type(package_only) is not bool:
         raise ValueError("package_only must be a bool")
+    if stream is not None:
+        S.validate_expected_stream(stream)
+        if package_only is not True:
+            raise ValueError("V3 requires an installed ZIP package")
     if package_only:
         if exe is not None or exe_url is not None:
             raise ValueError("ZIP-only manifest cannot carry loose EXE metadata")
@@ -77,14 +81,28 @@ def sign_manifest(private_key, license_public_key, manifest_url, exe, exe_url,
                "issued_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"),
                "expires_at": (now + timedelta(hours=hours)).strftime("%Y-%m-%dT%H:%M:%SZ"),
                "notes": notes, "assets": assets}
+    if stream is not None:
+        product, platform, architecture, channel = stream
+        payload.update(format=S.STREAM_FORMAT, product=product, platform=platform,
+                       architecture=architecture, channel=channel,
+                       artifact_kind=S.STREAM_ARTIFACT_KIND)
     signed = json.dumps({"payload": payload, "signature": base64.b64encode(key.sign(S.canonical(payload))).decode("ascii")},
                         ensure_ascii=False, indent=2)
-    S.verify_manifest(signed, pub, manifest_url, 0, now=now)
+    S.verify_manifest(signed, pub, manifest_url, 0, now=now, expected_stream=stream)
+    if stream is not None:
+        from courtmon import commercial_package
+        commercial_package._verify_signing_archive(package,signed,public_key=pub,
+            manifest_url=manifest_url,expected_stream=stream)
     fd, temp = tempfile.mkstemp(prefix=f".{output.name}.", suffix=".tmp", dir=output.parent)
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as file:
             file.write(signed)
-        os.replace(temp, output)
+        if stream is not None:
+            # Atomically publish to a new local filename without replacing an
+            # existing manifest. Temporary file and target share a directory.
+            os.link(temp, output)
+        else:
+            os.replace(temp, output)
     finally:
         Path(temp).unlink(missing_ok=True)
     return output
