@@ -84,8 +84,9 @@ def render(public_key_pem, server, build=None, commercial=False, update_pem=b"",
     if update_expected_stream is not None:
         if not commercial or not update_pem or not update_manifest:
             raise ValueError("V3 requires commercial signed updates")
-        from courtmon.signed_updates import validate_stream_manifest_url
+        from courtmon.signed_updates import validate_stream_manifest_url, validate_stream_build
         validate_stream_manifest_url(update_manifest,update_expected_stream)
+        validate_stream_build(build)
         lines.append(f"UPDATE_EXPECTED_STREAM = {update_expected_stream!r}")
     if build is not None:
         lines.append(f"BUILD = {build}")
