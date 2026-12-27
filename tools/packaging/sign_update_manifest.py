@@ -47,7 +47,7 @@ def sign_manifest(private_key, license_public_key, manifest_url, exe, exe_url,
     if type(package_only) is not bool:
         raise ValueError("package_only must be a bool")
     if stream is not None:
-        S.validate_expected_stream(stream)
+        S.validate_stream_manifest_url(manifest_url,stream)
         if package_only is not True:
             raise ValueError("V3 requires an installed ZIP package")
     if package_only:
@@ -74,6 +74,12 @@ def sign_manifest(private_key, license_public_key, manifest_url, exe, exe_url,
         raise ValueError("Подпись обновлений требует отдельный ключ, не dev и не ключ лицензий.")
     now = datetime.now(timezone.utc).replace(microsecond=0)
     assets = {"package": _asset(package, package_url, b"PK")}
+    if stream is not None:
+        asset=assets["package"]
+        derived=S.stream_package_url(manifest_url,stream,build,asset["sha256"])
+        if package_url is not None and package_url!=derived:
+            raise ValueError("V3 requires the exact derived immutable package URL")
+        asset["url"]=derived
     if not package_only:
         assets["exe"] = _asset(exe, exe_url, b"MZ")
     payload = {"format": S.PACKAGE_ONLY_FORMAT if package_only else S.FORMAT,
@@ -108,11 +114,14 @@ def sign_manifest(private_key, license_public_key, manifest_url, exe, exe_url,
     return output
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("private-key", "license-public-key", "manifest-url", "package", "package-url",
+    for name in ("private-key", "license-public-key", "manifest-url", "package",
                  "version", "output"):
         parser.add_argument("--" + name, required=True)
+    parser.add_argument("--package-url",help="legacy V1/V2 URL; derived automatically for V3")
+    parser.add_argument("--v3-channel",choices=("development","internal","beta","stable"),
+                        help="explicit Windows x64 V3 channel; requires --package-only")
     parser.add_argument("--exe")
     parser.add_argument("--exe-url")
     parser.add_argument("--package-only", action="store_true",
@@ -122,10 +131,20 @@ def main():
     parser.add_argument("--notes", default="")
     parser.add_argument("--prompt-passphrase", action="store_true",
                         help="Use the encrypted owner key from the protected local signer directory; hidden console input only.")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     try:
         options = vars(args)
         prompt = options.pop("prompt_passphrase")
+        channel=options.pop("v3_channel")
+        if channel is None:
+            if args.package_url is None:
+                parser.error("--package-url is required for V1/V2")
+        else:
+            if not args.package_only or args.package_url is not None or args.exe is not None or args.exe_url is not None:
+                parser.error("V3 requires --package-only without --package-url or EXE arguments")
+            stream=("courtmonitor-commercial","windows","x64",channel)
+            S.validate_stream_manifest_url(args.manifest_url,stream)
+            options["stream"]=stream
         if prompt:
             from tools.packaging.owner_update_signing import owner_private_path, hidden_passphrase
             if Path(args.private_key).absolute() != owner_private_path():
