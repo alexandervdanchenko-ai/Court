@@ -108,13 +108,19 @@ def _stream_prefix(expected_stream):
     return "/updates/v3/" + "/".join(validate_expected_stream(expected_stream))
 
 
-def _verify_stream_paths(manifest_url, asset, expected_stream, build):
+def validate_stream_manifest_url(manifest_url, expected_stream):
+    origin(manifest_url)
     prefix = _stream_prefix(expected_stream)
-    if urlsplit(manifest_url).path != prefix + "/manifest.json":
+    if "?" in manifest_url or "#" in manifest_url or urlsplit(manifest_url).path != prefix + "/manifest.json":
         raise SignedUpdateError("Некорректный путь манифеста V3.")
+
+
+def _verify_stream_paths(manifest_url, asset, expected_stream, build):
+    validate_stream_manifest_url(manifest_url, expected_stream)
+    prefix = _stream_prefix(expected_stream)
     expected_path = (f"{prefix}/b{build}/{asset['sha256']}/"
                      "CourtMonitor-commercial-win64.zip")
-    if urlsplit(asset["url"]).path != expected_path:
+    if "?" in asset["url"] or "#" in asset["url"] or urlsplit(asset["url"]).path != expected_path:
         raise SignedUpdateError("Пакет V3 не имеет неизменяемого пути.")
 
 
@@ -246,10 +252,34 @@ def _read_manifest(url):
         raise SignedUpdateError("Не удалось получить подписанный манифест.") from None
 
 
-def latest(current_build):
+def expected_stream_config():
+    from . import build_config as cfg
+    stream = cfg.UPDATE_EXPECTED_STREAM
+    if stream is not None:
+        validate_expected_stream(stream)
+        _, url = config()
+        validate_stream_manifest_url(url, stream)
+    return stream
+
+
+def verify_fresh_manifest(raw, current_build):
     key, url = config()
+    stream = expected_stream_config()
+    return verify_manifest(raw, key, url, current_build, expected_stream=stream)
+
+
+def latest(current_build):
+    _, url = config()
+    stream = expected_stream_config()
     raw = _read_manifest(url)
-    p = verify_manifest(raw, key, url, current_build)
+    p = verify_fresh_manifest(raw, current_build)
+    if stream is not None and p["build"] == current_build:
+        from . import commercial_install, layout
+        try:
+            identity = commercial_install.verify_active_identity(layout.version_root(), current_build)
+        except (ValueError, OSError, TypeError):
+            raise SignedUpdateError("Не удалось подтвердить установленную сборку.") from None
+        verify_installed_identity(p, current_build, identity)
     def asset_info(a):
         return {"asset_url": a["url"], "download_url": a["url"], "size": a["size"], "sha256": a["sha256"]}
     # Legacy v1 may have loose executable metadata, but v2 never has it.
@@ -274,9 +304,8 @@ def download(info, current_build, package, progress=lambda done, total: None):
     if package is not True:
         raise SignedUpdateError("Коммерческая версия обновляется только подписанным ZIP-пакетом установленной программы.")
     import requests
-    key, url = config()
     raw = info.get("_signed_manifest") if isinstance(info, dict) else None
-    verified = verify_manifest(raw, key, url, current_build)
+    verified = verify_fresh_manifest(raw, current_build)
     if verified["build"] <= current_build:
         raise SignedUpdateError("Эта сборка уже установлена.")
     asset = verified["assets"]["package"]
@@ -325,14 +354,13 @@ def verify_staged(path, current_build, package):
     """Повторно проверить подписанное разрешение и содержимое непосредственно перед установкой."""
     if package is not True:
         raise SignedUpdateError("Коммерческая версия обновляется только подписанным ZIP-пакетом установленной программы.")
-    key, url = config()
     path = Path(path)
     try:
         if path.is_symlink() or path.resolve().parent != staging_dir().resolve() or _sidecar(path).is_symlink():
             raise SignedUpdateError("Файл не находится в доверенной папке staging.")
         with _sidecar(path).open("rb") as file:
             raw = file.read(MAX_MANIFEST + 1)
-        p = verify_manifest(raw, key, url, current_build)
+        p = verify_fresh_manifest(raw, current_build)
         asset = p["assets"]["package"]
         if p["build"] <= current_build or path.suffix != ".zip":
             raise SignedUpdateError("Некорректная версия/формат staging.")
