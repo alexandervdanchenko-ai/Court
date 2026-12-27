@@ -4,7 +4,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CommercialForegroundPcStatusContractTest {
-    private val scope = CommercialForegroundPcStatus.Scope("account", "phone", "pc", "pair", "gen")
+    private val scope = CommercialForegroundPcStatus.Scope("a".repeat(64), "b".repeat(64), "c".repeat(64), "d".repeat(32), "e".repeat(32))
     private val id = "11111111-2222-4333-8444-555555555555"
     private val model get() = CommercialForegroundPcStatus(scope,1000,60).apply { begin(id,100,500) }
     // Synthetic adapter only; no real verifier, transport, keys or endpoint.
@@ -103,7 +103,9 @@ class CommercialForegroundPcStatusContractTest {
     @Test fun staleNewerAndRegressedClockDoNotPresentCurrentRunning() {
         val m=model
         m.accept(snapshot(CommercialForegroundPcStatus.Remote.RUNNING,110),scope,110)
-        m.accept(snapshot(CommercialForegroundPcStatus.Remote.RUNNING,120),scope,181)
+        assertThrows(IllegalArgumentException::class.java) {
+            m.accept(snapshot(CommercialForegroundPcStatus.Remote.RUNNING,120),scope,181)
+        }
         assertEquals(CommercialForegroundPcStatus.View.UNCERTAIN,m.view)
         m.accept(snapshot(CommercialForegroundPcStatus.Remote.RUNNING,182),scope,182)
         m.tick(181); assertEquals(CommercialForegroundPcStatus.View.UNCERTAIN,m.view)
@@ -111,6 +113,21 @@ class CommercialForegroundPcStatusContractTest {
         m.accept(snapshot(CommercialForegroundPcStatus.Remote.COMPLETE,184),scope,184)
         m.tick(250); assertEquals(CommercialForegroundPcStatus.View.COMPLETE,m.view)
         m.tick(1000); assertEquals(CommercialForegroundPcStatus.View.REVOKED,m.view)
+    }
+    @Test fun directObservationDeniesStaleTerminalOrPrematureExpiry() {
+        val early=model
+        assertThrows(IllegalArgumentException::class.java) {
+            early.accept(snapshot(CommercialForegroundPcStatus.Remote.EXPIRED,110),scope,110)
+        }
+        assertEquals(CommercialForegroundPcStatus.View.WAITING,early.view)
+        val m=model
+        m.accept(snapshot(CommercialForegroundPcStatus.Remote.RUNNING,110),scope,110)
+        assertThrows(IllegalArgumentException::class.java) {
+            m.accept(snapshot(CommercialForegroundPcStatus.Remote.COMPLETE,120),scope,181)
+        }
+        assertEquals(CommercialForegroundPcStatus.View.UNCERTAIN,m.view)
+        m.accept(snapshot(CommercialForegroundPcStatus.Remote.COMPLETE,182),scope,182)
+        assertEquals(CommercialForegroundPcStatus.View.COMPLETE,m.view)
     }
     @Test fun russianForegroundLabelsDoNotPromiseBackgroundOrSuccess() {
         val expected = mapOf(

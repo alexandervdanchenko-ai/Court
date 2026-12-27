@@ -22,6 +22,34 @@ internal class CommercialForegroundPcStatus(
     // authentic account/device/pair authority and status provenance first.
     // Never construct it from raw transport JSON in UI code.
     data class VerifiedSnapshot(val scope: Scope, val command: String, val observed: Long, val state: Remote)
+    companion object {
+        /**
+         * Domain consistency only for a reply already authenticated by the
+         * separate future authority adapter. This is not a wire verifier.
+         * The adapter must independently confirm its live grant before calling.
+         */
+        internal fun eligibleNewObservation(
+            value: VerifiedSnapshot, expected: Scope, current: Scope, command: String,
+            issued: Long, deadline: Long, grantExpiry: Long, maxAge: Long,
+            lastObserved: Long, now: Long
+        ): Boolean {
+            val canonicalScope = listOf(expected.account, expected.phone, expected.pc)
+                .all { it.matches(Regex("[0-9a-f]{64}")) } &&
+                listOf(expected.pair, expected.generation).all { it.matches(Regex("[0-9a-f]{32}")) }
+            if (!canonicalScope || expected != current || value.scope != expected || value.command != command) return false
+            val canonicalCommand = try { UUID.fromString(command).toString() == command }
+                catch (_: IllegalArgumentException) { false }
+            if (!canonicalCommand || issued < 0 || issued >= deadline || deadline > grantExpiry ||
+                maxAge <= 0 || now >= grantExpiry || value.observed !in issued..now ||
+                value.observed <= lastObserved || now - value.observed > maxAge) return false
+            return when (value.state) {
+                Remote.WAITING, Remote.CONFIRMATION_REQUIRED -> value.observed < deadline
+                Remote.EXPIRED -> value.observed >= deadline
+                else -> true
+            }
+        }
+    }
+
     var view = View.NONE
         private set
     private var command: String? = null
@@ -62,7 +90,10 @@ internal class CommercialForegroundPcStatus(
                 value.observed in issued..now)
         val old = accepted
         if (old == value) { tick(now); return } // stale repeat never clears uncertainty
-        require(old == null || value.observed > old.observed)
+        // Age the current presentation even if the new observation is rejected.
+        tick(now)
+        require(view != View.REVOKED && eligibleNewObservation(value, scope, current, command!!,
+            issued, deadline, grantExpiry, maxObservationAge, old?.observed ?: -1L, now))
         // Polling may skip intermediate states; a COMPLETE snapshot is safe
         // only at the separately verified status boundary, not a local event.
         val next = value.state
@@ -73,9 +104,8 @@ internal class CommercialForegroundPcStatus(
             else -> next == old.state // terminal observation cannot regress
         }
         require(valid)
-        // After delivery TTL a trustworthy server must not still report queued
-        // waiting/confirmation (3c5db5e). Running can outlive delivery expiry.
-        require(value.observed < deadline || next !in setOf(Remote.WAITING,Remote.CONFIRMATION_REQUIRED))
+        // Delivery deadline and observation age were checked above. A running
+        // check can outlive delivery expiry while fresh status remains available.
         accepted = value
         view = View.valueOf(next.name)
         tick(now)
