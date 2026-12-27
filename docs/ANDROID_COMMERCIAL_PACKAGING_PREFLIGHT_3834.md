@@ -100,3 +100,28 @@ Official references:
 - [Build variants, debug/release and application ID](https://developer.android.com/build/build-variants)
 - [Public APK signature verification](https://developer.android.com/tools/apksigner)
 - [AGP and supported API tool versions](https://developer.android.com/build/releases/about-agp)
+
+
+### Exact native merged manifest evidence (d0378fa, compile-only)
+
+The independently compiled d0378fa release produced the decoded merged manifest
+fixture `tests/fixtures/android/commercial_release_merged_manifest_d0378fa.xml`
+(SHA-256 `1012ecf25111b3aa600ef0ed855f7704f6f260d53f280df39f64ca424b939d9d`).
+It contains the launcher and the AndroidX ProfileInstallReceiver (exported,
+permission android.permission.DUMP, enabled true, directBootAware false), with
+exactly the INSTALL_PROFILE, SKIP_FILE, SAVE_PROFILE and BENCHMARK_OPERATION
+profileinstaller actions; the reader and startup provider are not exported.
+No JobService is registered. SDK minimum remains 26, target 36. The fixture
+represents genuine compile-only output, not a released or signed APK.
+
+The preflight now requires precisely the two reviewed exported components and
+the exact typed receiver record in both independently checked review and APK
+facts. The bounded decoded manifest evidence extractor checks explicit export,
+unique component names, exact receiver attribute and single-action filter
+shape. No extra exports, missing receiver protection, added/altered actions or
+other receiver filter payloads can be admitted just by matching a checklist.
+Removal/change of this reviewed dependency receiver requires a revised contract.
+The extractor is not authentication: the actual APK's signer, provenance,
+manifest evidence, enabled production reader/origin and physical-device
+acceptance still must be independently verified. Current release BuildConfig
+reader=false and empty origin remain unchanged; no APK has been assembled.
