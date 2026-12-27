@@ -44,6 +44,9 @@ internal class CommercialIndependentMonitorAndroidPort(context: Context) : Comme
 
     override fun replaceOwned(spec: CommercialIndependentMonitorGate.JobSpec):Boolean {
         return try {
+            // Required-network jobs need ACCESS_NETWORK_STATE on Android 14+.
+            // Deliberately fail closed while the dormant manifest lacks it.
+            if (!CommercialMonitorJobNetwork.permitted(app)) return false
             // No scheduling while service isn't deliberately implemented and
             // registered. Check exact component, permission, and export policy.
             val info = app.packageManager.getServiceInfo(component,0)

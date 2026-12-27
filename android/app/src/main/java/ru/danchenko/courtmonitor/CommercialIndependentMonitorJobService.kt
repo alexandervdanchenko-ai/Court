@@ -2,6 +2,7 @@ package ru.danchenko.courtmonitor
 
 import android.app.job.JobParameters
 import android.app.job.JobService
+import android.net.Network
 import java.util.concurrent.Executors
 import ru.danchenko.courtmonitor.core.CommercialIndependentMonitorGate
 import ru.danchenko.courtmonitor.core.CommercialIndependentMonitorPass
@@ -16,7 +17,8 @@ import ru.danchenko.courtmonitor.core.CommercialMonitorSingleRun
  * Local scope and existing public parser. Do not register until accepted.
  */
 internal interface CommercialMonitorRuntimeHost {
-    fun independentMonitorPass(): CommercialIndependentMonitorPass?
+    // Checker must use the assigned network, not an implicit/default route.
+    fun independentMonitorPass(network: Network): CommercialIndependentMonitorPass?
 }
 
 /**
@@ -32,14 +34,17 @@ class CommercialIndependentMonitorJobService : JobService() {
         if(params.jobId!=CommercialIndependentMonitorGate.JOB_ID)return false
         val ticket=CommercialIndependentMonitorJobTicketCodec.decode(params.extras) ?:return false
         val host=application as? CommercialMonitorRuntimeHost ?:return false
+        val network=CommercialMonitorJobNetwork.assigned(this,params) ?:return false
         val run=active.start(ticket,params) ?:return false
         return try{
             val task=worker.submit {
                 try{
-                    if(!run.isCancelled()){
+                    if(!run.isCancelled() && CommercialMonitorJobNetwork.usable(this,network)){
                         // Provider and protected storage are accessed only off
                         // the main thread. The pass rechecks scope each step.
-                        host.independentMonitorPass()?.run(ticket,run::isCancelled)
+                        host.independentMonitorPass(network)?.run(ticket) {
+                            run.isCancelled() || !CommercialMonitorJobNetwork.usable(this,network)
+                        }
                     }
                 }catch(_:Exception){
                     // Fail closed; do not log case data, source details or token.
