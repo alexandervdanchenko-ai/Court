@@ -10,7 +10,8 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from courtmon import signed_updates as S
 
-URL = "https://updates.example.invalid/latest.json"
+BASE = "https://updates.example.invalid/updates/v3/courtmonitor-commercial/windows/x64/beta"
+URL = BASE + "/manifest.json"
 STREAM = ("courtmonitor-commercial", "windows", "x64", "beta")
 NOW = datetime(2026, 12, 27, tzinfo=timezone.utc)
 
@@ -22,7 +23,7 @@ def payload():
         "issued_at": NOW.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "expires_at": (NOW + timedelta(hours=24)).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "notes": "Synthetic fixture",
-        "assets": {"package": {"url": "https://updates.example.invalid/42.zip",
+        "assets": {"package": {"url": BASE + "/b42/" + hashlib.sha256(b"synthetic").hexdigest() + "/CourtMonitor-commercial-win64.zip",
             "size": 1_000_000, "sha256": hashlib.sha256(b"synthetic").hexdigest()}}}
 
 
@@ -99,6 +100,32 @@ class V3VerifierTests(unittest.TestCase):
     def test_extra_field(self):
         with self.assertRaises(S.SignedUpdateError):
             self.verify(dict(payload(), rollback=True))
+
+    def test_wrong_immutable_paths(self):
+        for suffix in ("/42.zip", "/b43/" + "a" * 64 + "/CourtMonitor-commercial-win64.zip",
+            "/b42/" + "a" * 64 + "/CourtMonitor-commercial-win64.zip",
+            "/b42/../42.zip", "/b42/%34%32.zip"):
+            p = payload()
+            p["assets"]["package"]["url"] = BASE + suffix
+            with self.subTest(suffix=suffix), self.assertRaises(S.SignedUpdateError):
+                self.verify(p)
+        p = payload()
+        with self.assertRaises(S.SignedUpdateError):
+            S.verify_manifest(self.signed(p), self.pub, BASE + "/wrong.json", 41,
+                now=NOW, expected_stream=STREAM)
+
+    def test_installed_identity(self):
+        p = self.verify(payload(), 42)
+        asset = p["assets"]["package"]
+        identity = (42, p["version"], asset["size"], asset["sha256"])
+        self.assertEqual(S.verify_installed_identity(p, 42, identity), "same_build")
+        for invalid in (None, (True, *identity[1:]), (42, "wrong", *identity[2:]),
+            (42, identity[1], 0, identity[3]), (42, identity[1], identity[2], "0" * 64)):
+            with self.subTest(invalid=invalid), self.assertRaises(S.SignedUpdateError):
+                S.verify_installed_identity(p, 42, invalid)
+        self.assertEqual(S.verify_installed_identity(p, 41, None), "newer")
+        with self.assertRaises(S.SignedUpdateError):
+            S.verify_installed_identity(p, 43, identity)
 
     def test_expired(self):
         p = payload()
