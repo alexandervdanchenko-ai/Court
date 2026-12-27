@@ -161,6 +161,22 @@ def verify_archive(path,raw,current_build,extract_to=None,*,historical=False):
     payload=signed.verify_manifest(raw,key,url,current_build,now=when)
     if not historical and payload["build"]<=current_build:
         raise PackageError("Сборка не новее установленной.")
+    return _verify_verified_archive(path,payload,extract_to)
+
+
+def _verify_signing_archive(path,raw,*,public_key,manifest_url,expected_stream):
+    """Private offline V3 signing preflight using the signer's selected public context.
+
+    Fresh envelope only; no extraction, runtime overrides, history or activation.
+    The signing caller must independently enforce its trusted owner-key policy.
+    """
+    stream=signed.validate_expected_stream(expected_stream)
+    payload=signed.verify_manifest(raw,public_key,manifest_url,0,expected_stream=stream)
+    return _verify_verified_archive(path,payload)
+
+
+def _verify_verified_archive(path,payload,extract_to=None):
+    """Shared archive checker, reached only after authenticated envelope validation."""
     vid=layout.vid_for(payload["version"],payload["build"])
     path=Path(path)
     destination=Path(extract_to) if extract_to is not None else None
