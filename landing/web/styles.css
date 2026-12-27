@@ -245,3 +245,69 @@ tbody a { display: inline-block; }
   .submit h3, .agent h3 { font-size: 19px; }
   .agent, .submit, .offer, .future, .commands, .compare { overflow-wrap: anywhere; }
 }
+
+.scope, .catalog { border-top: 1px solid var(--line); padding-block: clamp(36px,4vw,66px); }
+.routes { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 0 6%; }
+.routes a {
+  display: grid;
+  grid-template-columns: 32px minmax(0,1fr);
+  gap: 16px;
+  align-items: start;
+  border-top: 1px solid var(--line);
+  padding: 22px 0;
+  text-decoration: none;
+}
+.routes span { color: var(--text); font-size: 17px; }
+.routes strong { display: block; font-size: 21px; letter-spacing: -.03em; line-height: 1.24; margin-bottom: 6px; }
+.routes strong::after { content: " ↓"; color: var(--action); font-weight: 400; }
+.routes a:hover strong { color: var(--action); text-decoration: underline; }
+.payment p:first-child { margin-top: 0; }
+.payment a { display: inline-flex; align-items: center; min-height: 44px; margin-top: 10px; }
+.chapter summary { padding: 19px 0; font-size: clamp(19px,2vw,24px); }
+.chapter summary:target { color:#145497; }
+.answers { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 6%; padding:10px 0 16px; }
+.answers h3 { margin:0 0 8px; font-size:19px; }
+details[open] > summary { color: #145497; }
+.compare .source-note { font-size: 15px; max-width: 88ch; }
+.compare .lead { max-width: 72ch; margin-bottom: 15px; }
+.compare details { padding-block: 8px; }
+.compare details p { max-width: 82ch; }
+.cell-label { display: none; }
+.compare table { font-size: 16px; line-height: 1.45; }
+.compare td, .compare th { padding: 16px 12px; overflow-wrap: anywhere; }
+.compare thead th:first-child { width: 16%; }
+.compare thead th:nth-child(2) { width: 27%; }
+.compare thead th:nth-child(3) { width: 25%; }
+.compare thead th:last-child { width: 32%; }
+@media (max-width: 1280px) {
+  header { gap: 4px; padding-block: 10px 4px; }
+  nav { width: 100%; }
+}
+@media (max-width: 960px) {
+
+
+
+
+
+  nav { font-size: 15px; gap: 0 8px; }
+}
+@media (max-width: 850px) {
+  .cell-label { display: block; font-size: 14px; font-weight: 700; color: var(--text); padding-bottom: 3px; }
+  .compare td, .compare th { padding: 0; }
+  .compare tbody td { margin-top: 16px; }
+  .compare td:last-child { color: var(--ink); }
+}
+@media (max-width: 770px) {
+  .routes { grid-template-columns: minmax(0,1fr); }
+  .routes a { padding-block: 16px; gap: 10px; }
+  .routes strong { font-size: 19px; }
+  .routes span { font-size: 16px; }
+
+  .answers { grid-template-columns: minmax(0,1fr); }
+  .catalog, .scope, .payment, .remote { overflow-wrap: anywhere; }
+  nav { grid-template-columns: auto auto; }
+  nav a:first-child { display: none; }
+  nav a:nth-child(odd) { justify-self: end; }
+  nav a:nth-child(even) { justify-self: start; }
+
+}
