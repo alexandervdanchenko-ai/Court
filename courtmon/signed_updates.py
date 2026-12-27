@@ -18,6 +18,11 @@ from urllib.parse import urlsplit
 FORMAT = "courtmon-update/1"
 PACKAGE_ONLY_FORMAT = "courtmon-update/2"
 CHANNEL = "commercial-windows-x64"
+STREAM_FORMAT = "courtmon-update/3"
+STREAM_ARTIFACT_KIND = "installed-commercial-zip"
+STREAM_CHANNELS = frozenset(("development", "internal", "beta", "stable"))
+STREAM_FIELDS = frozenset(("format", "product", "platform", "architecture", "channel",
+    "artifact_kind", "build", "version", "issued_at", "expires_at", "notes", "assets"))
 MAX_MANIFEST = 64 * 1024
 MAX_ASSET = 1024 * 1024 * 1024
 MIN_ASSET = 1_000_000
@@ -90,7 +95,16 @@ def config():
     return cfg.UPDATE_PUBLIC_KEY_PEM, cfg.UPDATE_MANIFEST_URL
 
 
-def verify_manifest(raw, public_key, manifest_url, current_build, now=None):
+def validate_expected_stream(stream):
+    if (type(stream) is not tuple or len(stream) != 4
+            or any(type(value) is not str for value in stream)
+            or stream[:3] != ("courtmonitor-commercial", "windows", "x64")
+            or stream[3] not in STREAM_CHANNELS):
+        raise SignedUpdateError("Неподдерживаемый канал обновлений V3.")
+    return stream
+
+
+def verify_manifest(raw, public_key, manifest_url, current_build, now=None, *, expected_stream=None):
     """Проверить подпись, канал, допустимый интервал, монотонность сборки и оба файла."""
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -113,8 +127,19 @@ def verify_manifest(raw, public_key, manifest_url, current_build, now=None):
     except (ValueError, TypeError, InvalidSignature, UnicodeError, RecursionError):
         raise SignedUpdateError("Подпись манифеста не подтверждена.") from None
     format_id = payload.get("format")
-    if format_id not in (FORMAT, PACKAGE_ONLY_FORMAT) or payload.get("channel") != CHANNEL:
-        raise SignedUpdateError("Манифест предназначен для другого канала.")
+    if expected_stream is None:
+        if format_id not in (FORMAT, PACKAGE_ONLY_FORMAT) or payload.get("channel") != CHANNEL:
+            raise SignedUpdateError("Манифест предназначен для другого канала.")
+    else:
+        expected = validate_expected_stream(expected_stream)
+        if (format_id != STREAM_FORMAT or set(payload) != STREAM_FIELDS
+                or payload.get("artifact_kind") != STREAM_ARTIFACT_KIND):
+            raise SignedUpdateError("Требуется установленный коммерческий ZIP V3.")
+        actual = (payload["product"], payload["platform"], payload["architecture"], payload["channel"])
+        if validate_expected_stream(actual) != expected:
+            raise SignedUpdateError("Манифест предназначен для другого канала.")
+        if type(current_build) is not int or not 0 <= current_build <= 2**31 - 1:
+            raise SignedUpdateError("Некорректный номер установленной сборки.")
     build = payload.get("build")
     if type(build) is not int or build <= 0 or build > 2**31 - 1 or build < current_build:
         raise SignedUpdateError("Устаревшая или некорректная сборка.")
@@ -129,7 +154,7 @@ def verify_manifest(raw, public_key, manifest_url, current_build, now=None):
     if not isinstance(notes, str) or len(notes) > 4096:
         raise SignedUpdateError("Некорректное описание выпуска.")
     assets = payload.get("assets")
-    required_assets = {"package"} if format_id == PACKAGE_ONLY_FORMAT else {"exe", "package"}
+    required_assets = {"package"} if format_id in (PACKAGE_ONLY_FORMAT, STREAM_FORMAT) else {"exe", "package"}
     if not isinstance(assets, dict) or set(assets) != required_assets:
         raise SignedUpdateError("Не хватает подписанных файлов выпуска.")
     for asset in assets.values():
