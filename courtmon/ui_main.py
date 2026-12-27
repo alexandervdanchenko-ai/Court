@@ -202,7 +202,7 @@ def _calc_img():
 
 
 class CasesTab(QWidget):
-    def __init__(self, db, service, parent=None):
+    def __init__(self, db, service, parent=None, *, desktop=False):
         super().__init__(parent)
         self.db = db
         self.svc = service
@@ -304,7 +304,7 @@ class CasesTab(QWidget):
                                 "сворачивает и разворачивает её.")
         self.group_f.setCurrentIndex(max(0, self.group_f.findData(self.db.get_setting("cases_group_mode") or "none")))
         self.group_f.currentIndexChanged.connect(self._group_mode_changed)
-        compact_filters = theme.current() in ("fluent_light", "courtmonitor_light")
+        compact_filters = desktop or theme.current() in ("fluent_light", "courtmonitor_light")
         self.filter.setMinimumWidth(120 if compact_filters else 220)
         for cb in (self.cat, self.state_f, self.sort_f, self.group_f):
             cb.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -441,7 +441,7 @@ class CasesTab(QWidget):
             tb2.setVisible(False)    # те же действия — на панели задач
             self.pane = pane
             if theme.is_branded():
-                compact_actions = theme.current() in ("fluent_light", "courtmonitor_light")
+                compact_actions = desktop or theme.current() in ("fluent_light", "courtmonitor_light")
                 preference = self.db.get_setting("pane_hidden")
                 hidden = preference == "1" or (compact_actions and preference != "0")
                 pane.frame.setVisible(not hidden)
@@ -2297,13 +2297,16 @@ class MainWindow(QMainWindow):
         self.svc.mos_status.connect(lambda t: self._remember("mos", t))
         self.svc.phonebook_status.connect(lambda t: self._remember("phonebook", t))
         from . import theme
-        compact_nav = theme.current() in ("fluent_light", "courtmonitor_light")
+        from . import license as LIC
+        # The launcher's license preflight and show_normal remain authoritative.
+        desktop = LIC.COMMERCIAL_BUILD and LIC.ui_allowed(db)
+        compact_nav = desktop or theme.current() in ("fluent_light", "courtmonitor_light")
         if compact_nav:
             from .ui_compact_navigation import CompactTabs
             self.tabs = CompactTabs()
         else:
             self.tabs = QTabWidget()
-        self.cases_tab = CasesTab(db, self.svc)
+        self.cases_tab = CasesTab(db, self.svc, desktop=True) if desktop else CasesTab(db, self.svc)
         self.changes_tab = ChangesTab(db)
         self.tabs.addTab(self.cases_tab, "Дела")
         self.tabs.addTab(self.changes_tab, "Журнал изменений")
@@ -2325,7 +2328,6 @@ class MainWindow(QMainWindow):
             self.tabs.addTab(self._lazy_tabs["courts"], "Суды")
         self._lazy_tabs["settings"] = LazyTab(self._make_settings_tab)
         self.tabs.addTab(self._lazy_tabs["settings"], "Настройки")
-        from . import license as LIC
         if LIC.COMMERCIAL_BUILD:
             self.b_personal_cabinet = QPushButton("Личный кабинет")
             self.b_personal_cabinet.setToolTip("Открыть личный кабинет CourtMonitor внутри программы")
@@ -2356,17 +2358,15 @@ class MainWindow(QMainWindow):
             if name:
                 self.tabs.setTabIcon(i, icons.icon(name))
         self.tabs.setIconSize(QSize(16, 16))
-        if brand:
+        if brand or desktop:
             self.tabs.setDocumentMode(True)
             central = QWidget(); cl = QVBoxLayout(central); cl.setContentsMargins(0, 0, 0, 0); cl.setSpacing(0)
-            cl.addWidget(self._brand_bar())
+            if brand:
+                cl.addWidget(self._brand_bar())
             if compact_nav:
                 from .ui_compact_navigation import CompactNavigation
                 self.navigation = CompactNavigation(self.tabs, getattr(self, "b_personal_cabinet", None))
                 cl.addWidget(self.navigation, 1)
-                if theme.current() == "courtmonitor_light" and os.getenv("COURTMON_DESK_ABC") == "1":
-                    from .ui_desktop_abc import Desktop
-                    self.desktop_abc = Desktop(self)
             else:
                 cl.addWidget(self.tabs, 1)
             self.setCentralWidget(central)
@@ -2383,6 +2383,9 @@ class MainWindow(QMainWindow):
         self._make_captcha_ui()
         from .ui_common import fit_to_screen, wrap_rows
         wrap_rows(self)
+        if desktop:
+            from .ui_desktop_abc import Desktop
+            self.desktop_abc = Desktop(self)
         fit_to_screen(self, 1300, 780, 0.96, 0.92)
         self._restore_window()
         if db.get_setting("claude_desktop") == "1":     # файл программы перенесён — запись в Claude Desktop обновляется
@@ -2693,6 +2696,8 @@ class MainWindow(QMainWindow):
         self.db.set_setting("theme", key)
         theme.apply(QApplication.instance(), key)
         title = dict(theme.choices()).get(key, key)
+        if hasattr(self, "desktop_abc"):
+            self.desktop_abc.apply_theme()
         self._theme_btn.setText("Оформление: " + title)
         if QMessageBox.question(self, "Оформление", f"Оформление «{title}» применено. Значки, эмблема и боковая панель "
                                 "обновятся после перезапуска программы. Перезапустить сейчас?") == QMessageBox.Yes:
@@ -3222,9 +3227,22 @@ class MainWindow(QMainWindow):
 
     def open_case_from_journal(self, cid, what="card"):
         """Переход из журнала изменений к делу: карточка, строка реестра, движение, цепочка, сайт, папка."""
+        from . import license as LIC
+        if not LIC.ui_allowed(self.db):
+            self.enforce_license_lock()
+            return
+        if not self.db.case(cid):
+            self.statusBar().showMessage("Карточка дела недоступна. Обновите журнал.")
+            return
         ct = self.cases_tab
         self.tabs.setCurrentWidget(ct)
-        ct.select_case(cid)
+        if (not ct.select_case(cid) or ct.current_id() != cid or
+                not self.db.case(cid)):
+            self.statusBar().showMessage("Не удалось точно выбрать дело. Карточка не открыта.")
+            return
+        if not LIC.ui_allowed(self.db):
+            self.enforce_license_lock()
+            return
         if what == "card":
             ct.edit_case()
         elif what == "events":

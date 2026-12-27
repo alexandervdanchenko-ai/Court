@@ -1,4 +1,4 @@
-"""Opt-in native workspace. The original tab widgets own data, actions and selection."""
+"""Commercial native workspace. The original tab widgets own data, actions and selection."""
 from html import escape
 from collections import Counter
 from pathlib import Path
@@ -10,10 +10,10 @@ from PySide6.QtWidgets import (
     QListWidget, QListWidgetItem, QTextBrowser, QStyledItemDelegate, QStyle,
     QSizePolicy, QHeaderView, QAbstractItemView, QComboBox,
 )
-from . import icons
+from . import icons, theme
 from .ui_control_style import site_font_family
 
-INK, MUTED, ACCENT = "#212c36", "#4f5c67", "#354F70"
+INK, MUTED, ACCENT = "#212c36", "#4f5c67", "#38556E"
 CHECKS = {"ok": ("✓ Проверено", "#1B674D"), "partial": ("△ Частично", "#824C09"),
           "error": ("× Сбой", "#A32B36")}
 CSS = """
@@ -21,8 +21,8 @@ QPushButton, QToolButton, QLineEdit, QComboBox {
  background:white; color:#212c36; border:1px solid #bac6ce; border-radius:7px;
  min-height:24px; padding:5px 9px; font-size:14px; }
 QPushButton:hover,QToolButton:hover {background:#edf1f4;border-color:#637684}
-QPushButton:checked,QListWidget::item:selected {color:#354F70;background:#E9F0F8;font-weight:bold}
-QPushButton#deskPrimary {background:#354F70;color:white;font-weight:bold}
+QPushButton:checked,QListWidget::item:selected {color:#38556E;background:#E9F0F8;font-weight:bold}
+QPushButton#deskPrimary {background:#38556E;color:white;font-weight:bold}
 QPushButton#deskPrimary:hover {background:#293E59}
 QPushButton:disabled,QToolButton:disabled {background:#e6ebef;color:#53616c}
 QPushButton:focus,QToolButton:focus,QComboBox:focus,QLineEdit:focus,QListWidget:focus {
@@ -50,7 +50,8 @@ def button(parent, label, slot, icon="", primary=False):
     if primary:
         b.setObjectName("deskPrimary")
     if icon:
-        b.setIcon(icons.icon(icon, "#ffffff" if primary else INK))
+        b.setProperty("desktopIcon", icon)
+        b.setIcon(icons.icon(icon))
         b.setIconSize(QSize(17, 17))
     return b
 
@@ -135,13 +136,16 @@ class Rows(QStyledItemDelegate):
         r = opt.rect
         p.setClipRect(r)
         selected = bool(opt.state & QStyle.State_Selected)
-        p.fillRect(r, QColor("#E9F0F8" if selected else "#edf1f4" if opt.state & QStyle.State_MouseOver else "#ffffff"))
+        colors = self.desk.colors
+        def tone(key):
+            return QColor(colors.get(key, key))
+        p.fillRect(r, tone("#E9F0F8" if selected else "#edf1f4" if opt.state & QStyle.State_MouseOver else "#ffffff"))
         if selected and idx.column() == 0:
-            p.fillRect(r.left(), r.top(), 4, r.height(), QColor(ACCENT))
-        p.setPen(QColor("#d4dce2"))
+            p.fillRect(r.left(), r.top(), 4, r.height(), tone(ACCENT))
+        p.setPen(tone("#d4dce2"))
         p.drawLine(r.bottomLeft(), r.bottomRight())
         if opt.state & QStyle.State_HasFocus:
-            p.setPen(QColor("#1165ac"))
+            p.setPen(tone("#1165ac"))
             p.drawRect(r.adjusted(1, 1, -2, -2))
         one, two, color = self.lines(idx)
         y = r.top()+6
@@ -149,7 +153,10 @@ class Rows(QStyledItemDelegate):
             if not s:
                 continue
             p.setFont(self.fonts[i])
-            p.setPen(QColor(MUTED if i and idx.column() != 19 else color))
+            ink = tone(MUTED if i and idx.column() != 19 else color)
+            if selected and colors:
+                ink = QColor(theme.color("selText", opt.palette.highlightedText().color().name()))
+            p.setPen(ink)
             rect = QRect(r.left()+9, y, max(10, r.width()-20), 100000)
             flags = self.flags(self.metrics[i], s, rect.width())
             p.drawText(rect, flags, s)
@@ -170,13 +177,7 @@ class Desktop(QObject):
                     QFontDatabase.addApplicationFont(str(file))
         self.family = ("IBM Plex Sans" if "IBM Plex Sans" in QFontDatabase.families()
                        else site_font_family())
-        for key, chip in getattr(window, "_chips", {}).items():
-            fg = "#A32B36" if key == "failed" else "#354F70"
-            chip.setStyleSheet("QPushButton {background:#f4f6f8;color:"+fg+
-                               ";border:1px solid #d4dce2;border-radius:6px;padding:4px 8px}"
-                               "QPushButton:hover {background:#E9F0F8}"
-                               "QPushButton:focus {border:2px solid #1165ac}")
-        self.css = '* {font-family:"' + self.family + '";}\n' + CSS
+        self.colors = {}
         self._near = {}
         self.by_client = False
         self.client = None
@@ -187,7 +188,6 @@ class Desktop(QObject):
         self.original = []
         self.delegates = [Rows(self), Rows(self, True)]
         for tab in (ct, jt):
-            tab.setStyleSheet(self.css)
             t = tab.table
             self.original.append((t.itemDelegate(), t.horizontalHeader().saveState(),
                                   [t.horizontalHeaderItem(i).text() for i in range(t.columnCount())]))
@@ -195,7 +195,6 @@ class Desktop(QObject):
             t.setVerticalScrollMode(QAbstractItemView.ScrollPerPixel)
             t.model().layoutChanged.connect(self.queue)
         header = nav.button.parentWidget()
-        header.setStyleSheet(self.css)
         self.modes = []
         nav.title.hide()
         for i, text in enumerate(("Реестр", "Изменения", "Доверители")):
@@ -209,7 +208,6 @@ class Desktop(QObject):
         body.addWidget(tabs, 1)
         self.rail = QWidget(self.shell)
         self.rail.setObjectName("deskRail")
-        self.rail.setStyleSheet(self.css)
         self.rail_layout = QVBoxLayout(self.rail)
         self.rail_layout.setContentsMargins(5, 5, 5, 5)
         self.rail_layout.setSpacing(4)
@@ -232,11 +230,53 @@ class Desktop(QObject):
         self.build_registry()
         self.build_journal()
         ct._desktop = jt._desktop = self
+        self.apply_theme()
         self.standard(False)
         tabs.currentChanged.connect(self.sync)
         self.sync()
         ct.refresh()
         self.journal_updated()
+
+    def apply_theme(self):
+        """Use the approved light layout or inherit the current application's colors."""
+        light = theme.current() == "courtmonitor_light"
+        from PySide6.QtWidgets import QApplication
+        palette = QApplication.palette()
+        self.colors = {} if light else {
+            INK: theme.color("text", palette.text().color().name()),
+            MUTED: theme.color("muted", palette.text().color().name()),
+            ACCENT: theme.color("accentText", palette.text().color().name()),
+            "#ffffff": theme.color("surface", palette.base().color().name()),
+            "#edf1f4": theme.color("paneHover", palette.alternateBase().color().name()),
+            "#E9F0F8": theme.color("sel", palette.highlight().color().name()),
+            "#d4dce2": theme.color("line", palette.mid().color().name()),
+            "#1165ac": theme.color("focus", palette.highlight().color().name()),
+            "#1B674D": theme.color("okText", "#1B674D"),
+            "#824C09": theme.color("warningText", "#824C09"),
+            "#A32B36": theme.color("danger", "#A32B36"),
+        }
+        self.css = ('* {font-family:"' + self.family + '";}\n' + CSS) if light else ""
+        for widget in (self.ct, self.jt, self.nav.button.parentWidget(), self.rail):
+            widget.setStyleSheet(self.css)
+        for key, chip in getattr(self.w, "_chips", {}).items():
+            fg = "#A32B36" if key == "failed" else ACCENT
+            chip.setStyleSheet(("QPushButton {background:#f4f6f8;color:"+fg+
+                               ";border:1px solid #d4dce2;border-radius:6px;padding:4px 8px}"
+                               "QPushButton:hover {background:#E9F0F8}"
+                               "QPushButton:focus {border:2px solid #1165ac}") if light else "")
+        self.info.setStyleSheet("QTextBrowser {padding:8px; color:#212c36; font-size:14px}" if light else "")
+        for panel in (self.ct, self.jt):
+            for b in panel.findChildren(QPushButton):
+                icon = b.property("desktopIcon")
+                if icon:
+                    color = ("#ffffff" if b is self.add else INK) if light else theme.color("icon", "")
+                    b.setIcon(icons.icon(icon, color))
+        for delegate in self.delegates:
+            for f in delegate.fonts:
+                f.setFamily(self.family if light else self.ct.font().family())
+            delegate.metrics = [QFontMetrics(f) for f in delegate.fonts]
+        self.describe()
+        self.queue()
 
     def build_registry(self):
         ct = self.ct
@@ -326,6 +366,7 @@ class Desktop(QObject):
         ct.sort_f.setMinimumWidth(246)
         ct.filter.setPlaceholderText("Номер, УИД, суд…")
         ct.tb.hide()
+        ct.secondary_toolbar.hide()
         if hasattr(ct, "_pane_layout"):
             ct._pane_layout.removeWidget(ct.pane.frame)
             ct._pane_layout.addWidget(ct.pane.frame)
@@ -343,7 +384,6 @@ class Desktop(QObject):
         self.info = QTextBrowser()
         self.info.setAccessibleName("Сведения о деле")
         self.info.setOpenLinks(False)
-        self.info.setStyleSheet("QTextBrowser {padding:8px; color:#212c36; font-size:14px}")
         side.addWidget(self.info)
         self.jbuttons = []
         for name, key, icon in (("Карточка", "card", "edit"), ("Папка дела", "folder", "folder"),
@@ -363,20 +403,25 @@ class Desktop(QObject):
         self.jfull = QPushButton("Все столбцы")
         self.jfull.setCheckable(True)
         self.jfull.toggled.connect(self.standard)
-        jt.layout().itemAt(1).layout().addWidget(self.jfull)
+        filters = jt.layout().itemAt(1)
+        (filters.layout() or filters.widget().layout()).addWidget(self.jfull)
         jt.table.itemSelectionChanged.connect(self.describe)
         self.enter = QShortcut(Qt.Key_Return, jt.table)
         self.enter.setContext(Qt.WidgetShortcut)
         self.enter.activated.connect(lambda: jt._go("card"))
 
     def check_journal(self):
+        from . import license as LIC
         cid = self.jt.current_case()
-        if cid is None or not self.jt.db.case(cid):
-            self.describe()
+        if cid is None or not LIC.ui_allowed(self.ct.db) or not self.ct.db.case(cid):
+            self.w.statusBar().showMessage("Дело недоступно. Проверка не запущена.")
             return
         self.mode(0)
-        if self.ct.select_case(cid) and self.ct.current_id() == cid:
-            self.actions["Проверить выбранное"].trigger()
+        if (not self.ct.select_case(cid) or self.ct.current_id() != cid
+                or not LIC.ui_allowed(self.ct.db) or not self.ct.db.case(cid)):
+            self.w.statusBar().showMessage("Не удалось точно выбрать дело. Проверка не запущена.")
+            return
+        self.actions["Проверить выбранное"].trigger()
 
     def describe(self):
         cid = self.jt.current_case()
@@ -395,11 +440,15 @@ class Desktop(QObject):
         nearest = self._near.get(cid)
         due = escape(DL.fmt(DL.parse_date(nearest["due_date"]))) if nearest else "Нет срока"
         when = escape(display(c["next_hearing"]) or "Нет даты")
+        ink = self.colors.get(INK, INK)
+        muted = self.colors.get(MUTED, MUTED)
+        surface = self.colors.get("#edf1f4", "#edf2f6")
+        color = self.colors.get(color, color)
         html = f'<h2>{value("number")}</h2><b>{value("client")}</b><p>{value("parties")}</p>'
-        html += (f'<table width="100%" bgcolor="#edf2f6" cellpadding="6"><tr>'
+        html += (f'<table width="100%" bgcolor="{surface}" cellpadding="6"><tr>'
                  f'<td>Заседание<br><b>{when}</b></td><td>Срок<br><b>{due}</b></td></tr></table>')
         html += '<table width="100%" cellpadding="3">'
-        html += ''.join(f'<tr><td style="color:{MUTED}">{title}</td><td>{value(k)}</td></tr>'
+        html += ''.join(f'<tr><td style="color:{muted}">{title}</td><td>{value(k)}</td></tr>'
                         for title, k in (("Суд", "court_name"), ("УИД", "uid"), ("Вид", "category"),
                                          ("Статус", "status"), ("Состояние", "state")))
         html += f'</table><p style="color:{color}"><b>{label}</b> · {value("last_checked")}</p>'
@@ -549,6 +598,7 @@ class Desktop(QObject):
             ct._save_header_now()
         ct._desk_compact = not full
         ct.tb.setVisible(full)
+        ct.secondary_toolbar.setVisible(full and not hasattr(ct, "pane"))
         self.summary.setVisible(not full)
         with QSignalBlocker(self.jfull):
             self.jfull.setChecked(full)
