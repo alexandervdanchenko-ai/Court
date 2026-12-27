@@ -1,0 +1,27 @@
+# CourtMonitor payment reconciliation combined source acceptance
+
+Scope: private exact source 5666352de696f0d9be50c84bca5dca6b6951ccfd, tree 876bd9943f1248ce91f8c3ba8c8e95cdb8457cdc, four commits ahead of exact source 49406acca24aca799ec7b67c636eddc1f6595458, zero behind. Ten changed files, 689 added lines and zero deleted. No WSGI, route, systemd, nginx, deployment or CI file changed. No public registration, staff or payment activation.
+
+## Combined rerun (24 distinct tests)
+
+Linux Python 3, installed cryptography 50.0.0, exact fetched final source for the new contract, queue, callback and fallback modules; 24/24 pass:
+- 10 queue, actual synthetic SQLite disk and restart: default closed, unknown order, duplicate signal, leased generation fence, bounded retries/crash review, migration rollback, mock adapter with no receipt gate and one credit despite repeated reconciliation.
+- 4 actual pure pending classification tests (existing contract imports actual cryptography; no keys or provider).
+- 5 callback bridge tests, mock established verifier and actual in-memory SQLite.
+- 5 expired-link admission tests, mocked canonical reservation boundary, actual SQLite query and disk restart; default closed, bounded batch, exact binding, paid/nonmatching exclusion, terminal holds, connection identity.
+
+The 24 are reruns of newly developed cases, NOT 24 additional distinct cases above previous incremental reports. Full canonical schema integration and actual settlement kernel tests were not rerun here. ProductionCheckout and kernel were inspected at exact final ref, not invoked. No external API, credential, real customer, database or live endpoint used.
+
+## Source findings
+
+ProductionCheckout.reconcile performs independent authenticated GET of an existing operation, verifies its financial evidence, and calls K.commit_credit(...PRODUCTION_EVIDENCE) inside a transaction, with source unchanged apart from clean pending classification. The kernel checks durable prior order binding and exact ledger evidence before returning settled_replay; new credit verifies evidence uniqueness and updates the ledger, payment order and firm's paid_until in one transaction. First payment starts from settlement moment (does not add the remaining trial), later payment extends max(current paid_until, moment) by 30 days. The source's receipt_binding() is a financial identity digest, not a separate bank fiscal receipt gate. SettlementResult receipt_status defaults to not_observed; queue never reads it. No refund or recurring charge introduced. The mock replay in this rerun is evidence of scheduling logic only, not a fresh guarantee of the production kernel under real settlement.
+
+## Integration gates in order
+
+1. Rehearse on disposable exact schema with ordinary signup and verified email, no-card 7-day trial, same account in application/website. Confirm owner complimentary grant remains separate; prevent duplicate ordinary account/trial. No live owner bootstrap or staff account change. Service Gmail delivery sender is owner-selected; verify retention/minimum data and actual mail only with scoped approval.
+2. Existing ProductionCheckout/ProductionTransport are deliberately one-order protected pilot authority. Next concrete source task is a **trusted canonical resolver** for already accepted order and bound operation, preserving immutable accepted quote, agency/shop identity and consent. Tie idempotent enroll to committed bound order, not caller callback data. No widening pilot authority by toggling a flag. Exercise canonical schema and typed adapter on synthetic benign fixtures, including rollback/restart and exact existing kernel replay. Review actual ordinary account checkout composition separately.
+3. Prove additive migration and rollback on a representative synthetic SQLite schema, closed default, exact release manifest and owner/staff isolation. Queue uses canonical SQLite connection; one actual service composition needs explicitly reviewed connection ownership and orderly start/stop. A bounded fallback selection uses local link expiry, NOT bank financial finality. Poll cadence and actual review hold workflow remain explicit approval/review decisions. Never discard valid late payment or automatically refund. Review terminal unresolved orders through independently confirmed process, not by resetting queue.
+4. Only after separately approved pilot: establish protected scoped bank and email credentials, actual merchant/receipt administration and accountant confirmation (bank issues receipt, not a separate entitlement polling requirement); verify rotation/retention. Real pilot is a single owner-authorized manual SBP purchase at 2,000 RUB/30 days, no auto-charge and no auto-refund. Verify bank confirmation, paid state, exactly one license term and account/client refresh. Keep actual staff read-only/MFA and public registration/payment closed until independently accepted and specifically approved. Separate owner protection and privacy/hosting compliance evidence; do not claim Russia-only handling from server geography alone.
+5. On explicit authorization only, promote reviewed approved runtime and enable intended public routes. Do not mount any of these source-only modules at present.
+
+Remaining source integration gate is not another standalone speculative helper: one composed accepted-order resolver + transactional enrollment boundary and canonical fixture acceptance, then protected service runbook and actual authorized pilot. This report does not authorize or perform any deployment.
