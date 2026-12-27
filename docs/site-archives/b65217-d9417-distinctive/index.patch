@@ -1,0 +1,47 @@
+--- old/index.html
++++ new/index.html
+@@ -19,7 +19,7 @@
+       <a href="#benefits">Преимущества</a>
+       <a href="#filing">Подача в суд</a>
+       <a href="#tools">Каталог</a>
+-      <a href="#compare">Сравнение</a>
++      <a href="#compare">Отличия</a>
+       <a href="#price">Тариф</a>
+       <a href="#download">Скачать программу</a>
+       <a href="#contacts">Контакты</a>
+@@ -261,26 +261,15 @@
+         </div>
+       </details>
+     </section>
+-    <section class="wrap compare" id="compare" tabindex="-1" aria-labelledby="compare-title">
+-      <h2 id="compare-title">Что выбрать для своей практики</h2>
+-      <p class="lead">CourtMonitor подойдёт, если вы хотите оставить папки на своём ПК, сами выбирать доступ ИИ и вести документы, подачу и расчёты по делу в одной программе.</p>
+-      <p class="source-note">По публичным сведениям на 27.12.2026 и условиям CourtMonitor. Названия ведут на сайты разработчиков. Если способ хранения, работа с локальными папками или функция не описаны, их наличие остаётся неизвестным.</p>
+-      <table role="table">
+-        <caption>Условия и возможности программ для судебной практики</caption>
+-        <thead role="rowgroup"><tr role="row"><th scope="col" role="columnheader">Программа</th><th scope="col" role="columnheader">Рабочая среда и мониторинг</th><th scope="col" role="columnheader">ИИ и подача</th><th scope="col" role="columnheader">Цена и объём</th></tr></thead>
+-        <tbody role="rowgroup">
+-          <tr role="row"><th scope="row" role="rowheader">CourtMonitor</th><td role="cell"><span aria-hidden="true" class="cell-label">Рабочая среда и мониторинг</span>Локально в Windows. Реестр, свои папки и документы. Проверки по расписанию, пока работает программа.</td><td role="cell"><span aria-hidden="true" class="cell-label">ИИ и подача</span>Встроенный помощник и внешний агент через MCP. ГАС по 59-ФЗ и формы Мосгорсуда под вашим контролем.</td><td role="cell"><span aria-hidden="true" class="cell-label">Цена и объём</span>2 000 ₽ за 30 суток. Один юрист, безлимит дел. Проба 7 дней. Установщик ещё не опубликован.</td></tr>
+-          <tr role="row"><th scope="row" role="rowheader"><a href="https://khronika.ru/tarify/">Хроника</a></th><td role="cell"><span aria-hidden="true" class="cell-label">Рабочая среда и мониторинг</span>Файлы на серверах в России. Проверки дважды в день.</td><td role="cell"><span aria-hidden="true" class="cell-label">ИИ и подача</span>Встроенный ИИ, доступ из Claude. Протокол MCP не уточнён. Расширение для ГАС, Мосгорсуда и «Моего арбитра», отправляет пользователь.</td><td role="cell"><span aria-hidden="true" class="cell-label">Цена и объём</span>Pro 1 990 ₽/мес. Безлимит дел и документов, 7 500 ИИ-кредитов. Проба 3 дня или 7 при регистрации в первые 24 часа после первого визита.</td></tr>
+-          <tr role="row"><th scope="row" role="rowheader"><a href="https://legalhelp.pw/">Legal Help</a></th><td role="cell"><span aria-hidden="true" class="cell-label">Рабочая среда и мониторинг</span>Личный кабинет, мониторинг 24/7. Данные мировых судей могут обновляться до 7 дней. Google Календарь и iCloud.</td><td role="cell"><span aria-hidden="true" class="cell-label">ИИ и подача</span>Уведомления по почте, Telegram и MAX. ИИ и подача не уточнены.</td><td role="cell"><span aria-hidden="true" class="cell-label">Цена и объём</span>За месяц от 990 ₽ за 20 дел до 7 800 ₽ за 500. На 60 дел стоит 1 890 ₽, на 150 дел с тремя учётными записями 4 200 ₽. Проба 14 дней.</td></tr>
+-          <tr role="row"><th scope="row" role="rowheader"><a href="https://pravo.tech/product/dela">ПравоДела</a></th><td role="cell"><span aria-hidden="true" class="cell-label">Рабочая среда и мониторинг</span>Мониторинг дел и компаний, проверка контрагентов, совместная работа в кабинете.</td><td role="cell"><span aria-hidden="true" class="cell-label">ИИ и подача</span>ИИ-аннотации актов. Подача в версии «Про». Внешний ИИ не уточнён.</td><td role="cell"><span aria-hidden="true" class="cell-label">Цена и объём</span>При оплате за год «Стандарт» стоит 78 000 ₽, «Про» стоит 108 000 ₽. Лимит дел не уточнён.</td></tr>
+-          <tr role="row"><th scope="row" role="rowheader"><a href="https://kalendar-yurista.ru/">Календарь юриста</a></th><td role="cell"><span aria-hidden="true" class="cell-label">Рабочая среда и мониторинг</span>Единая база на ПК и смартфоне. Синхронизация с КАД и ГАС, обновление заседаний.</td><td role="cell"><span aria-hidden="true" class="cell-label">ИИ и подача</span>Учёт договоров и платежей. ИИ и подача не уточнены.</td><td role="cell"><span aria-hidden="true" class="cell-label">Цена и объём</span>14 дней бесплатно. Цена и лимит дел на главной странице не указаны.</td></tr>
+-          <tr role="row"><th scope="row" role="rowheader"><a href="https://caseinfo.ru/">CaseInfo</a></th><td role="cell"><span aria-hidden="true" class="cell-label">Рабочая среда и мониторинг</span>Личный кабинет, автомониторинг, оповещения по почте и в Telegram.</td><td role="cell"><span aria-hidden="true" class="cell-label">ИИ и подача</span>Заметки по делам. ИИ и подача не уточнены.</td><td role="cell"><span aria-hidden="true" class="cell-label">Цена и объём</span>За месяц 500 ₽ до 25 дел, 800 ₽ до 50, 1 000 ₽ до 100. Проба 30 дней до 25 дел. Свыше 100 дел цена не указана.</td></tr>
+-        </tbody>
+-      </table>
+-      <details><summary>Пример для 200 дел и источники сравнения</summary>
+-        <p>В Legal Help тариф на 150 дел с тремя учётными записями стоит 4 200 ₽ в месяц. Два пакета по 25 дел стоят ещё 1 380 ₽. Всего 5 580 ₽ в месяц. В CourtMonitor один юрист ведёт 200 дел за те же 2 000 ₽ за 30 суток. Условия для команды и одного пользователя различаются.</p>
+-        <p>Сведения о «Хронике» дополнительно проверены по разделам <a href="https://khronika.ru/vozmozhnosti/hranilishche/">хранения файлов</a>, <a href="https://khronika.ru/crm-dlya-yuristov/">мониторинга</a>, <a href="https://khronika.ru/kak-eto-rabotaet/">работы с ИИ</a> и <a href="https://khronika.ru/vozmozhnosti/podacha-gas-pravosudie/">подачи в суд</a>.</p>
+-      </details>
++    <section class="wrap scope" id="compare" tabindex="-1" aria-labelledby="compare-title">
++      <h2 id="compare-title">Что отличает CourtMonitor</h2>
++      <p class="lead">От карточки суда до исполнения решения — одна рабочая среда, которую контролируете вы.</p>
++      <div class="routes">
++        <a href="#dossier"><svg width="30" height="30" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h7l2 2h9v12H3zM7 13h10M7 16h6"/></svg><span><strong>Ваши документы остаются у вас</strong>Работайте с привычными папками на ПК, связывайте их с делами и формируйте опись материалов.</span></a>
++        <a href="#workflow"><svg width="30" height="30" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h18v16H3zM3 10h18M8 3v4M16 3v4M8 15h2M14 15h2"/></svg><span><strong>Календарь на основе судебных данных</strong>При успешной проверке карточек суда программа обновляет заседания. Рядом — сроки, встречи и личные задачи.</span></a>
++        <a href="#ai"><svg width="30" height="30" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20h5L21 8l-5-5L4 15zM13 6l5 5M13 20h8"/></svg><span><strong>Документы и ИИ под контролем юриста</strong>Готовьте документы по шаблонам, выбирайте материалы и разрешения подключённого ИИ, проверяйте черновики перед использованием.</span></a>
++        <a href="#price"><svg width="30" height="30" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><path d="M8 21V4h6a5 5 0 0 1 0 10H5M5 17h10"/></svg><span><strong>Безлимит дел для одного юриста</strong>Ведите всю практику за 2 000 ₽ за 30 суток. Без доплаты за каждое новое дело.</span></a>
++      </div>
+     </section>
+     <section class="wrap pair offer" id="price" tabindex="-1" aria-labelledby="trial">
+       <div>
