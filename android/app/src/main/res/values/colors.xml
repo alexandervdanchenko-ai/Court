@@ -1,9 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <color name="surface">#F7F9FC</color>
-    <color name="ink">#16324A</color>
-    <color name="ink_secondary">#42566A</color>
-    <color name="accent">#255F99</color>
-    <color name="error">#A52622</color>
-    <color name="launcher_background">#163A5F</color>
-</resources>

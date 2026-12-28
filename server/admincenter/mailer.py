@@ -65,8 +65,9 @@ def mailer_from_env(environ=None):
         msg["To"] = recipient
         msg["Subject"] = ("CourtMonitor: подтверждение электронной почты" if purpose == "register"
                           else "CourtMonitor: восстановление пароля")
-        msg.set_content("Откройте ссылку для подтверждения действия в CourtMonitor:\n"
-                        + url + "\n\nСсылка одноразовая, срок действия 30 минут.\n"
+        msg.set_content("В установленной программе CourtMonitor вставьте этот одноразовый код в поле «Код или ссылка»:\n"
+                        + token + "\n\nЕсли вы предпочитаете личный кабинет на сайте, используйте ссылку:\n"
+                        + url + "\n\nКод и ссылка подтверждают одно действие, срок действия 30 минут. Не передавайте код другим людям.\n"
                         "Если вы не запрашивали это действие, ничего делать не нужно.")
         context = ssl.create_default_context()
         assert context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED

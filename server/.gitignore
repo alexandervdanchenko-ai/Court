@@ -1,9 +1,0 @@
-# Рабочие секреты и данные сервера - НЕ коммитить
-admincenter.db
-admincenter.db-*
-*.db
-keys/ed25519_private.pem
-keys/ed25519_public.pem
-__pycache__/
-*.pyc
-.venv/

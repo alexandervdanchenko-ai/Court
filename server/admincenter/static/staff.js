@@ -1,6 +1,7 @@
 "use strict";
 const get=id=>document.getElementById(id);
 const csrf=document.querySelector('meta[name="court-staff-csrf"]')?.content;
+const readOnly=document.querySelector('meta[name="court-staff-stage"]')?.content==="read-only";
 const notify=text=>{get("message").textContent=text;};
 let busy=false,role="",selected=null,cursor=0,emailFilter="",paymentCursor=null;
 // Read-only presentation of server-issued permission state; never infer online
@@ -25,6 +26,7 @@ function renderDeviceAccess(access,time){
 async function api(path,body){
   const init={headers:{"Accept":"application/json"},credentials:"same-origin",cache:"no-store"};
   if(body!==undefined){
+    if(readOnly&&path!=="login"&&path!=="logout")throw new Error("Панель доступна только для просмотра.");
     init.method="POST";init.headers["Content-Type"]="application/json";
     if(csrf)init.headers["X-Court-Staff-CSRF"]=csrf;
     init.body=JSON.stringify(body);
@@ -82,7 +84,9 @@ if(!csrf){
       state.className="account-state";
       const known=item.status==="active"||item.status==="blocked"?item.status:"unknown";
       state.dataset.state=known;
-      state.textContent=known==="active"?"Учётная запись открыта":known==="blocked"?"Заблокирована":"Статус не подтверждён";
+      const accessLabel={trial:"Бесплатный период",active_subscription:"Платный доступ",owner_complimentary:"Владелец · бессрочно",expired:"Доступ истёк",blocked:"Заблокирована",review:"Требуется сверка",unavailable:"Доступ не подтверждён"};
+      state.textContent=accessLabel[item.access_state]||(known==="blocked"?"Заблокирована":"Доступ не подтверждён");
+      state.title=known==="active"?"Учётная запись открыта":known==="blocked"?"Заблокирована":"Статус не подтверждён";
       meta.append(detailLabel,state);button.append(title,meta);
       button.dataset.account=String(item.id);button.setAttribute("aria-current",String(selected?.id===item.id));
       button.addEventListener("click",()=>task(()=>detail(item.id)));li.append(button);list.append(li);
@@ -97,16 +101,16 @@ if(!csrf){
     get("selected-email").textContent=data.email+" · № "+data.id;
     get("license").replaceChildren();
     field("Учётная запись",data.status==="active"?"Открыта":data.status==="blocked"?"Заблокирована":"Не подтверждена");
-    const entitlementKind={trial:"Бесплатный период",paid:"Платный доступ",inactive:"Нет действующего доступа",unavailable:"Доступ не подтверждён"};
+    const entitlementKind={trial:"Бесплатный период",paid:"Платный доступ",complimentary:"Бессрочный доступ владельца",inactive:"Нет действующего доступа",unavailable:"Доступ не подтверждён"};
     const trialState={active:"Действует",replaced:"Заменён платным доступом",expired:"Истёк",unavailable:"Не подтверждён"};
     const entitlement=data.entitlement||{};
     field("Доступ",entitlementKind[entitlement.subscription_kind]||"Не подтверждён");
-    field("Действует до",entitlement.active===true?time(entitlement.effective_until):"Нет действующего доступа");
-    field("Пробный срок",time(data.trial_until)+" · "+(trialState[entitlement.trial_status]||"Не подтверждён"));
+    field("Действует до",entitlement.active===true?(entitlement.subscription_kind==="complimentary"?"Бессрочно":time(entitlement.effective_until)):"Нет действующего доступа");
+    field("Пробный срок",entitlement.subscription_kind==="complimentary"?"Не применяется":time(data.trial_until)+" · "+(trialState[entitlement.trial_status]||"Не подтверждён"));
     field("Автопродление",data.auto_renew?"Включено":"Выключено");
     field("Сверка возврата",data.payment_review?"Требуется":"Нет");
-    get("owner-tools").hidden=role!=="owner";
-    get("block").textContent=data.status==="active"?"Заблокировать":"Разблокировать";
+    if(get("owner-tools"))get("owner-tools").hidden=readOnly||role!=="owner";
+    if(get("block"))get("block").textContent=data.status==="active"?"Заблокировать":"Разблокировать";
     renderDeviceAccess(data.device_access,time);
     displayList("permits",data.desktop_permits,p=>{
       const now=data.device_access?.checked_at;
@@ -117,7 +121,7 @@ if(!csrf){
       return label+(p.lease_until?" · до "+time(p.lease_until):"");
     });
     const orderState={credited:"Зачисление в журнале",pending:"Ожидает подтверждения",refunded:"Возврат",canceled:"Отменён",reconciliation:"Требуется сверка"};
-    displayList("payments",data.orders,p=>time(p.created_at)+" · "+p.amount+" ₽ · "+(orderState[p.payment_state]||"Статус не подтверждён")+" · Кассовый чек не подтверждён"+(p.refunded_amount!=="0.00"?" · Возврат "+p.refunded_amount+" ₽":""));
+    displayList("payments",data.orders,p=>time(p.created_at)+" · "+({tochka:"Точка",yookassa:"ЮKassa"}[p.provider]||"Провайдер не подтверждён")+" · "+p.amount+" ₽ · "+(orderState[p.payment_state]||"Статус не подтверждён")+(p.provider==="tochka"?"":" · Кассовый чек не подтверждён")+(p.refunded_amount!=="0.00"?" · Возврат "+p.refunded_amount+" ₽":""));
     const reports=get("reports");reports.replaceChildren();
     if(!data.reports.length){const p=document.createElement("p");p.textContent="Нет обращений.";reports.append(p);}
     for(const r of data.reports){
@@ -125,7 +129,7 @@ if(!csrf){
       const head=document.createElement("strong");head.textContent="№ "+r.report_id+" · "+({new:"Получен",reviewing:"В работе",resolved:"Решён"}[r.status]||r.status);card.append(head);
       const summary=document.createElement("p");summary.textContent=time(r.received_at)+" · "+r.report.os+" "+r.report.os_build+" · "+r.report.app_version+" / "+r.report.build;card.append(summary);
       const events=document.createElement("ul");for(const e of r.report.events)row(events,e.component+" / "+e.code+" × "+e.count);card.append(events);
-      for(const [status,label] of [["reviewing","Взять в работу"],["resolved","Решено"]]){
+      if(!readOnly)for(const [status,label] of [["reviewing","Взять в работу"],["resolved","Решено"]]){
         const b=document.createElement("button");b.type="button";b.textContent=label;b.disabled=r.status===status;
         b.addEventListener("click",()=>task(async()=>{await api("reports/"+r.report_id+"/status",{status});await detail(id);}));
         card.append(b);
@@ -145,7 +149,7 @@ if(!csrf){
       const li=document.createElement("li"),title=document.createElement("strong"),status=document.createElement("p"),lease=document.createElement("p");
       title.textContent=time(payment.event_at)+" · "+payment.email+" · "+payment.amount+" ₽";
       const paidState={credited:"Зачислен",pending:"Ожидает подтверждения",refunded:"Возврат",canceled:"Отменён",reconciliation:"Требуется сверка"};
-      status.textContent="ЮKassa · "+(paidState[payment.payment_state]||"Неизвестный статус")+" · Кассовый чек не подтверждён"
+      status.textContent=({tochka:"Точка",yookassa:"ЮKassa"}[payment.provider]||"ЮKassa")+" · "+(paidState[payment.payment_state]||"Неизвестный статус")+(payment.provider==="tochka"?"":" · Кассовый чек не подтверждён")
         +" · "+(payment.mode==="renew"?"Автопродление":"Ручная оплата")
         +(payment.credited_at?" · Запись в платёжном журнале "+time(payment.credited_at):"")
         +(payment.credited_until?" · По этому платежу до "+time(payment.credited_until):"")
@@ -166,7 +170,7 @@ if(!csrf){
     const {audit:data}=await api("audit");
     displayList("audit",data,a=>time(a.created_at)+" · "+a.email+" · "+a.action+" · "+a.target+" · "+a.reason+" · "+(a.before_value||"-")+" → "+(a.after_value||"-"));
   }
-  get("mail-import").addEventListener("submit",e=>{
+  get("mail-import")?.addEventListener("submit",e=>{
     e.preventDefault();task(async()=>{
       get("mail-result").textContent="";
       const input=get("mail-file"),file=input.files?.[0];
@@ -197,7 +201,7 @@ if(!csrf){
   get("refresh-audit").addEventListener("click",()=>task(audit));
   get("refresh-payments")?.addEventListener("click",()=>task(()=>recentPayments()));
   get("next-payments")?.addEventListener("click",()=>{if(paymentCursor)task(()=>recentPayments(paymentCursor));});
-  get("extend").addEventListener("click",()=>task(async()=>{
+  get("extend")?.addEventListener("click",()=>task(async()=>{
     if(role!=="owner"||!selected||!get("days").reportValidity())return;
     const days=Number(get("days").value);
     if(!Number.isInteger(days)||days<1||days>365)return;
@@ -206,7 +210,7 @@ if(!csrf){
     await api("accounts/"+id+"/license",{action:"extend",reason:get("reason").value,days,expected_paid_until:selected.paid_until});
     await detail(id);await audit();
   }));
-  get("block").addEventListener("click",()=>task(async()=>{
+  get("block")?.addEventListener("click",()=>task(async()=>{
     if(role!=="owner"||!selected)return;
     const id=selected.id,action=selected.status==="active"?"block":"unblock";
     if(!confirm((action==="block"?"Заблокировать ":"Разблокировать ")+selected.email+"?"))return;

@@ -16,10 +16,12 @@ import sqlite3
 
 from . import tochka_provider_contract as P
 from .accounts import _token
+from .owner_complimentary import has_active_grant
 from .versioned_tariff import amount_text, _SCHEMA as TARIFF_SCHEMA, _normalized_sql
 
 AUTH = "tochka_purchase_authorizations"
 ATTEMPT = "tochka_purchase_attempts"
+LINK = "tochka_purchase_link_candidates"
 
 
 
@@ -70,6 +72,33 @@ CREATE TABLE IF NOT EXISTS {ATTEMPT}(
  OR (phase='operation_bound' AND claim_digest IS NOT NULL AND claimed_at IS NOT NULL AND finished_at IS NOT NULL AND operation_id IS NOT NULL)
  OR (phase='needs_review' AND claim_digest IS NOT NULL AND claimed_at IS NOT NULL AND finished_at IS NOT NULL AND operation_id IS NULL))
 )""",
+# The URL is provider-returned capability data, not a financial or fiscal
+# observation. Persist only a validated CREATED link in the same commit with
+# the bound operation. No order/body/credential logging or browser endpoint.
+LINK: f"""
+CREATE TABLE IF NOT EXISTS {LINK}(
+ order_id TEXT PRIMARY KEY NOT NULL REFERENCES {ATTEMPT}(order_id),
+ request_digest TEXT NOT NULL UNIQUE CHECK(length(request_digest)=64 AND request_digest NOT GLOB '*[^0-9a-f]*'),
+ operation_id TEXT NOT NULL UNIQUE CHECK(length(operation_id) BETWEEN 1 AND 128 AND operation_id NOT GLOB '*[^A-Za-z0-9_-]*'),
+ payment_link TEXT NOT NULL CHECK(length(payment_link) BETWEEN 1 AND 2083),
+ link_digest TEXT NOT NULL UNIQUE CHECK(length(link_digest)=64 AND link_digest NOT GLOB '*[^0-9a-f]*'),
+ validated_at INTEGER NOT NULL CHECK(typeof(validated_at)='integer' AND validated_at>=0),
+ expires_at INTEGER NOT NULL CHECK(typeof(expires_at)='integer' AND expires_at>=0)
+)""",
+"tochka_purchase_link_insert": f"""
+CREATE TRIGGER IF NOT EXISTS tochka_purchase_link_insert BEFORE INSERT ON {LINK}
+WHEN EXISTS(SELECT 1 FROM {LINK} WHERE order_id=NEW.order_id
+ OR request_digest=NEW.request_digest OR operation_id=NEW.operation_id OR link_digest=NEW.link_digest)
+ OR NOT EXISTS(SELECT 1 FROM {ATTEMPT} a WHERE a.order_id=NEW.order_id
+ AND a.request_digest=NEW.request_digest AND a.operation_id=NEW.operation_id
+ AND a.phase='operation_bound' AND a.finished_at=NEW.validated_at AND NEW.expires_at>a.claimed_at)
+BEGIN SELECT RAISE(ABORT,'invalid purchase link candidate'); END""",
+"tochka_purchase_link_no_update": f"""
+CREATE TRIGGER IF NOT EXISTS tochka_purchase_link_no_update BEFORE UPDATE ON {LINK}
+BEGIN SELECT RAISE(ABORT,'immutable purchase link candidate'); END""",
+"tochka_purchase_link_no_delete": f"""
+CREATE TRIGGER IF NOT EXISTS tochka_purchase_link_no_delete BEFORE DELETE ON {LINK}
+BEGIN SELECT RAISE(ABORT,'immutable purchase link candidate'); END""",
 "tochka_purchase_auth_insert": f"""
 CREATE TRIGGER IF NOT EXISTS tochka_purchase_auth_insert BEFORE INSERT ON {AUTH}
 WHEN EXISTS(SELECT 1 FROM {AUTH} WHERE order_id=NEW.order_id OR quote_id=NEW.quote_id
@@ -169,6 +198,10 @@ def _hash(value):
     return hashlib.sha256(value.encode("ascii")).hexdigest()
 
 
+def _link_digest(value):
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
 def _is_synthetic_bound(c,oid,firm):
     if _has_table(c,"synthetic_tariff_consents") and c.execute(
             "SELECT 1 FROM synthetic_tariff_consents s JOIN synthetic_tariff_quotes q ON q.quote_id=s.quote_id "
@@ -250,6 +283,15 @@ class PurchaseReservations:
             or o["created_at"]!=v["accepted_at"]
         )
 
+    def _admit_firm(self, a):
+        firm = self.c.execute("SELECT status FROM firms WHERE id=?", (a["firm_id"],)).fetchone()
+        if firm is None or firm["status"] != "active":
+            raise ReservationError("active_owner_required")
+        # A previously accepted order is historical evidence, not permission
+        # to create a payable link after complimentary owner access begins.
+        if has_active_grant(self.c, a["firm_id"]):
+            raise ReservationError("complimentary_access_active")
+
     def _active_owner(self,a,o,token,now):
         try:
             d=_token(token)
@@ -259,6 +301,7 @@ class PurchaseReservations:
         if (d!=a["session_digest"] or row is None or row["account_id"]!=a["account_id"]
                 or row["kind"]!="web" or row["revoked_at"] is not None or row["expires_at"]<=now):
             raise ReservationError("active_owner_required")
+        self._admit_firm(a)
         if not a["accepted_at"]<=now<a["dispatch_expires_at"]:
             raise ReservationError("authorization_expired")
         # Same registration boundary as Storage.require_trial_payment_available:
@@ -322,12 +365,61 @@ class PurchaseReservations:
         # this claim; no method reconstructs the claim key from its digest.
         return claim
 
-    def finalize(self,prepared,claim,now,*,http_status=None,raw=None):
-        """Persist validated response candidate only; never credit or expose link.
+    def readback_link(self, prepared, token, now):
+        """Return only an unexpired candidate to its current web account owner.
+
+        A new session of the same account may recover the link; another account,
+        desktop/bearer route, revoked or expired session may not. The caller
+        must authenticate browser CSRF/origin separately. No provider request,
+        status, receipt, credit, dispatch or reconstruction of missing evidence.
+        """
+        _time(now)
+        with self._tx():
+            a, o = self._bound(prepared)
+            try:
+                digest = _token(token)
+            except ValueError:
+                raise ReservationError("active_owner_required") from None
+            session = self.c.execute(
+                "SELECT account_id,kind,expires_at,revoked_at FROM account_sessions WHERE token_hash=?",
+                (digest,)).fetchone()
+            if (session is None or session["account_id"] != a["account_id"]
+                    or session["kind"] != "web" or session["revoked_at"] is not None
+                    or session["expires_at"] <= now):
+                raise ReservationError("active_owner_required")
+            self._admit_firm(a)
+            if (o["provider_payment_id"] is not None or o["provider_status"] is not None
+                    or o["credited_until"] is not None or o["refunded_amount"] != "0.00"
+                    or self.c.execute("SELECT 1 FROM payment_review_holds WHERE firm_id=? AND resolved_at IS NULL",
+                                      (a["firm_id"],)).fetchone()):
+                return None
+            attempt = self._attempt(a["order_id"])
+            if attempt is None or attempt["phase"] != "operation_bound":
+                return None
+            link = self.c.execute(f"SELECT * FROM {LINK} WHERE order_id=?",
+                                  (a["order_id"],)).fetchone()
+            # A legacy bound attempt has no independently retained URL; do
+            # not invent one, request again, or fake retrieval on replay.
+            if link is None:
+                return None
+            if ((link["request_digest"], link["operation_id"], link["validated_at"]) !=
+                    (a["request_digest"], attempt["operation_id"], attempt["finished_at"])
+                    or link["expires_at"] != attempt["claimed_at"] + prepared.order.ttl_minutes*60
+                    or not P._link_allowed(link["payment_link"], prepared.policy.payment_link_origins)
+                    or link["link_digest"] != _link_digest(link["payment_link"])):
+                raise ReservationError("purchase_link_mismatch")
+            if not link["validated_at"] <= now < link["expires_at"]:
+                return None
+            return P.CreatedLinkCandidate(a["order_id"], link["operation_id"],
+                                          a["amount_minor"], link["payment_link"])
+
+    def finalize(self,prepared,claim,now,*,http_status=None,raw=None,_fixture_corrob=None,_live_pair=None):
+        """Persist validated response candidate only; never credit or return link.
 
         Dispatch approval still belongs to future trusted transport. Receipt
         evidence is independent and absent here. A completed in-flight reply
         may be recorded after user session revocation or dispatch expiry.
+        Candidate link readback requires separate current-owner checks.
         """
         _time(now)
         if (type(claim) is not DispatchClaim or type(claim.claim_key) is not str
@@ -342,12 +434,65 @@ class PurchaseReservations:
                 raise ReservationError("invalid_dispatch_claim")
             if row["phase"]!="possibly_sent":
                 return self._view(row)
-            result=P.classify_create_outcome(self._view(row),prepared,http_status=http_status,raw=raw)
+            if _live_pair is not None:
+                if _fixture_corrob is not None or raw is not None or http_status is not None:
+                    raise ReservationError("direct_response_required")
+                from . import tochka_production_transport as L
+                if type(_live_pair) is not tuple or len(_live_pair)!=3 or type(_live_pair[0]) is not L.ProductionTransport:
+                    raise ReservationError("direct_response_required")
+                transport,post,get=_live_pair
+                transport._check_database(self)
+                try:
+                    digest=row["claim_digest"]
+                    post_raw=transport._verify(post,prepared,method="POST",claim_digest=digest)
+                    tentative=P._parse_created(prepared,post_raw,corroborate=True)
+                    get_raw=transport._verify(get,prepared,method="GET",operation=tentative.operation_id,claim_digest=digest)
+                    candidate=P._corroborate_created(prepared,post_raw,get_raw)
+                    from . import tochka_canonical_settlement_rehearsal as S
+                    created=P.TC._data(P.TC._parse_json(get_raw))["Operation"][0]["createdAt"]
+                    if not row["claimed_at"]<=S._stamp(created)<=get.observed_at<=now or not row["claimed_at"]<=post.observed_at<=get.observed_at:
+                        candidate=None
+                except (ValueError,TypeError,KeyError):
+                    candidate=None
+                if candidate is None:
+                    result=P.classify_create_outcome(self._view(row),prepared)
+                else:
+                    result=P.CreateOutcome(P.CreateAttempt(a["order_id"],a["request_digest"],
+                        P.AttemptPhase.OPERATION_BOUND,candidate.operation_id),candidate,"corroborated_direct")
+            elif _fixture_corrob is None:
+                result=P.classify_create_outcome(self._view(row),prepared,http_status=http_status,raw=raw)
+            else:
+                # The new bridge is deliberately unavailable in production,
+                # even if this method is called directly. No transport
+                # bytes are accepted from an HTTP/webhook/browser route.
+                from . import tochka_canonical_settlement_rehearsal as S
+                S._gate(self.c,True)
+                if (prepared.order.customer_code != S._FIXTURE_CUSTOMER
+                        or prepared.order.merchant_id != S._FIXTURE_MERCHANT
+                        or not prepared.order.receipt_email.endswith("@example.invalid")
+                        or prepared.policy.payment_link_origins != ("https://pay.example.invalid",)):
+                    raise ReservationError("fixture_order_required")
+                try:
+                    candidate=P._corroborate_created(prepared,raw,_fixture_corrob) if http_status==200 else None
+                    if candidate is not None:
+                        created=P.TC._data(P.TC._parse_json(_fixture_corrob))["Operation"][0]["createdAt"]
+                        if not row["claimed_at"]<=S._stamp(created)<=now:
+                            candidate=None
+                except (ValueError,TypeError,KeyError):
+                    candidate=None
+                if candidate is None:
+                    result=P.classify_create_outcome(self._view(row),prepared)
+                else:
+                    result=P.CreateOutcome(P.CreateAttempt(a["order_id"],a["request_digest"],
+                        P.AttemptPhase.OPERATION_BOUND,candidate.operation_id),candidate,"corroborated_fixture")
+
             if result.candidate is not None and (
                     o["provider_payment_id"] is not None or o["credited_until"] is not None
                     or o["provider_status"] is not None or o["refunded_amount"]!="0.00"
                     or self.c.execute(f"SELECT 1 FROM {ATTEMPT} WHERE operation_id=? AND order_id!=?",
-                                      (result.candidate.operation_id,a["order_id"])).fetchone()):
+                                      (result.candidate.operation_id,a["order_id"])).fetchone()
+                    or self.c.execute(f"SELECT 1 FROM {LINK} WHERE link_digest=? AND order_id!=?",
+                                      (_link_digest(result.candidate.payment_link),a["order_id"])).fetchone()):
                 result=P.classify_create_outcome(self._view(row),prepared)
             changed=self.c.execute(f"""UPDATE {ATTEMPT} SET phase=?,operation_id=?,finished_at=?
                 WHERE order_id=? AND request_digest=? AND phase='possibly_sent' AND claim_digest=?""",
@@ -355,4 +500,13 @@ class PurchaseReservations:
                  a["request_digest"],row["claim_digest"])).rowcount
             if changed!=1:
                 raise ReservationError("dispatch_finalization_changed")
+            if result.candidate is not None:
+                candidate=result.candidate
+                # Earliest possible bank receipt is the committed claim time.
+                # A delayed reply cannot silently extend the approved TTL.
+                expires=row["claimed_at"]+prepared.order.ttl_minutes*60
+                self.c.execute(f"""INSERT INTO {LINK}(order_id,request_digest,operation_id,
+                    payment_link,link_digest,validated_at,expires_at) VALUES(?,?,?,?,?,?,?)""",
+                    (a["order_id"],a["request_digest"],candidate.operation_id,candidate.payment_link,
+                     _link_digest(candidate.payment_link),now,expires))
             return result.attempt

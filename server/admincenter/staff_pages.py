@@ -4,11 +4,13 @@ from datetime import date
 import re
 
 from .staff import cookie_token, csrf_for
+from .admin_observation_views import product_release_panel
 
 _TEMPLATE = """<!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CourtMonitor | Поддержка</title>
 {% if csrf %}<meta name="court-staff-csrf" content="{{ csrf }}">{% endif %}
+{% if read_only %}<meta name="court-staff-stage" content="read-only">{% endif %}
 <link rel="stylesheet" href="/static/account.css"><link rel="stylesheet" href="/static/staff.css"></head>
 <body class="staff-view"><main class="staff-shell {% if not csrf %}staff-login{% endif %}">
 <header class="staff-header"><div class="staff-brand"><div class="brand">CourtMonitor</div><h1>{% if csrf and owner %}Панель управления{% else %}Панель поддержки{% endif %}</h1></div>
@@ -19,6 +21,7 @@ _TEMPLATE = """<!doctype html>
 <aside class="staff-sidebar"><nav aria-label="Разделы панели">
 <a href="#staff-overview">Обзор</a>
 <a href="#staff-users">Пользователи</a>
+{% if owner and release_panel is not none %}<a href="#release-observations">Версии</a>{% endif %}
 {% if owner %}<a href="#recent-payments-panel">Платежи</a>{% endif %}
 <a href="#support-panel">Поддержка</a>
 {% if owner %}<a href="#audit-panel">Журнал</a>{% endif %}
@@ -46,10 +49,20 @@ _TEMPLATE = """<!doctype html>
 {{ metric('open_reports', 'Обращения', 'Нерешённые отчёты') }}
 </div>
 {% if summary is mapping %}
-<p class="staff-summary-note">Пробный срок: {{ summary.get('trial', 'нет сводки') }} · Заблокированы: {{ summary.get('blocked', 'нет сводки') }} · Сверка: {{ summary.get('review', 'нет сводки') }}. Поступления относятся только к историческим записям ЮKassa без возвратов; не оборот и не чистая прибыль; кассовый чек не подтверждается. Данные Точки в этой сводке не подключены.</p>
+<p class="staff-summary-note">Пробный срок: {{ summary.get('trial', 'нет сводки') }} · Бессрочный доступ владельца: {{ summary.get('owner_complimentary', 'нет сводки') }} · Доступ не подтверждён: {{ summary.get('unavailable', 'нет сводки') }} · Заблокированы: {{ summary.get('blocked', 'нет сводки') }} · Сверка: {{ summary.get('review', 'нет сводки') }}. Поступления относятся только к историческим записям ЮKassa без возвратов; не оборот и не чистая прибыль; кассовый чек не подтверждается. Данные Точки в этой сводке не подключены.</p>
 {% else %}<p class="staff-summary-note">Сводные показатели пока недоступны. Списки ниже работают независимо.</p>{% endif %}
 {% else %}<p class="staff-summary-note">Выберите пользователя или импортируйте отчёт. Общие финансовые показатели доступны только владельцу.</p>{% endif %}
 </section>
+{% if owner and release_panel is not none %}
+<section class="card staff-section" id="release-observations"><p class="eyebrow">CourtMonitor</p><h2>Версии и обновления</h2>
+{% if not release_panel.available %}<p>Актуальная сводка пока недоступна.</p>
+{% elif not release_panel.groups %}<p>Нет наблюдений по выпускам.</p>
+{% else %}<p>По наблюдаемым установкам, не по всем подписчикам. Сведения об обновлениях за последние 30 дней; это не подтверждение текущего присутствия устройства в сети.</p>
+{% for g in release_panel.groups %}<article><h3>{{ g.platform }} · {{ g.architecture }} · {{ g.channel }} · {{ g.version }}</h3>
+<p>Установки: {{ g.fresh_installed }} из {{ g.fresh_observed }} с проверкой за 30 дней ({% if g.fresh_installed_basis_points is none %}нет данных{% else %}{{ '%.2f'|format(g.fresh_installed_basis_points / 100) }}%{% endif %}).</p>
+<p>Всего наблюдаемых: {{ g.observed }} · Последняя известная версия совпадает: {{ g.installed }} · Версия неизвестна: {{ g.unknown_version }} · Устаревшие или отсутствующие проверки: {{ g.stale_or_unchecked }}</p>
+<p>Текущий выпуск, завершённые попытки за 30 дней: успешно {{ g.success_attempts }} · ошибки {{ g.failed_attempts }} · откаты {{ g.rolled_back_attempts }}</p></article>{% endfor %}
+{% endif %}</section>{% endif %}
 <div class="staff-grid" id="staff-users">
 <section class="card staff-list" aria-labelledby="users-title"><div class="section-title"><div><p class="eyebrow">Реестр</p><h2 id="users-title">Пользователи</h2></div><span id="accounts-count" class="staff-count">Загрузка...</span></div>
 <form id="search"><label for="email-search">Точный адрес электронной почты</label>
@@ -59,13 +72,13 @@ _TEMPLATE = """<!doctype html>
 <section class="card staff-detail" id="staff-detail-panel" aria-labelledby="detail-title"><p class="eyebrow">Детали</p><h2 id="detail-title">Карточка пользователя</h2>
 <p id="placeholder" class="staff-empty">Выберите пользователя в реестре, чтобы увидеть подписку, платежи и обращения.</p>
 <div id="detail" hidden><h3 id="selected-email"></h3><dl id="license"></dl>
-<div id="owner-tools" hidden><h3>Управление лицензией</h3><label for="reason">Основание</label>
+{% if not read_only %}<div id="owner-tools" hidden><h3>Управление лицензией</h3><label for="reason">Основание</label>
 <select id="reason"><option value="courtesy_extension">Компенсационное продление</option>
 <option value="manual_payment_verified">Ручная проверка оплаты</option><option value="pilot_extension">Пилот</option>
 <option value="technical_issue">Технический сбой</option><option value="security_review">Проверка безопасности</option>
 <option value="nonpayment">Неоплата</option><option value="owner_decision">Решение владельца</option></select>
 <label for="days">Количество дней (1-365)</label><input id="days" type="number" min="1" max="365" value="30">
-<div class="actions"><button id="extend" type="button">Продлить</button><button id="block" class="secondary" type="button">Изменить статус</button></div></div>
+<div class="actions"><button id="extend" type="button">Продлить</button><button id="block" class="secondary" type="button">Изменить статус</button></div></div>{% endif %}
 <h3>Устройства и доступ</h3>
 <div class="staff-device-grid" aria-label="Типы устройств">
   <section class="staff-device-card" aria-labelledby="device-desktop-title">
@@ -95,11 +108,13 @@ _TEMPLATE = """<!doctype html>
 <button type="button" id="next-payments" class="secondary" disabled>Следующая страница</button>
 </section>
 {% endif %}
-<section class="card staff-section" id="support-panel" aria-labelledby="support-title"><p class="eyebrow">Поддержка</p><h2 id="support-title">Импорт отчёта из письма</h2>
+<section class="card staff-section" id="support-panel" aria-labelledby="support-title"><p class="eyebrow">Поддержка</p>
+{% if read_only %}<h2 id="support-title">Просмотр обращений</h2><p>Панель работает только для просмотра. Импорт отчётов и изменение их статуса пока недоступны.</p>
+{% else %}<h2 id="support-title">Импорт отчёта из письма</h2>
 <p>Выберите только JSON, который пользователь сформировал в CourtMonitor. Аккаунт определяется сервером по одноразовому номеру, не по адресу отправителя. Не загружайте письма целиком, документы или журналы.</p>
 <form id="mail-import"><label for="mail-file">JSON-отчёт</label><input id="mail-file" type="file" accept=".json,application/json" required>
 <button type="submit">Проверить и импортировать</button></form>
-<p id="mail-result" role="status" aria-live="polite"></p></section>
+<p id="mail-result" role="status" aria-live="polite"></p>{% endif %}</section>
 <section class="card staff-section" id="audit-panel" hidden><p class="eyebrow">Контроль доступа</p><h2>Журнал действий владельца и поддержки</h2><ul id="audit"></ul>
 <button id="refresh-audit" class="secondary" type="button">Обновить журнал</button></section>
 </div></div>
@@ -152,8 +167,10 @@ def register_staff_pages(app):
                         summary=get_summary(user,month)
                     except (ValueError, PermissionError):
                         status=400
-        response=make_response(render_template_string(_TEMPLATE,csrf=csrf,owner=owner,
-                                                       summary=summary,summary_error=status==400),status)
+        release_panel=product_release_panel(user,stage=app.config.get("COURTMON_STAFF_STAGE"),projection=app.config.get("COURTMON_PRODUCT_RELEASE_PROJECTION"),now=app.config["STAFF"].now()) if owner and status==200 else None
+        response=make_response(render_template_string(_TEMPLATE,csrf=csrf,owner=owner,release_panel=release_panel,
+                                                       summary=summary,summary_error=status==400,
+                                                       read_only=app.config.get("COURTMON_STAFF_STAGE")=="read-only"),status)
         response.headers.update({
             "Cache-Control":"no-store","Referrer-Policy":"no-referrer",
             "Content-Security-Policy":"default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; form-action 'none'; frame-ancestors 'none'; base-uri 'none'",

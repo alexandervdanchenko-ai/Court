@@ -1,7 +1,0 @@
-build/
-*.xcodeproj/
-CourtMobile/Info.plist
-.build/
-xtool/
-.swiftpm/
-Package.resolved

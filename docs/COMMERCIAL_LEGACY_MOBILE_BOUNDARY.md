@@ -1,7 +1,0 @@
-# Commercial legacy mobile boundary
-
-The normal commercial Service already denies legacy Wi-Fi/sync, wide publishing and commands; old Web/Gist/relay entry points are also gated. Nevertheless, direct low-level WifiServer construction/start/QR did not independently enforce edition, and the HTTP handler admitted the whole legacy dispatch on paid commercial access. That dispatch can return a cached wide snapshot or apply journal/command mutations. No default live listener or actual leak was established; this is a defense-in-depth boundary against accidental old route reuse, not a claim that the current installed app is exposed.
-
-The commercial edition now rejects direct legacy WifiServer creation/start/QR before accessing keys, DB or listener, denies existing/stale HTTP handler requests before dispatch regardless of paid status, refuses cached legacy snapshots and wide mobile build/remote command functions. The personal edition retains all old functionality. Independent dormant `pm2_` account/device authority and `ps1_` read-only node relay use separate modules and are unchanged, as is the new local link-only projection. Neither is activated. Production flags/configuration, routes and local case data are unchanged.
-
-Synthetic tests use only a fake handler with a pretend paid admission, no listener; a denied data object and in-memory personal cached fixture exercise the public boundaries.

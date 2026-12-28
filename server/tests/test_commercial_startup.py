@@ -136,8 +136,12 @@ class RouteTests(unittest.TestCase):
         service=actual.config["ACCOUNTS"]
         if seed_account is not None:
             email,password=seed_account
-            _, token=service.challenge(email,"register","fixture")
-            service.complete_challenge(token,password,"register","fixture")
+            # Explicit fictional policy only to seed a pre-existing account.
+            # The actual commercial stage below clears ordinary registration.
+            from registration_policy_fixture import enable, ACCEPTANCE
+            enable(service)
+            _, token=service.challenge(email,"register","fixture",acceptance=ACCEPTANCE)
+            service.complete_challenge(token,password,"register","fixture",acceptance=ACCEPTANCE)
         if pending_key is not None:
             from admincenter import owner_complimentary as Owner
             service.db.execute("BEGIN IMMEDIATE")
@@ -304,7 +308,8 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(client.get("/api/staff/accounts").status_code,401)
         self.assertEqual(client.get("/api/staff/payments").status_code,401)
         with client.get("/static/staff.js") as asset: self.assertEqual(asset.status_code,200)
-        self.assertEqual(client.post("/api/staff/accounts/1/license",json={}).status_code,401)
+        # Read-only stage does not admit mutations even for unauthenticated callers.
+        self.assertEqual(client.post("/api/staff/accounts/1/license",json={}).status_code,404)
         self.assertEqual(client.post("/api/webhook/payment",json={}).status_code,404)
         self.assertEqual(client.post("/api/staff/bootstrap",json={}).status_code,404)
 

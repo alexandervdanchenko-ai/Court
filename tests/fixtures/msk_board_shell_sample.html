@@ -1,4 +1,0 @@
-<!-- Reduced observed public hall server shell; no hydrated data. -->
-<div id="courtName"></div><span id="cabinet"></span><span id="currentDate"></span><span id="currentTime"></span>
-<div id="sessionsOuter"><div id="sessions"></div></div>
-<script id="sessionsTemplate" type="text/x-jquery-tmpl">{{if sessions.length}}<table class="js-sessions_table">{{each(i,value) sessions}}<tr><td class="time">${value.StringTime}</td><td class="case">${value.CaseNumber}</td></tr>{{/each}}</table>{{else}}<div class="b-noInfo">Информация о судебных заседаниях отсутствует</div>{{/if}}</script>
