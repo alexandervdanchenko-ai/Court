@@ -81,6 +81,53 @@ class CapacityUI(unittest.TestCase):
         now += 1
         self.assertEqual(c.get(PATH).status_code, 404)
 
+    def assert_capacity_hidden(self, client):
+        page = client.get("/fixture/")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn('id="product"', page.text)
+        self.assertIn('id="website"', page.text)
+        self.assertNotIn('id="infrastructure"', page.text)
+        self.assertNotIn(PATH, page.text)
+        for url in (PATH, PATH + "?" + DEFAULT):
+            self.assertEqual(client.get(url).status_code, 404)
+
+    def test_mixed_infra_expiry_preserves_editor(self):
+        now = NOW
+        grants = (ReadGrant("product", BINDING, True, NOW + 100),
+                  ReadGrant("website", BINDING, True, NOW + 100),
+                  ReadGrant("infrastructure", BINDING, True, NOW + 1))
+        c = create_fixture(owner=True, grants=grants, clock=lambda: now,
+                           infra=InfraReadPrincipal("infrastructure", "read", True)).test_client()
+        page = c.get("/fixture/")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn('href="' + PATH + '"', page.text)
+        token = re.search(r'name="csrf" value="([a-f0-9]{64})"', page.text)[1]
+        for url in (PATH, PATH + "?" + DEFAULT):
+            self.assertEqual(c.get(url).status_code, 200)
+        now = NOW + 1
+        self.assert_capacity_hidden(c)
+        preview = c.post("/fixture/", data=dict(SAMPLE, csrf=token, action="preview"))
+        self.assertEqual(preview.status_code, 200)
+        self.assertIn("<code>", preview.text)
+        self.assertIn(SAMPLE["title"], preview.text)
+        self.assertNotIn(PATH, preview.text)
+
+    def test_mixed_invalid_infra_preserves_other_domains(self):
+        valid = InfraReadPrincipal("infrastructure", "read", True)
+        for principal, binding, mfa in (
+            (InfraReadPrincipal("product", "read", True), BINDING, True),
+            (InfraReadPrincipal("infrastructure", "write", True), BINDING, True),
+            (InfraReadPrincipal("infrastructure", "read", False), BINDING, True),
+            (valid, "other", True),
+            (valid, BINDING, False),
+        ):
+            with self.subTest(principal=principal, binding=binding, mfa=mfa):
+                grants = (ReadGrant("product", BINDING, True, NOW + 100),
+                          ReadGrant("website", BINDING, True, NOW + 100),
+                          ReadGrant("infrastructure", binding, mfa, NOW + 1))
+                c = create_fixture(owner=True, grants=grants, infra=principal).test_client()
+                self.assert_capacity_hidden(c)
+
     def test_draft_preview_unchanged(self):
         c = demo().test_client()
         page = c.get("/fixture/")

@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Состав черновика · CourtMonitor</title>
+<style>
+{% include 'console.css' %}
+main {width:92%;max-width:960px;margin:32px auto}
+code {overflow-wrap:anywhere}
+.copy {white-space:pre-wrap}
+article + article {margin-top:12px}
+</style>
+</head>
+<body>
+<header><strong>CourtMonitor</strong> <span>Сайт</span><b>Демонстрация</b></header>
+<main>
+{% if unsupported %}
+<h1>Формат этой версии не поддерживается редактором.</h1>
+{% if receipt %}<a class="jump" href="/fixture/review/{{ receipt.receipt_id }}">Состав сохранённого черновика № {{ receipt.generation }}</a>{% endif %}
+{% else %}
+{% macro display(value) %}
+{% if value is none %}Не задано
+{% elif value is mapping and 'sha256' in value %}
+<p>ID <code>{{ value.id }}</code> · {{ value.bytes }} Б</p>
+<p>SHA-256 <code>{{ value.sha256 }}</code></p>
+{% elif value is mapping %}
+<p>{{ value.date }} · {{ value.id }}</p>
+<b>{{ value.title }}</b><p class="copy">{{ value.body }}</p>
+{% elif value is string %}<div class="copy">{{ value }}</div>
+{% else %}{{ value|join(', ') or 'Нет записей' }}
+{% endif %}
+{% endmacro %}
+{% set data = doc.content %}
+<h1>Сохранённый черновик № {{ doc.selected.generation }}</h1>
+<p>Синтетические данные. Только просмотр. Состояние публикации неизвестно.</p>
+<p>SHA-256 черновика <code>{{ doc.selected.revision }}</code></p>
+<section>
+<h2>Установщик Windows</h2>
+<p>Метаданные из каталога. Доступность для скачивания неизвестна.</p>
+{{ display(data.windows_download) }}
+</section>
+<section>
+<h2>Изменения</h2>
+{% if doc.previous %}
+<h3>Предыдущий сохранённый черновик № {{ doc.previous.generation }}</h3>
+<p>SHA-256 <code>{{ doc.previous.revision }}</code></p>
+<p>Значения «Было» взяты из истории. Наличие прежних файлов не проверялось.</p>
+{% set labels = {'windows_download':'Установщик Windows','billing_revision':'Версия тарифов','screens':'Снимки','texts':'Тексты','news':'Новости','news_order':'Порядок новостей'} %}
+{% for change in doc.changes %}
+<article>
+<h3>{{ labels[change.path[0]] }}{% if change.path|length > 1 %} · {{ change.path[1] }}{% endif %}</h3>
+<div class="split">
+<div><h4>Было</h4>{{ display(change.before) }}</div>
+<div><h4>Стало</h4>{{ display(change.after) }}</div>
+</div>
+</article>
+{% else %}<p>Изменений нет.</p>{% endfor %}
+{% else %}<p>Предыдущего черновика нет.</p>{% endif %}
+</section>
+<section>
+<h2>Содержимое выбранной версии</h2>
+<p>Версия тарифов <code>{{ data.billing_revision }}</code></p>
+{% for key, value in data.texts.items() %}
+<article><h3>{{ fields.get(key, key) }}</h3>{{ display(value) }}</article>
+{% endfor %}
+{% for slot, image in data.screens.items() %}
+<article><h3>Снимок · {{ slot }}</h3>{{ display(image) }}</article>
+{% endfor %}
+{% for item in data.news %}
+<article><h3>Новость № {{ loop.index }}</h3>{{ display(item) }}</article>
+{% endfor %}
+</section>
+{% endif %}
+</main>
+</body></html>

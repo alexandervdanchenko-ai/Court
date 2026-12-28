@@ -114,6 +114,9 @@
 </div>
 <button type="button" disabled>Опубликовать</button>
 <button type="button" disabled>Откатить публикацию</button>
+{% if stored and history and selected == base and not conflict %}
+<a class="jump" href="/fixture/review/{{ history[0].receipt_id }}">Состав сохранённого черновика № {{ base }}</a>
+{% endif %}
 </section>
 {% endif %}
 </main></div>

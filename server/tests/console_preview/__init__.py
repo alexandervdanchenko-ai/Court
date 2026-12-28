@@ -6,6 +6,7 @@ from secrets import token_hex
 from threading import Lock
 
 import site_draft_registry as registry
+from site_draft_review import export_review
 from update_capacity import MBIT, estimate
 from hashlib import sha256
 
@@ -56,9 +57,12 @@ def _health_rows(raw, now):
 OPERATOR = sha256(BINDING.encode()).hexdigest()
 
 
+@dataclass(frozen=True)
 class SyntheticCatalog:
+    approved: tuple = ()
+
     def catalog(self):
-        return registry.Catalog((), BILLING)
+        return registry.Catalog(self.approved, BILLING)
 
 
 @dataclass(frozen=True, repr=False)
@@ -72,7 +76,7 @@ class Form:
 
 
 def create_fixture(*, grants=(), owner=False, infra=None, draft_db=None,
-                   draft_grants=(), clock=lambda: NOW, health_snapshot=None):
+                   draft_grants=(), clock=lambda: NOW, health_snapshot=None, approved=()):
     """Inputs come exclusively from the test harness, never the request."""
     app = Flask(__name__, template_folder=".", static_folder=None)
     app.config["MAX_CONTENT_LENGTH"] = 32768
@@ -112,7 +116,7 @@ def create_fixture(*, grants=(), owner=False, infra=None, draft_db=None,
             scopes[grant.scope] = grant
         if "read" not in scopes:
             allowed.pop("website", None)
-        store = registry.Registry(draft_db, clock=clock, adapter=SyntheticCatalog())
+        store = registry.Registry(draft_db, clock=clock, adapter=SyntheticCatalog(approved))
 
     @app.errorhandler(PermissionError)
     def forbidden(error):
@@ -166,6 +170,29 @@ def create_fixture(*, grants=(), owner=False, infra=None, draft_db=None,
             rows.append((model, window))
         return render_template("capacity.html", choices=choices, selected=selected,
                                rows=rows, mbit=MBIT)
+
+    @app.get("/fixture/review/<receipt_id>")
+    def review(receipt_id):
+        if ("website" not in allowed or not store or request.query_string
+                or not registry._hex(receipt_id)):
+            abort(404)
+        expires = next(g.expires_at for g in grants if g.domain == "website")
+
+        def check_website():
+            now = clock()
+            if type(now) is not int or not NOW <= now < expires:
+                abort(403)
+
+        check_website()
+        try:
+            heads = store.history(scopes["read"], limit=1)
+            if not heads or heads[0].receipt_id != receipt_id:
+                return "Выбрана устаревшая версия. Откройте текущий черновик.", 409
+            document = json.loads(export_review(store, scopes["read"], heads[0]))
+        except (ValueError, RuntimeError):
+            return "Не удалось подтвердить версию или состав ресурсов. Обновите черновик.", 409
+        check_website()
+        return render_template("review.html", doc=document, fields=FIELDS)
 
     @app.get("/fixture/current")
     @app.get("/fixture/versions/<int:number>")
@@ -260,7 +287,8 @@ def create_fixture(*, grants=(), owner=False, infra=None, draft_db=None,
             obj = json.loads(version.canonical)
             if (set(obj["texts"]) != set(FIELDS) or obj["screens"] or obj["news"]
                     or obj["windows_download"] is not None or obj["billing_revision"] != BILLING):
-                return "Формат этой версии не поддерживается редактором.", 409
+                return render_template("review.html", unsupported=True,
+                                       receipt=version.receipt if selected == base else None), 409
             values = obj["texts"]
 
         def check(texts):
