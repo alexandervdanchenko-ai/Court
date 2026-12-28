@@ -117,7 +117,12 @@ def test_locked_desktop_reconciles_real_order_and_accepts_signed_lease(env, monk
         assert not lic.desktop_payment_check(db)[0] and lic.hard_locked(db)
         payment["payment_method"] = {"type": "sbp"}
         ok, msg = lic.desktop_payment_check(db)
-        assert ok and "Платёж подтверждён" in msg and not lic.hard_locked(db)
+        assert ok
+        assert not lic.hard_locked(db)
+        assert msg == (
+            "Сервер сообщает о подтверждённом платеже; текущий доступ проверяется отдельно. "
+            "Доступ активен по подписанному разрешению."
+        )
         signed = db.conn.execute("SELECT blob FROM license_state WHERE id=1").fetchone()[0]
         payload = lic.verify_blob(signed)
         assert payload["install_id"] == lic.install_id(db)

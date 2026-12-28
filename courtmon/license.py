@@ -194,10 +194,11 @@ def _profile_idle_locked(db):
 def _personal_permit_valid(db, payload):
     import hashlib
     token = _secure_account_token(db)
+    iid = db.get_setting("install_id", "")
     if (not token or not _profile_matches(db, db.get_setting(SETTING_ACCOUNT_EMAIL, ""))
             or payload.get("account_kind") != "personal"
             or payload.get("format") != "courtmon-license/1"
-            or payload.get("install_id") != install_id(db)
+            or not isinstance(iid, str) or not iid.strip() or payload.get("install_id") != iid
             or payload.get("session_tag") != hashlib.sha256(token.encode("utf-8")).hexdigest()):
         return False
     issued = _parse_dt(payload.get("issued_at"))
@@ -310,8 +311,10 @@ def _evaluate(db):
         return True, "invalid_signature", None  # подпись не сходится (повреждение или подделка)
     if COMMERCIAL_BUILD and not _personal_permit_valid(db, payload):
         return True, "invalid_signature", None
-    if payload.get("install_id") and payload["install_id"] != install_id(db):
-        return True, "other_install", payload   # лицензия для другой установки
+    if payload.get("install_id"):
+        iid = db.get_setting("install_id", "") if COMMERCIAL_BUILD else install_id(db)
+        if payload["install_id"] != iid:
+            return True, "other_install", payload   # лицензия для другой установки
     if payload.get("status") == "blocked" or (COMMERCIAL_BUILD and payload.get("status") != "active"):
         return True, "server_blocked", payload
     paid = _parse_dt(payload.get("paid_until"))

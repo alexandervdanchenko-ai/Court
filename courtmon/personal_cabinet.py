@@ -114,7 +114,9 @@ def cabinet_snapshot(db):
     phase, ttl = "Уточнить в веб-кабинете", 0
     try:
         from .desktop_entitlement_display import current
-        phase, ttl = current(LIC._secure_account_token(db), LIC.install_id(db), blocked, reason, payload, LIC._utcnow())
+        iid = db.get_setting("install_id", "")
+        if iid:
+            phase, ttl = current(LIC._secure_account_token(db), iid, blocked, reason, payload, LIC._utcnow())
     except Exception:
         pass
     return CabinetSnapshot(email, state, paid, lease, blocked, phase, ttl)

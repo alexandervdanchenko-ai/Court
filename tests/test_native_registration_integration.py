@@ -10,7 +10,7 @@ sys.path.insert(0,str(ROOT/"server"))
 sys.path.insert(0,str(ROOT/"server"/"tests"))
 
 
-def test_native_register_and_reset_use_real_account_contract(tmp_path,monkeypatch):
+def test_v1_preview_refused_and_explicit_owner_reset(tmp_path,monkeypatch,request):
     from admincenter import create_app,keys
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -24,14 +24,22 @@ def test_native_register_and_reset_use_real_account_contract(tmp_path,monkeypatc
     delivered=[]
     mailer=lambda *args:delivered.append(args)
     app=create_app(tmp_path/"synthetic-account.db",account_mailer=mailer)
+    request.addfinalizer(app.config["STORE"].close_current)
     client=app.test_client()
     service=app.config["ACCOUNTS"]
     calls=[]
 
+    # Reject the old document pair locally, before contacting any handler.
+    from hashlib import sha256
+    def document(text):
+        return {"version":"1","text":text,"sha256":sha256(text.encode()).hexdigest()}
+    legacy={"offer":document("Fixture offer"),"consent":document("Fixture consent")}
+    bodies=[]
     def transport(db,endpoint,body,token=None):
         # Only the HTTPS transport is replaced, not challenge/account semantics.
-        assert db is None and token is None
         calls.append(endpoint)
+        bodies.append(body)
+        assert db is None and token is None
         reply=client.post(endpoint,json=body)
         return reply.status_code,reply.get_json()
 
@@ -39,29 +47,25 @@ def test_native_register_and_reset_use_real_account_contract(tmp_path,monkeypatc
     email="native-fixture@example.invalid"
     first="synthetic initial password"
     second="synthetic recovery password"
-    # Unconfigured ordinary signup is closed on both sides, before email.
-    assert ACC.fetch_registration_policy() is None
+    assert ACC.parse_registration_policy({"registration_policy":legacy}) is None
+    opts=dict(policy=legacy,terms_accepted=True,privacy_acknowledged=True)
+    assert not ACC.request_challenge(email,"register",**opts)[0]
+    assert not ACC.complete_challenge("A"*43,first,"register",**opts)[0]
     assert not ACC.request_challenge(email,"register")[0]
-    assert ACC.request_challenge(email,"owner_register")[0]  # generic response must not reveal admission
-    assert not delivered and service.db.execute("SELECT COUNT(*) FROM personal_accounts").fetchone()[0]==0
-    calls.clear()
-    from registration_policy_fixture import enable, ACCEPTANCE
-    enable(service)
-    policy=ACC.fetch_registration_policy()
-    assert policy is not None
-    accepted={"policy":policy,"offer_accepted":True,"consent_accepted":True}
-    assert ACC.request_challenge(email.upper(),"register",**accepted)[0]
-    assert delivered[-1][0]==email and delivered[-1][1]=="register"
-    confirmation=ACC.parse_confirmation(base+"/account/verify#token="+delivered[-1][2],"register")
+    assert calls == [] and bodies == []
+    assert not delivered
+    assert service.db.execute("SELECT COUNT(*) FROM personal_accounts").fetchone()[0]==0
+    # Explicit owner flow on the historical Windows fixture only.
+    assert ACC.request_challenge(email,"owner_register")[0]
+    assert bodies[-1]=={"email":email}
+    assert len(delivered)==1 and delivered[0][:2]==(email,"register")
+    confirmation=ACC.parse_confirmation(base+"/account/verify#token="+delivered[-1][2],"owner_register")
     assert confirmation
     assert service.db.execute("SELECT COUNT(*) FROM personal_accounts").fetchone()[0]==0
-    assert ACC.complete_challenge(confirmation,first,"register",**accepted)[0]
-    assert service.db.execute("SELECT COUNT(*) FROM personal_accounts").fetchone()[0]==1
+    assert ACC.complete_challenge(confirmation,first,"owner_register")[0]
+    assert bodies[-1]=={"token":confirmation,"password":first}
     assert service.db.execute("SELECT COUNT(*) FROM account_sessions").fetchone()[0]==0
-    evidence=service.db.execute("SELECT * FROM registration_acceptance").fetchone()
-    assert evidence["offer_sha256"]==ACCEPTANCE["offer"]["sha256"]
-    assert evidence["consent_sha256"]==ACCEPTANCE["consent"]["sha256"]
-    assert not ACC.complete_challenge(confirmation,first,"register",**accepted)[0]
+    assert not ACC.complete_challenge(confirmation,first,"owner_register")[0]
     assert service.db.execute("SELECT COUNT(*) FROM personal_accounts").fetchone()[0]==1
 
     # Registration did not log in. Explicit normal desktop login obtains the
@@ -84,8 +88,7 @@ def test_native_register_and_reset_use_real_account_contract(tmp_path,monkeypatc
                     json={"install_id":iid})
     assert old.status_code==403 and old.get_json()["state"]=="replaced"
     assert service.db.execute("SELECT COUNT(*) FROM personal_accounts").fetchone()[0]==1
-    assert calls==["/api/account/register","/api/account/register",
-                   "/api/account/register","/api/account/verify",
-                   "/api/account/register","/api/account/verify",
+    assert calls==["/api/account/register",
+                   "/api/account/verify","/api/account/verify",
                    "/api/account/reset","/api/account/reset/complete"]
-    app.config["STORE"].close_current()
+    assert bodies[-2:]==[{"email":email},{"token":confirmation,"password":second}]

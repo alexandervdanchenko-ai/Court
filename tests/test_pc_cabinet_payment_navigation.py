@@ -2,6 +2,7 @@
 import ast
 import base64
 import hashlib
+import json
 import sqlite3
 import types
 import unittest
@@ -110,6 +111,14 @@ class SignedAuthorityTests(unittest.TestCase):
         def put(key,value):
             db.conn.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(key,value));db.conn.commit()
         db.get_setting=setting;db.set_setting=put
+        with patch.object(LIC, "COMMERCIAL_BUILD", True), patch.object(LIC, "_secure_account_token", return_value=""), \
+             patch.object(LIC.uuid, "uuid4") as generate, patch.object(LIC, "_account_post") as network:
+            snapshot = cabinet_snapshot(db)
+            self.assertTrue(snapshot.blocked)
+            self.assertEqual((snapshot.phase, snapshot.phase_ttl_ms), ("Уточнить в веб-кабинете", 0))
+            self.assertEqual(db.conn.total_changes, 0)
+            generate.assert_not_called()
+            network.assert_not_called()
         put(LIC.SETTING_ACCOUNT_EMAIL,"fixture@example.invalid");put("install_id","a"*32)
         put(LIC.SETTING_ACCOUNT_STATUS,"subscription_inactive")
         private=Ed25519PrivateKey.generate();public=private.public_key().public_bytes(serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo)
@@ -174,9 +183,37 @@ class SignedAuthorityTests(unittest.TestCase):
             self.assertNotIn("платеж", message.lower())
             tokens[0]="a"*43;post.side_effect=None
             post.return_value=(200,{"state":"active","payment_state":"credited","license":signed(payload)})
-            self.assertTrue(LIC.desktop_payment_check(db)[0]);self.assertFalse(cabinet_snapshot(db).blocked)
+            self.assertTrue(LIC.desktop_payment_check(db)[0])
+            from courtmon import desktop_entitlement_display as display
+            changes = db.conn.total_changes
+            with patch.object(display, "current", wraps=display.current) as current:
+                self.assertFalse(cabinet_snapshot(db).blocked)
+                self.assertEqual(current.call_args.args[:2], (tokens[0], "a"*32))
+            self.assertEqual(db.conn.total_changes, changes)
             self.assertTrue(all(call.args[1]=="/api/account/desktop/payment-check" for call in post.call_args_list))
             self.assertTrue(all(call.args[2]=={"install_id":"a"*32} for call in post.call_args_list))
+
+            post.reset_mock()
+            for stored, bound in ((None, "a"*32), ("", ""), ("   ", "   ")):
+                with self.subTest(stored=stored):
+                    db.conn.execute("DELETE FROM settings WHERE key='install_id'")
+                    if stored is not None:
+                        put("install_id", stored)
+                    body = dict(payload, install_id=bound)
+                    blob = json.dumps(signed(body))
+                    self.assertEqual(LIC.verify_blob(blob), body)
+                    db.conn.execute("UPDATE license_state SET blob=? WHERE id=1", (blob,))
+                    db.conn.commit()
+                    changes = db.conn.total_changes
+                    with patch.object(LIC.uuid, "uuid4", wraps=LIC.uuid.uuid4) as generate:
+                        snapshot = cabinet_snapshot(db)
+                        self.assertEqual(LIC._evaluate(db), (True, "invalid_signature", None))
+                    self.assertTrue(snapshot.blocked)
+                    self.assertFalse(snapshot.paid or snapshot.lease)
+                    self.assertEqual((snapshot.phase, snapshot.phase_ttl_ms), ("Уточнить в веб-кабинете", 0))
+                    post.assert_not_called()
+                    self.assertEqual(db.conn.total_changes, changes)
+                    generate.assert_not_called()
 
 
 if __name__=="__main__":unittest.main()

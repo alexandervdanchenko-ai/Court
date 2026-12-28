@@ -304,10 +304,15 @@ def t_upcoming(db, a):
                   "legal_due": (r["legal_due"] if r["legal_due"] != r["due_date"] else None), "title": r["title"],
                   "case_id": r["case_id"], "number": r["number"], "court": r["court_name"], "client": r["client"],
                   "basis": r["basis"]}) for r in DL.open_deadlines(db, days)]
+    result = {"period_days": days, "hearings": hearings, "deadlines": dl}
     if _commercial():
-        dl=[{k:v for k,v in item.items() if k!="basis"} for item in dl[:200]]
-        hearings=hearings[:200]
-    return {"period_days": days, "hearings": hearings, "deadlines": dl}
+        cap = 200
+        result["deadlines"] = [{k:v for k,v in item.items() if k!="basis"} for item in dl[:cap]]
+        result["hearings"] = hearings[:cap]
+        capped = [key for key in ("hearings", "deadlines") if len(result[key]) == cap]
+        if capped:
+            result["may_be_truncated"] = capped
+    return result
 
 
 def t_list_changes(db, a):

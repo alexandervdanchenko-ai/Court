@@ -257,3 +257,39 @@ def test_commercial_case_metadata_hides_private_free_text_and_writ_details(db,tm
     assert results["total"]==0
     assert "PRIVATE-" not in str((info,writs,changes))
     assert database.conn.total_changes==before
+
+
+@pytest.mark.parametrize("nh,nd,capped", [
+    (199, 199, []), (200, 199, ["hearings"]), (199, 200, ["deadlines"]),
+    (201, 199, ["hearings"]), (199, 201, ["deadlines"]),
+    (200, 200, ["hearings", "deadlines"]), (201, 201, ["hearings", "deadlines"]),
+])
+def test_upcoming_cap_disclosure(db, monkeypatch, nh, nd, capped):
+    from datetime import datetime
+    from courtmon import deadlines
+    from test_mcp import _call
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return cls(2026, 12, 24, 12)
+
+    monkeypatch.setattr(M, "datetime", Clock)
+    day = "2026-12-25"
+    cases = [dict(id=i, next_hearing=day, number=str(i), court_name="", client="", opponent="")
+             for i in range(1, nh + 1)]
+    rows = [dict(case_id=i, number=str(i), due_date=day, legal_due=day, title=str(i),
+                 court_name="", client="", basis="private") for i in range(1, nd + 1)]
+    monkeypatch.setattr(db, "cases", lambda: cases, raising=False)
+    monkeypatch.setattr(deadlines, "open_deadlines", lambda db, days: rows)
+    assert _call(db, "upcoming") == (
+        "Доступ MCP не разрешён. Разрешите нужный режим чтения в настройках CourtMonitor.", True)
+    P.set_policy(db, "metadata", False)
+    data, error = _call(db, "upcoming")
+    assert not error and data["period_days"] == 14
+    if capped:
+        assert data.pop("may_be_truncated") == capped
+    assert set(data) == {"period_days", "hearings", "deadlines"}
+    for key, count in (("hearings", nh), ("deadlines", nd)):
+        assert [r["case_id"] for r in data[key]] == list(range(1, min(count, 200) + 1))
+    assert all("basis" not in row for row in data["deadlines"])
