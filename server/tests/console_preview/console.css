@@ -63,3 +63,14 @@ textarea {margin:0 0 14px;padding:10px;resize:vertical;border:1px solid #737e88;
  td:nth-child(2) {color:var(--secondary)}
  button:disabled {max-width:100%}
 }
+
+.versions {border-block:1px solid var(--line);padding:14px 0}
+.versions p {margin:8px 0 0}
+.choices {display:flex;gap:6px;flex-wrap:wrap;margin:12px 0}
+.choices a {border:1px solid var(--secondary);min-width:46px;text-align:center;padding:8px}
+.choices a[aria-current] {background:var(--ink);color:var(--paper);text-decoration:underline}
+.current {text-decoration:underline;padding-left:0;margin-bottom:12px}
+form button {max-width:100%;margin-bottom:8px}
+form:has([value=save]) [value=preview] {background:var(--soft);color:var(--ink)}
+textarea[readonly] {background:var(--soft)}
+#website {scroll-margin:8px}

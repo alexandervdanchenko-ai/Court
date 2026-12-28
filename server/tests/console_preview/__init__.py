@@ -1,7 +1,14 @@
-"""Offline WSGI exercise. Use test_client only. No sessions or production adapters."""
+"""Offline WSGI exercise. Use test_client only. Synthetic session only."""
+from collections import OrderedDict
+from dataclasses import dataclass
+import json
+from secrets import token_hex
+from threading import Lock
+
+import site_draft_registry as registry
 from hashlib import sha256
 
-from flask import Flask, abort, render_template, request
+from flask import Flask, abort, render_template, request, redirect, session
 
 from admincenter import site_content
 from admincenter.admin_console_navigation import LABELS, Observation, ReadGrant, navigation
@@ -22,10 +29,43 @@ PRODUCT = (
 RESOURCES = ("Процессор", "Память", "Диск", "Резервная копия")
 
 
-def create_fixture(*, grants=(), owner=False, infra=None):
+OPERATOR = sha256(BINDING.encode()).hexdigest()
+
+
+class SyntheticCatalog:
+    def catalog(self):
+        return registry.Catalog((), BILLING)
+
+
+@dataclass(frozen=True, repr=False)
+class Form:
+    session_id: str
+    base: int
+    selected: int
+    reviewed: tuple = ()
+    revision: str = ""
+    request_id: str = ""
+
+
+def create_fixture(*, grants=(), owner=False, infra=None, draft_db=None,
+                   draft_grants=(), clock=lambda: NOW):
     """Inputs come exclusively from the test harness, never the request."""
     app = Flask(__name__, template_folder=".", static_folder=None)
     app.config["MAX_CONTENT_LENGTH"] = 32768
+    app.config.update(SECRET_KEY=token_hex(32), SESSION_COOKIE_NAME="fixture_sid",
+                      SESSION_COOKIE_SAMESITE="Strict", SESSION_COOKIE_HTTPONLY=True,
+                      SESSION_COOKIE_SECURE=True)
+    forms = OrderedDict()
+    lock = Lock()
+
+    def issue(form):
+        token = token_hex(32)
+        with lock:
+            forms[token] = form
+            if len(forms) > 128:
+                forms.popitem(last=False)
+        return token
+
     rows = navigation(enabled=True, operator_binding=BINDING, grants=grants,
                       observations=(Observation("product", "attention", NOW),
                                     Observation("infrastructure", "unavailable", NOW)),
@@ -37,6 +77,23 @@ def create_fixture(*, grants=(), owner=False, infra=None):
     if not (type(infra) is InfraReadPrincipal and infra.domain == "infrastructure"
             and infra.permission == "read" and infra.mfa_verified is True):
         allowed.pop("infrastructure", None)
+
+    store, scopes = None, {}
+    if draft_db is not None or draft_grants:
+        if draft_db is None or type(draft_grants) is not tuple:
+            raise ValueError("dedicated synthetic store required")
+        for grant in draft_grants:
+            if (type(grant) is not registry.WebsiteGrant or grant.operator_binding != OPERATOR
+                    or grant.scope not in ("read", "write", "request") or grant.scope in scopes):
+                raise ValueError("invalid synthetic grant binding")
+            scopes[grant.scope] = grant
+        if "read" not in scopes:
+            allowed.pop("website", None)
+        store = registry.Registry(draft_db, clock=clock, adapter=SyntheticCatalog())
+
+    @app.errorhandler(PermissionError)
+    def forbidden(error):
+        return "Нет доступа к черновикам.", 403
 
     @app.after_request
     def headers(response):
@@ -52,46 +109,126 @@ def create_fixture(*, grants=(), owner=False, infra=None):
 
     @app.get("/fixture/editor.js")
     def editor():
-        if "website" not in allowed:
+        if "website" not in allowed or request.query_string:
             abort(404)
         return app.response_class(render_template("editor.js"), mimetype="text/javascript")
 
+    @app.get("/fixture/current")
+    @app.get("/fixture/versions/<int:number>")
     @app.route("/fixture/", methods=["GET", "POST"])
-    def console():
+    def console(number=None):
         if not allowed or request.query_string:
             abort(404)
-        values, result, errors = SAMPLE.copy(), None, {}
-        if request.method == "POST":
-            if "website" not in allowed:
+        common = dict(allowed=allowed, product=PRODUCT, resources=RESOURCES, fields=FIELDS)
+        if "website" not in allowed:
+            if number is not None or request.method == "POST":
                 abort(404)
+            return render_template("console.html", **common)
+        if number is not None and (not store or not 1 <= number <= registry.MAX_HISTORY):
+            abort(404)
+        if store:
+            if not NOW <= clock() < next(g.expires_at for g in grants if g.domain == "website"):
+                abort(403)
+            history = store.history(scopes["read"], limit=registry.MAX_HISTORY)
+        else:
+            history = ()
+        base = history[0].generation if history else 0
+        selected = base if number is None else number
+        can_write = False
+        if store and "write" in scopes:
+            try:
+                registry._authorize(scopes["write"], "write", clock())
+                can_write = True
+            except PermissionError:
+                pass
+        values, errors, message = SAMPLE.copy(), {}, ""
+        action = None
+        raced = False
+        if request.method == "POST":
             if request.mimetype != "application/x-www-form-urlencoded":
                 abort(415)
-            keys = set(FIELDS) | {"action"}
-            if (set(request.form) != keys or any(len(request.form.getlist(k)) != 1 for k in keys)
-                    or request.form["action"] != "preview"):
+            keys = set(FIELDS) | {"action", "csrf"}
+            action = request.form.get("action")
+            if (action not in ("preview", "save") or set(request.form) != keys
+                    or any(len(request.form.getlist(k)) != 1 for k in keys)):
                 abort(400)
+            with lock:
+                form = forms.get(request.form["csrf"])
+            if (not form or session.get("sid") != form.session_id
+                    or request.headers.get("Sec-Fetch-Site") == "cross-site"):
+                abort(403)
+            if action == "save" and not can_write:
+                abort(403)
+            selected = form.selected
             values = {k: request.form[k].replace("\r\n", "\n") for k in FIELDS}
-        if "website" in allowed:
-            def check(texts):
-                draft = dict(texts=texts, news=[], screens={}, windows_download=None)
-                return site_content.preview(draft, (), BILLING)
+            if action == "save":
+                if not form.reviewed or tuple(values.items()) != form.reviewed:
+                    message = "Текст не совпадает с предпросмотром. Проверьте его заново."
+                else:
+                    try:
+                        store.save(scopes["write"], request_id=form.request_id,
+                                   expected_generation=form.base,
+                                   draft=dict(texts=dict(form.reviewed), news=[], screens={},
+                                              windows_download=None),
+                                   previewed_revision=form.revision)
+                    except ValueError as exc:
+                        if str(exc) not in ("stale head", "history full", "request conflict"):
+                            raise
+                        raced = True
+                    else:
+                        return redirect("/fixture/#website", code=303)
+            if raced or form.base != base or message:
+                if raced:
+                    history = store.history(scopes["read"], limit=registry.MAX_HISTORY)
+                    base = history[0].generation if history else 0
+                if raced or form.base != base:
+                    message = ("Черновик изменился в другой вкладке. "
+                               "Ваш текст не сохранён. Скопируйте его и откройте текущую версию.")
+                latest = store.get_version(scopes["read"], base) if store and base else None
+                current = json.loads(latest.canonical)["texts"] if latest else None
+                return render_template("console.html", **common, values=values, errors={}, current=current,
+                                       history=history, base=base, selected=selected,
+                                       conflict=message, stored=store is not None), 409
+        elif selected:
+            version = store.get_version(scopes["read"], selected)
+            if version is None:
+                abort(404)
+            obj = json.loads(version.canonical)
+            if (set(obj["texts"]) != set(FIELDS) or obj["screens"] or obj["news"]
+                    or obj["windows_download"] is not None or obj["billing_revision"] != BILLING):
+                return "Формат этой версии не поддерживается редактором.", 409
+            values = obj["texts"]
 
-            for key, value in values.items():
-                try:
-                    check({key: value})
-                except ValueError:
-                    errors[key] = "Введите от 1 до 3000 знаков без разметки, ссылок, цен и пробелов по краям."
-            if not errors:
-                result = check(values)
-                values = result["content"]["texts"]
-        return render_template("console.html", allowed=allowed, fields=FIELDS,
-                               values=values, result=result, errors=errors,
-                               product=PRODUCT, resources=RESOURCES), 422 if errors else 200
+        def check(texts):
+            draft = dict(texts=texts, news=[], screens={}, windows_download=None)
+            registry._preview(draft, SyntheticCatalog().catalog())
+            return site_content.preview(draft, (), BILLING)
+
+        for key, value in values.items():
+            try:
+                check({key: value})
+            except ValueError:
+                errors[key] = ("Введите от 1 до 3000 знаков без разметки, ссылок, путей, "
+                               "цен и пробелов по краям.")
+        result = None if errors else check(values)
+        if result:
+            values = result["content"]["texts"]
+        sid = session.setdefault("sid", token_hex(32))
+        ready = (can_write and action == "preview" and not errors and base < registry.MAX_HISTORY
+                 and (not history or result["revision"] != history[0].revision))
+        form = Form(sid, base, selected, tuple(values.items()) if ready else (),
+                    result["revision"] if ready else "", token_hex(16) if ready else "")
+        return render_template("console.html", **common, values=values, result=result,
+                               errors=errors, history=history, base=base, selected=selected,
+                               stored=store is not None, can_write=can_write, ready=ready,
+                               full=base >= registry.MAX_HISTORY, csrf=issue(form),
+                               reviewed=action == "preview"), 422 if errors else 200
 
     return app
 
 
-def demo():
+def demo(*, draft_db=None, draft_grants=(), clock=lambda: NOW):
     return create_fixture(owner=True, infra=InfraReadPrincipal("infrastructure", "read", True),
-                          grants=tuple(ReadGrant(d, BINDING, True, NOW + 1)
+                          draft_db=draft_db, draft_grants=draft_grants, clock=clock,
+                          grants=tuple(ReadGrant(d, BINDING, True, NOW + 300)
                                        for d in ("product", "infrastructure", "website")))

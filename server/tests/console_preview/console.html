@@ -46,19 +46,53 @@
 {% if 'website' in allowed %}
 <section id="website">
 <h2>Сайт <small>Без публикации</small></h2>
+{% if stored %}
+<p>Отдельная тестовая база. Используйте только вымышленные тексты.</p>
+<div class="versions">
+<h3>{% if base %}Текущая версия № {{ base }}{% else %}Сохранённых версий пока нет{% endif %}</h3>
+{% if history %}
+<div class="choices" aria-label="История версий" role="group">
+{% for entry in history %}
+<a href="/fixture/versions/{{ entry.generation }}#website"
+{% if selected == entry.generation %}aria-current="true"{% endif %}>№ {{ entry.generation }}</a>
+{% endfor %}
+</div>
+<p>Выбрана версия № {{ selected }}.{% if selected != base and not conflict and can_write and not full %} Сохранение создаст новую версию. История останется без изменений.{% endif %}</p>
+{% endif %}
+</div>
+{% if conflict %}
+<p role="alert">{{ conflict }}</p>
+<a class="current" href="/fixture/current#website">Открыть текущую версию</a>
+{% elif full %}<p role="status">Сохранены все 32 версии. История заполнена.</p>
+{% elif not can_write %}<p>Только просмотр. Сохранение недоступно.</p>
+{% elif reviewed and not errors and not ready %}<p role="status">Текст совпадает с текущей версией.</p>
+{% else %}<p>Проверьте текст в предпросмотре перед сохранением.</p>{% endif %}
+{% else %}
 <p>Черновик не сохраняется. Используйте только вымышленные тексты.</p>
+{% endif %}
 <div class="split">
 <form method="post" action="/fixture/#website" autocomplete="off">
-<h3>Черновик главной</h3>
+<h3>{% if conflict %}Ваш несохранённый текст{% else %}Черновик главной{% endif %}</h3>
+{% if not conflict %}<input type="hidden" name="csrf" value="{{ csrf }}">{% endif %}
 {% for key, label in fields.items() %}
 <label for="{{ key }}">{{ label }}</label>
-<textarea id="{{ key }}" name="{{ key }}" rows="{{ 2 if loop.first else 4 }}" required maxlength="3000"
+<textarea id="{{ key }}" name="{{ key }}" rows="{{ 2 if loop.first else 4 }}" {% if conflict %}readonly{% endif %} required maxlength="3000"
 {% if key in errors %}aria-invalid="true" aria-describedby="error-{{ key }}"{% endif %}>{{ values[key] }}</textarea>
 {% if key in errors %}<p role="alert" id="error-{{ key }}">{{ errors[key] }}</p>{% endif %}
 {% endfor %}
+{% if not conflict %}
 <button name="action" value="preview">Обновить предпросмотр</button>
+{% if ready %}
+<button name="action" value="save">Сохранить версию № {{ base + 1 }}</button>
+{% endif %}
+{% endif %}
 </form>
 <article>
+{% if conflict %}
+<h3>Текущий черновик</h3>
+{% if current %}<div id="snapshot"><h4>{{ current.title }}</h4><p>{{ current.workflow }}</p></div>
+{% else %}<p>Пока нет сохранённого текста.</p>{% endif %}
+{% else %}
 <h3>Предпросмотр</h3>
 <p id="notice" role="status">{% if errors %}Исправьте ошибки в черновике.{% endif %}</p>
 {% if result %}
@@ -68,10 +102,11 @@
 <p>SHA-256 проверенной версии</p><code>{{ result.revision }}</code>
 </div>
 {% endif %}
+{% endif %}
 </article>
 </div>
 <button type="button" disabled>Опубликовать</button>
-<button type="button" disabled>Вернуть версию</button>
+<button type="button" disabled>Откатить публикацию</button>
 </section>
 {% endif %}
 </main></div>

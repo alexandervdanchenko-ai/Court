@@ -1,3 +1,4 @@
+import re
 import hashlib
 import json
 from itertools import product
@@ -13,6 +14,10 @@ MARKERS = {"infrastructure": "Процессор", "product": "Платежи", 
 POST = dict(SAMPLE, action="preview")
 
 
+def csrf(page):
+    return re.search(r'name="csrf" value="([a-f0-9]{64})"', page.text)[1]
+
+
 def grant(domain):
     return ReadGrant(domain, BINDING, True, NOW + 1)
 
@@ -26,7 +31,7 @@ def test_independent_domains(bits):
     for bit, marker in zip(bits, MARKERS.values()):
         assert (marker in page.text) == bit
     assert (SAMPLE["title"] in page.text) == bits[2]
-    assert c.post("/fixture/", data=POST).status_code == (200 if bits[2] else 404)
+    assert c.post("/fixture/", data=dict(POST, csrf=csrf(page) if bits[2] else "")).status_code == (200 if bits[2] else 404)
     assert c.get("/fixture/editor.js").status_code == (200 if bits[2] else 404)
     assert page.headers["Cache-Control"] == "no-store"
 
@@ -58,10 +63,10 @@ def test_exact_preview_only():
             assert c.post("/"+key, data=POST).status_code == 404
         assert c.get("/fixture/?action=publish").status_code == 404
         assert c.post("/fixture/", json=POST).status_code == 415
-        bad = c.post("/fixture/", data=dict(POST, title="<b>"))
+        bad = c.post("/fixture/", data=dict(POST, title="<b>", csrf=csrf(page)))
         assert bad.status_code == 422 and "<code>" not in bad.text and "<b>" not in bad.text.split("<main")[1]
         texts = dict(SAMPLE, title="Проверка & обзор")
-        response = c.post("/fixture/", data=dict(texts, action="preview"))
+        response = c.post("/fixture/", data=dict(texts, action="preview", csrf=csrf(page)))
         content = dict(schema=1, texts=texts, news=[], screens={}, windows_download=None,
                        billing_revision=BILLING)
         digest = hashlib.sha256(json.dumps(content, ensure_ascii=False, sort_keys=True,
