@@ -3,9 +3,9 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 import shutil
 import subprocess
-from types import SimpleNamespace
 import zipfile
 
 import pytest
@@ -124,7 +124,11 @@ def test_protected_history_and_recovery(tmp_path, monkeypatch):
     assert install.verify_active_history(root) == e
 
 
-def test_source_chain(tmp_path, monkeypatch):
+REVIEWED = ("cb5616b1c1cbb7635267e14273352dd2f09e97ad", "670df382ed5bc6cf5c9a48e0c8f1dde7cf91d318")
+
+
+@pytest.mark.parametrize("pin_pair", [t.CANDIDATE, REVIEWED])
+def test_source_chain(tmp_path, monkeypatch, pin_pair):
     # Never substitute the candidate for the original verifier.
     base = os.environ.get("COURTMON_TEST_EXACT_BASE")
     if not base:
@@ -143,7 +147,8 @@ def test_source_chain(tmp_path, monkeypatch):
     setups, configs = [], {}
     def payload(root, out, commit, tree, vcvars, build, pin, session, url, flags):
         role = out.name
-        assert (commit, pin) == (t.BASE if role == "A" else t.CANDIDATE)
+        assert url == (t.LEGACY_MANIFEST_URL if role == "A" else t.URL)
+        assert (commit, pin) == (t.BASE if role == "A" else pin_pair)
         assert bool(flags) == (role != "A")
         runtime = out / "runtime"
         runtime.mkdir(parents=True)
@@ -178,11 +183,17 @@ def test_source_chain(tmp_path, monkeypatch):
             archive.extractall(folder)  # Only the fixture created by make() above.
         return run, "0.70.0", vid, 5, exe, package, folder / "synthetic-manifest.json"
 
-    def frozen(role, exe, session, build):
-        t.builder.verify_constants(compile(configs[role], "_build.py", "exec"),
-                                   session.license_public, session.update_public, build,
-                                   expected_stream=None if role == "A" else t.STREAM,
-                                   manifest_url=t.LEGACY_MANIFEST_URL if role == "A" else t.URL)
+    # Stub only the native archive reader. Exercise the coordinator's real
+    # PYZ selection, role-specific pin checks and literal bytecode decoder.
+    def reader(exe):
+        role = Path(exe).parent.name
+        def extract(name):
+            assert name == "courtmon._build"
+            return compile(configs[role], "_build.py", "exec")
+        pyz = SimpleNamespace(toc={"courtmon._build": ()}, extract=extract)
+        return SimpleNamespace(toc={"client.pyz": ("z",)}, open_embedded_archive=lambda name: pyz)
+
+    monkeypatch.setitem(t.sys.modules, "PyInstaller.archive.readers", SimpleNamespace(CArchiveReader=reader))
 
     def setup(run, source, *args):
         setups.append(source.parent.name)
@@ -192,11 +203,20 @@ def test_source_chain(tmp_path, monkeypatch):
 
     monkeypatch.setattr(t.builder, "_compile_payload", payload)
     monkeypatch.setattr(t.builder, "_compile_setup", setup)
-    monkeypatch.setattr(t, "_frozen", frozen)
-    args = SimpleNamespace(build_root=tmp_path / "out", vcvars64=None, iscc=None)
-    t._compile(args, t.plan(41), {t.BASE: (Path(base), {}),
-                                  t.CANDIDATE: (candidate, {})})
-    report = json.loads((args.build_root / "transition.json").read_bytes())
+    # Exercise CLI selection and report propagation. Full inventory validation
+    # is tested separately with complete miniature exports.
+    monkeypatch.setattr(t.builder, "preflight", lambda *args: ({}, {}))
+    dest = tmp_path / "out"
+    args = ["--base", base, "--candidate", str(candidate), "--base-inventory", "x",
+            "--candidate-inventory", "y", "--build-root", str(dest), "--vcvars64", "v",
+            "--iscc", "i", "--first-build", "41", "--compile"]
+    if pin_pair != t.CANDIDATE:
+        args.extend(["--reviewed-candidate", *pin_pair])
+    assert t.main(args) == 0
+    report = json.loads((dest / "transition.json").read_bytes())
+    for role, item in report["builds"].items():
+        assert (item["commit"], item["tree"]) == (t.BASE if role == "A" else pin_pair)
+        assert item["client_url"] == (t.LEGACY_MANIFEST_URL if role == "A" else t.URL)
     assert setups == ["A", "D"]
     assert report["native_install_acceptance"] is False
     assert [r["envelope"]["format"] for r in report["builds"].values()] == [
@@ -207,7 +227,7 @@ def test_source_chain(tmp_path, monkeypatch):
         env = dict(os.environ, LOCALAPPDATA=str(home))
         env.pop("PYTHONOPTIMIZE", None)
         subprocess.run([t.sys.executable, "-B", "-c", _SOURCE_INSTALL, role, profile],
-                       env=env, cwd=args.build_root / role / "source", timeout=30, check=True)
+                       env=env, cwd=dest / role / "source", timeout=30, check=True)
 
 
 _SOURCE_INSTALL = """
@@ -278,3 +298,91 @@ def test_legacy_orchestration(tmp_path, monkeypatch, package_only):
     expected = signed.PACKAGE_ONLY_FORMAT if package_only else signed.FORMAT
     assert report["manifest_format"] == json.loads(raw)["payload"]["format"] == expected
     assert report["setup_sha256"] == t.builder.sha_file(tmp_path / "fake-setup")
+
+
+@pytest.mark.parametrize("values", [
+    [], [REVIEWED[0]], [*REVIEWED, "--reviewed-candidate", *REVIEWED],
+    ["HEAD", REVIEWED[1]], [REVIEWED[0], "670df382"], [REVIEWED[0].upper(), REVIEWED[1]],
+    ["0" * 40, REVIEWED[1]], [REVIEWED[0], "0" * 40], [REVIEWED[0]] * 2,
+    [*t.BASE], [t.BASE[0], REVIEWED[1]], [REVIEWED[0], t.BASE[1]],
+    [t.CANDIDATE[0], REVIEWED[1]], [REVIEWED[0], t.CANDIDATE[1]],
+])
+def test_reject_incomplete_or_mixed_review(monkeypatch, values):
+    monkeypatch.setattr(t.builder, "preflight", lambda *args: pytest.fail("unexpected preflight"))
+    args = "--base a --candidate b --base-inventory x --candidate-inventory y".split()
+    args += "--build-root out --vcvars64 v --iscc i --first-build 41 --compile".split()
+    with pytest.raises((SystemExit, ValueError)):
+        t.main(args + ["--reviewed-candidate", *values])
+
+
+def _export(tmp_path, name, commit):
+    root = tmp_path / name
+    root.mkdir()
+    (root / "src").mkdir()
+    rows = []
+    for rel, data in (("main.py", b"pass\n"), ("src/version.txt", name.encode())):
+        (root / rel).write_bytes(data)
+        rows.append(dict(path=rel, mode="100644", sha=t.builder.git_blob(data), size=len(data)))
+    tree = t.builder.git_tree_sha([(r["path"], r["mode"], r["sha"], r["size"]) for r in rows])
+    inventory = tmp_path / (name + ".json")
+    inventory.write_text(json.dumps(dict(commit=commit, tree=tree, files=rows)), encoding="utf-8")
+    return root, inventory, (commit, tree)
+
+
+@pytest.mark.parametrize("damage", [
+    None, "no_override", "wrong_commit", "wrong_tree", "swapped", "wrong_base",
+    "self_declared_commit", "self_declared_tree", "substituted_blob_and_inventory",
+    "mixed_files", "missing_file", "extra_file", "extra_directory", "changed_mode",
+])
+def test_real_inventory_gate(tmp_path, monkeypatch, damage):
+    base, base_inv, base_pin = _export(tmp_path, "old", "a" * 40)
+    root, inventory, pin = _export(tmp_path, "new", "b" * 40)
+    monkeypatch.setattr(t, "BASE", base_pin)
+    # Only Windows environment/tool checks are stubbed. Run read_inventory,
+    # tree reconstruction, strict_source_inventory, blob checks and scanner.
+    monkeypatch.setattr(t.builder, "check_paths", lambda *args: None)
+    monkeypatch.setattr(t.builder, "check_dependencies", lambda root: {})
+    monkeypatch.setattr(t, "SyntheticSigningSession", lambda: pytest.fail("unexpected signing"))
+    def no_compile(*args, **kwargs):
+        pytest.fail("unexpected compilation")
+    monkeypatch.setattr(t, "_compile", no_compile)
+    expected = pin
+    obj = json.loads(inventory.read_bytes())
+    if damage == "wrong_commit":
+        expected = ("c" * 40, pin[1])
+    elif damage == "wrong_tree":
+        expected = (pin[0], "d" * 40)
+    elif damage == "swapped":
+        expected = pin[::-1]
+    elif damage == "wrong_base":
+        base_inv = inventory
+    elif damage == "self_declared_commit":
+        obj["commit"] = "c" * 40
+    elif damage == "self_declared_tree":
+        obj["tree"] = "d" * 40
+    elif damage in ("mixed_files", "substituted_blob_and_inventory"):
+        data = (base / "src/version.txt").read_bytes()
+        (root / "src/version.txt").write_bytes(data)
+        if damage == "substituted_blob_and_inventory":
+            obj["files"][1]["sha"] = t.builder.git_blob(data)
+    elif damage == "missing_file":
+        (root / "main.py").unlink()
+    elif damage == "extra_file":
+        (root / "extra").touch()
+    elif damage == "extra_directory":
+        (root / "extra").mkdir()
+    elif damage == "changed_mode":
+        obj["files"][0]["mode"] = "100755"
+    inventory.write_text(json.dumps(obj), encoding="utf-8")
+    dest = tmp_path / "out"
+    args = ["--base", str(base), "--candidate", str(root), "--base-inventory", str(base_inv),
+            "--candidate-inventory", str(inventory), "--build-root", str(dest), "--vcvars64", "v",
+            "--iscc", "i", "--first-build", "41"]
+    if damage != "no_override":
+        args.extend(["--reviewed-candidate", *expected])
+    if damage is None:
+        assert t.main(args) == 0
+    else:
+        with pytest.raises(ValueError):
+            t.main(args + ["--compile"])
+    assert not dest.exists()

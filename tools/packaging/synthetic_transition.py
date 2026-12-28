@@ -2,7 +2,13 @@
 
 Provide two pristine exports and their inventories separately from this patched
 coordinator. Preflight by default. Only --compile creates files. Offline VM
-fixtures expire in 24 hours. Never install, launch, publish or accept key input.
+fixtures expire in 24 hours.
+
+Omit --reviewed-candidate to keep the original candidate. For a subsequent
+reviewed B-E export, supply both IDs from independently checked Git metadata.
+An export alone cannot authenticate the commit-to-tree association. Never
+derive the expected IDs from the inventory or the coordinator's own checkout.
+Never install, launch, publish or accept key input.
 """
 import argparse
 import base64
@@ -91,7 +97,23 @@ if verified.build != int(expected):
 """
 
 
-def _compile(args, numbers, sources):
+def _candidate_pin(reviewed):
+    if reviewed is None:
+        return CANDIDATE
+    if len(reviewed) != 1:
+        raise ValueError("Supply exactly one reviewed candidate pair")
+    commit, tree = reviewed[0]
+    if (any(not builder.COMMIT.fullmatch(value) or value == "0" * 40
+            for value in (commit, tree)) or commit == tree):
+        raise ValueError("Expected distinct exact lowercase Git commit and tree IDs")
+    if {commit, tree}.intersection(BASE):
+        raise ValueError("The legacy base is reserved for A")
+    if (commit, tree) != CANDIDATE and {commit, tree}.intersection(CANDIDATE):
+        raise ValueError("Mixed original candidate pins")
+    return commit, tree
+
+
+def _compile(args, numbers, sources, *, candidate_pin=CANDIDATE):
     dest = args.build_root
     dest.mkdir()
     session = SyntheticSigningSession()
@@ -102,7 +124,7 @@ def _compile(args, numbers, sources):
         digests[path.relative_to(dest).as_posix()] = builder.sha_file(path)
 
     for role, build in numbers.items():
-        pin = BASE if role == "A" else CANDIDATE
+        pin = BASE if role == "A" else candidate_pin
         root, tree = sources[pin]
         out = dest / role
         url = LEGACY_MANIFEST_URL if role == "A" else URL
@@ -160,17 +182,20 @@ def main(argv=None):
                  "build-root", "vcvars64", "iscc"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--first-build", type=int, required=True)
+    parser.add_argument("--reviewed-candidate", nargs=2, action="append", metavar=("COMMIT", "TREE"),
+                        help="One externally verified commit/tree pair for B through E only")
     parser.add_argument("--compile", action="store_true")
     args = parser.parse_args(argv)
     numbers = plan(args.first_build)
+    candidate_pin = _candidate_pin(args.reviewed_candidate)
     sources = {}
     for pin, root, inventory in ((BASE, args.base, args.base_inventory),
-                                 (CANDIDATE, args.candidate, args.candidate_inventory)):
+                                 (candidate_pin, args.candidate, args.candidate_inventory)):
         tree, _ = builder.preflight(root, args.build_root, pin[0], args.vcvars64,
                                     args.iscc, inventory, pin[1])
         sources[pin] = root, tree
     if args.compile:
-        _compile(args, numbers, sources)
+        _compile(args, numbers, sources, candidate_pin=candidate_pin)
     return 0
 
 
