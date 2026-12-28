@@ -20,22 +20,22 @@
 {% if 'infrastructure' in allowed %}<a href="#infrastructure">Сервер</a>{% endif %}
 {% if 'website' in allowed %}<a href="#website">Сайт</a>{% endif %}
 </nav>
-<main id="main">
+<main id="main" tabindex="-1">
 <h1>Обзор</h1>
 <p>Все данные вымышлены. Вход и операции с реальными системами отключены.</p>
 {% if 'product' in allowed %}
-<section id="product">
+<section tabindex="-1" id="product">
 <h2>CourtMonitor <small>{{ allowed.product }}</small></h2>
 <table aria-label="Состояние продукта">
 <thead><tr><th>Раздел</th><th>Объект</th><th>Состояние</th><th>Действие отключено</th></tr></thead>
 <tbody>{% for name, detail, state, action in product %}
-<tr id="row{{ loop.index }}"><th scope="row">{{ name }}</th><td>{{ detail }}</td><td>{{ state }}</td>
+<tr tabindex="-1" id="row{{ loop.index }}"><th scope="row">{{ name }}</th><td>{{ detail }}</td><td>{{ state }}</td>
 <td><button type="button" disabled>{{ action }}</button></td></tr>
 {% endfor %}</tbody></table>
 </section>
 {% endif %}
 {% if 'infrastructure' in allowed %}
-<section id="infrastructure">
+<section tabindex="-1" id="infrastructure">
 <h2>Сервер <small>{{ allowed.infrastructure }}</small></h2>
 <dl>{% for name in resources %}<div><dt>{{ name }}</dt><dd>Нет данных</dd></div>{% endfor %}</dl>
 <p>Источник показателей не подключён.</p>
@@ -44,13 +44,14 @@
 </section>
 {% endif %}
 {% if 'website' in allowed %}
-<section id="website">
+<section tabindex="-1" id="website">
 <h2>Сайт <small>Без публикации</small></h2>
 {% if stored %}
 <p>Отдельная тестовая база. Используйте только вымышленные тексты.</p>
 <div class="versions">
 <h3>{% if base %}Текущая версия № {{ base }}{% else %}Сохранённых версий пока нет{% endif %}</h3>
 {% if history %}
+<a class="jump" href="{{ '#conflict' if conflict else '#title' }}">{{ 'К конфликту версий' if conflict else 'К редактору' }}</a>
 <div class="choices" aria-label="История версий" role="group">
 {% for entry in history %}
 <a href="/fixture/versions/{{ entry.generation }}#website"
@@ -61,7 +62,7 @@
 {% endif %}
 </div>
 {% if conflict %}
-<p role="alert">{{ conflict }}</p>
+<p id="conflict" tabindex="-1" role="alert">{{ conflict }}</p>
 <a class="current" href="/fixture/current#website">Открыть текущую версию</a>
 {% elif full %}<p role="status">Сохранены все 32 версии. История заполнена.</p>
 {% elif not can_write %}<p>Только просмотр. Сохранение недоступно.</p>
