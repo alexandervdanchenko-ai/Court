@@ -403,8 +403,10 @@ class InternalCalendarView(QWidget):
             button.setObjectName("scheduleDate")
             button.setCheckable(True)
             button.setAutoExclusive(True)
-            button.setShortcut(f"Alt+{i}")
-            button.setToolTip(f"{button.text()} (Alt+{i})")
+            # The host window owns Alt+1 through Alt+9 for its tabs.
+            if self._standalone:
+                button.setShortcut(f"Alt+{i}")
+                button.setToolTip(f"{button.text()} (Alt+{i})")
             button.clicked.connect(lambda _, j=index: self.mode.setCurrentIndex(j))
             self.mode_buttons[key] = button
             switch_layout.addWidget(button)

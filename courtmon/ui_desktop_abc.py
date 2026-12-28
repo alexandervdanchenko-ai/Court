@@ -18,7 +18,7 @@ CHECKS = {"ok": ("✓ Проверено", "#1B674D"), "partial": ("△ Част
           "error": ("× Сбой", "#A32B36")}
 CSS = """
 QPushButton, QToolButton, QLineEdit, QComboBox {
- background:white; color:#212c36; border:1px solid #bac6ce; border-radius:7px;
+ background:white; color:#212c36; border:1px solid #68747F; border-radius:7px;
  min-height:24px; padding:5px 9px; font-size:14px; }
 QPushButton:hover,QToolButton:hover {background:#edf1f4;border-color:#637684}
 QPushButton:checked,QListWidget::item:selected {color:#38556E;background:#E9F0F8;font-weight:bold}
@@ -100,7 +100,12 @@ class Rows(QStyledItemDelegate):
             category = get(7)
             if "(" in category and category.endswith(")"):
                 category = category.rsplit("(", 1)[1][:-1]
-            return get(9) or "Не указано", " · ".join(filter(None, [get(8), category])), INK
+            detail = " · ".join(filter(None, [get(8), category]))
+            if self.desk.ct.table.isColumnHidden(19):
+                deadline = idx.data(Qt.ItemDataRole.AccessibleDescriptionRole)
+                if deadline:
+                    detail = "\n".join(filter(None, [deadline, detail]))
+            return get(9) or "Не указано", detail, INK
         if c == 19:
             from . import deadlines as DL
             due = self.desk._near.get(idx.data(Qt.UserRole))

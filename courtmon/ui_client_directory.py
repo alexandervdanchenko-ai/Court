@@ -26,10 +26,10 @@ _SECTIONS = (
 _STYLE = """
 QWidget { background: #FFFFFF; color: #243442; }
 QLineEdit, QListWidget, QPlainTextEdit {
-  background: #F7F9FB; border: 1px solid #D6E0E7; padding: 5px;
+  background: #F7F9FB; border: 1px solid #68747F; padding: 5px;
   border-radius: 5px; selection-background-color: #38556E; selection-color: white;
 }
-QPushButton { border: 1px solid #D6E0E7; border-radius: 5px; padding: 7px 10px; }
+QPushButton { border: 1px solid #68747F; border-radius: 5px; padding: 7px 10px; }
 QPushButton:hover { background: #E6EEF3; }
 QPushButton:focus, QLineEdit:focus, QListWidget:focus, QCheckBox:focus {
   border: 1px solid #38556E;
@@ -67,8 +67,7 @@ class DraftPreview(QDialog):
         super().__init__(parent)
         self.service, self.cid, self.revision, self.case_id = service, cid, revision, case_id
         self.setWindowTitle("Выбор реквизитов для локального черновика")
-        self.setMinimumSize(550, 455)
-        self.resize(690, 590)
+        self.setMinimumWidth(550)
         self.setStyleSheet(_STYLE)
         layout = QVBoxLayout(self)
         layout.addWidget(_label("Выберите только нужные реквизиты", heading=True))
@@ -96,6 +95,8 @@ class DraftPreview(QDialog):
         close = _button("Закрыть")
         close.clicked.connect(self.reject)
         layout.addWidget(close, 0, Qt.AlignmentFlag.AlignRight)
+        from .ui_common import fit_to_screen
+        fit_to_screen(self, 690, 590)
         self.refresh()
 
     def refresh(self):

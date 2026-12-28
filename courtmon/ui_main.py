@@ -27,6 +27,16 @@ from .service import Service, setting
 
 DT_FMT = "yyyy-MM-dd HH:mm"      # формат даты заседания в базе; тот же, что ui_case_dialog.DT_FMT (проверяет тест W4-A)
 
+def _deadline_caption(date_text, days):
+    if not date_text:
+        return ""
+    if days is not None and days < 0:
+        return f"! Просрочено: {date_text}"
+    if days == 0:
+        return f"! Сегодня: {date_text}"
+    return f"Срок: {date_text}"
+
+
 # (ключ, заголовок, показывать по умолчанию, ширина)
 COLUMNS = [
     ("hearing", "Заседание", True, 150),
@@ -698,6 +708,11 @@ class CasesTab(QWidget):
                         dcol = [x[0] for x in COLUMNS].index("deadline")
                         n = DL.days_left(near[c["id"]]["due_date"])
                         it = self.table.item(r, dcol)
+                        if desk is not None:
+                            state_col = next(i for i, spec in enumerate(COLUMNS) if spec[0] == "state")
+                            due_date = it.text().partition(" ")[0]
+                            self.table.item(r, state_col).setData(
+                                Qt.ItemDataRole.AccessibleDescriptionRole, _deadline_caption(due_date, n))
                         it.setToolTip(f"{near[c['id']]['title']}: {DL.left_text(n)}\n{near[c['id']]['basis'] or ''}")
                         if n is not None and n <= 7:
                             it.setBackground(QBrush(QColor(theme.tint("#F4B8B8" if n < 0 else "#FFD59A" if n <= 3 else "#FFF3C4"))))
@@ -2639,6 +2654,30 @@ class MainWindow(QMainWindow):
             title = "Календарь юриста" if compact else "Судебный мониторинг — календарь юриста"
         return title + " - локальный тест" if synthetic or pilot else title
 
+    def _open_support_report(self):
+        from . import license as LIC
+        if not LIC.COMMERCIAL_BUILD:
+            return
+        if not LIC.ui_allowed(self.db):
+            self.enforce_license_lock()
+            return
+        from .ui_personal_diagnostics import SupportReportDialog
+        SupportReportDialog(self.db, self).exec()
+
+    def _support_button(self):
+        from PySide6.QtWidgets import QMenu, QToolButton
+        button = QToolButton(self)
+        button.setText("Помощь")
+        button.setAccessibleName("Помощь и техническая поддержка")
+        button.setFocusPolicy(Qt.StrongFocus)
+        button.setAutoRaise(True)
+        button.setPopupMode(QToolButton.InstantPopup)
+        menu = QMenu(button)
+        menu.addAction("Отчёт в техническую поддержку…", self._open_support_report)
+        menu.addAction("О программе", self.show_about)
+        button.setMenu(menu)
+        return button
+
     def show_about(self):
         """Open the single About block in the existing Settings/Support page."""
         from . import license as LIC
@@ -2716,6 +2755,10 @@ class MainWindow(QMainWindow):
         b.setMenu(m)
         self.statusBar().addPermanentWidget(b)
         self._theme_btn = b
+        from . import license as LIC
+        if LIC.COMMERCIAL_BUILD:
+            self.statusBar().addPermanentWidget(self._support_button())
+            return
         link = theme.color("muted", "")
         st = f" style='color:{link};text-decoration:none'" if link else ""
         ab = QLabel(f"<a href='about'{st}>Поддержка</a>"); ab.setToolTip("Поддержка и сведения о программе")

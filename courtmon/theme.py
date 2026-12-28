@@ -589,7 +589,7 @@ QProgressBar::chunk { background: #3BA7FF; }
         "accent": "#39404B", "accentHover": "#4A525F", "accentPress": "#262B33", "accentText": "#39404B",
         "onAccent": "#FFFFFF", "canvas": "#ECF4F7", "surface": "#FFFFFF", "raised": "#F5F9FB", "pane": "#E1EBEF",
         "paneHover": "#D3E0E6", "text": "#2A3039", "text2": "#39404B", "muted": "#5E6774", "subtle": "#97A0AB",
-        "line": "#CBD6DC", "line2": "#E3EBEF", "inputBorder": "#BFCBD2", "sel": "#D6E2E8", "selText": "#2A3039",
+        "line": "#CBD6DC", "line2": "#E3EBEF", "inputBorder": "#68747F", "sel": "#D6E2E8", "selText": "#2A3039",
         "focus": "#910029", "icon": "#39404B", "warning": "#910029", "warningText": "#910029",
         "gold": "#910029", "onGold": "#FFFFFF", "danger": "#910029", "dangerText": "#910029",
         "tooltipBg": "#39404B", "tooltipText": "#ECF4F7"},
