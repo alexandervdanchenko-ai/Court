@@ -61,7 +61,8 @@ def test_full_gate_collection_orders_required_once(monkeypatch):
     monkeypatch.setenv("COURTMON_ACCEPTANCE_FULL","1")
     nodes=[SimpleNamespace(nodeid=f"tests/{m}.py::{n}[{i}]")
            for m,names in report.REQUIRED.items() for n in names
-           for i in range(report.MIN_INSTANCES.get((m,n),1))]
+           for i in (("preview","draft") if (m,n)==report._SHARED_WINDOW
+                     else range(report.MIN_INSTANCES.get((m,n),1)))]
     unrelated=SimpleNamespace(nodeid="tests/test_other.py::test_misc")
     items=[unrelated,*nodes]
     report.pytest_collection_modifyitems(None,items)
@@ -318,7 +319,27 @@ def test_commercial_icon_assets_selected_in_all_packaging_paths():
     assert '--icon assets/app_commercial.ico --add-data "assets/app_commercial.ico;assets"' in local
     assert '#ifdef CommercialBuild\nSetupIconFile=..\\assets\\app_commercial.ico\n#else\nSetupIconFile=..\\assets\\app.ico\n#endif' in installer
     assert '#ifdef CM_COMMERCIAL\n1 ICON "..\\\\assets\\\\app_commercial.ico"\n#else\n1 ICON "..\\\\assets\\\\app.ico"\n#endif' in resource
-    assert "--icon assets/app.ico" in personal and "app_commercial.ico" not in personal
+    # The inherited personal workflow is intentionally disabled on this branch.
+    assert personal == """name: Commercial source candidate - legacy release disabled
+
+# This branch contains commercial code. Never publish personal assets from it.
+# Intentionally no push/tag trigger and no token with write permissions.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  release-disabled:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Stop inherited personal release path
+        run: |
+          echo "This commercial candidate has no publication workflow."
+          echo "Use the separately reviewed commercial release contract; no release was created."
+          exit 1
+"""
 
 
 def test_installed_commercial_icon_requires_exact_asset_bytes(tmp_path, monkeypatch):
@@ -337,3 +358,68 @@ def test_installed_commercial_icon_requires_exact_asset_bytes(tmp_path, monkeypa
         pkg.verify_commercial_icon(version)
     target.write_bytes(source.read_bytes())
     pkg.verify_commercial_icon(version)
+
+
+@pytest.mark.parametrize("classname,child,status", [
+    ("tests.test_support_stage_ui.SupportStageTests", None, "PASS"),
+    ("tests.test_support_stage_ui.SupportStageTests", "skipped", "SKIPPED"),
+    ("tests.test_support_stage_ui.SupportStageTests", "failure", "FAILED"),
+    ("tests.test_support_stage_ui_extra.SupportStageTests", None, "MISSING"),
+    ("tests.test_support_stage_ui", None, "MISSING"),
+    ("tests.test_support_stage_ui.FreshStart", None, "MISSING"),
+    ("tests.test_support_stage_ui.SupportStageTests.extra", None, "MISSING"),
+    ("tests.test_support_stage_ui.unrelated.SupportStageTests", None, "MISSING"),
+    ("tests.test_commercial_first_creation.test_support_stage_ui.SupportStageTests", None, "MISSING"),
+    ("tests.test_support_stage_ui.test_support_stage_ui", None, "MISSING"),
+    ("test_support_stage_ui.test_commercial_first_creation.SupportStageTests", None, "MISSING"),
+])
+def test_required_dotted_class(classname,child,status):
+    support="test_support_stage_ui"
+    fresh="test_commercial_first_creation"
+    method="test_real_database_first_creation_and_reopen"
+    assert method in report.REQUIRED[fresh]
+    assert {"test_mail_unavailable_even_after_consent","test_direct_exact_ack",
+            "test_direct_wrong_echo","test_local_file_is_explicit_and_unsubmitted"} <= set(report.REQUIRED[support])
+    root=ET.Element("testsuite")
+    tc=ET.SubElement(root,"testcase",classname=classname,name="test_direct_exact_ack")
+    if child:
+        ET.SubElement(tc,child).text="private"
+    ET.SubElement(root,"testcase",classname="tests.test_commercial_first_creation.FreshStart",name=method)
+    result=report.check_required(root,{support:("test_direct_exact_ack",),fresh:(method,)})
+    assert [r["status"] for r in result["required"]]==[status,"PASS"]
+    assert result["passed"]==(status=="PASS") and "private" not in repr(result)
+
+
+@pytest.mark.parametrize("modes,status", [
+    (["preview","draft"],"PASS"), (["preview"],"MISSING"),
+    (["draft","draft"],"MISSING"), (["preview","other"],"MISSING"),
+])
+def test_required_shared_window_modes(modes,status):
+    module="test_client_directory_shared_restart"
+    name="test_shared_edit_revokes_other_role_window"
+    assert {name,"test_monitored_shared_edit_survives_restart"} <= set(report.REQUIRED[module])
+    assert report.MIN_INSTANCES[module,name]==2
+    required={module:(name,)}
+    root=ET.Element("testsuite")
+    nodes=[]
+    for mode in modes:
+        case=f"{name}[{mode}]"
+        ET.SubElement(root,"testcase",classname="tests."+module,name=case)
+        nodes.append(f"tests/{module}.py::{case}")
+    result=report.check_required(root,required)
+    assert result["required"]==[{"test":module+"::"+name,"status":status,"instances":len(modes)}]
+    assert result["passed"]==(status=="PASS")
+    assert report.missing_collected(nodes,required)==([] if status=="PASS" else [module+"::"+name])
+
+
+@pytest.mark.parametrize("classname", [
+    "tests.test_browser.unrelated",
+    "tests.test_browser.SupportStageTests",
+    "tests.test_browser.unrelated.SomeClass",
+])
+def test_required_module_in_namespace_is_not_evidence(classname):
+    root=ET.Element("testsuite")
+    ET.SubElement(root,"testcase",classname=classname,name="test_local")
+    result=report.check_required(root,{"test_browser":("test_local",)})
+    assert not result["passed"]
+    assert result["required"]==[{"test":"test_browser::test_local","status":"MISSING","instances":0}]

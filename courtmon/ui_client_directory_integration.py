@@ -181,7 +181,7 @@ class _MountedService:
             self.session.local_ack = True
         result = (self.inner.create_and_link(fields)
                   if cid is None and self.link_new_on_save else self.inner.save(cid, revision, fields))
-        self.session.registry.recheck_all(exclude=self.session)
+        self.session.registry.recheck_all(exclude=self.session, saved=(cid, revision))
         return result
 
     def link(self, case_id, cid):
@@ -308,16 +308,46 @@ class ClientDirectoryRegistry:
         if session in self._sessions:
             self._sessions.remove(session)
 
-    def recheck_all(self, exclude=None):
+    def recheck_all(self, exclude=None, *, saved=None):
         if self._rechecking:
             return
         self._rechecking = True
+        discarded = False
         try:
             for session in tuple(self._sessions):
-                if session is not exclude:
-                    session.host.recheck()
+                if session is exclude:
+                    continue
+                # Capture only a flag before recheck clears and closes the old view.
+                conflict = False
+                if saved is not None and saved[0] is not None and session.editing():
+                    w = session.widget
+                    try:
+                        conflict = ((w._selected, w._revision) == saved
+                                    and any(field.isModified() for field in w.fields.values()))
+                    except RuntimeError:
+                        pass  # A deleted Qt editor must never prevent host rechecks.
+                if not session.host.recheck() and conflict:
+                    discarded = True
         finally:
             self._rechecking = False
+        if discarded:
+            self._notify_discarded_edit()
+
+    def _notify_discarded_edit(self):
+        # The losing dialog is already hidden. Keep the notice on the owner.
+        owner = self._owner()
+        if owner is None:
+            return
+        try:
+            notice = QMessageBox(
+                QMessageBox.Information, "Карточка клиента",
+                "Карточка изменилась в другом окне. Несохранённые изменения в этом окне "
+                "не применены. Откройте актуальную карточку.", QMessageBox.Ok, owner)
+            notice.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
+            notice.setModal(False)
+            notice.show()
+        except RuntimeError:
+            pass  # Owner destroyed during shutdown; the save already committed.
 
     def invalidate_all(self):
         for session in tuple(self._sessions):

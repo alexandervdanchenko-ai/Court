@@ -94,19 +94,50 @@ REQUIRED = {
     "test_w2d_icons": ("test_app_icon_pixel_identical",
                        "test_commercial_icon_uses_exact_ico_and_preserves_unread_badge",
                        "test_commercial_icon_missing_asset_never_falls_back_to_personal"),
+    "test_client_directory_shared_restart": (
+        "test_monitored_shared_edit_survives_restart", "test_shared_edit_revokes_other_role_window"),
+    "test_support_stage_ui": (
+        "test_mail_unavailable_even_after_consent", "test_direct_exact_ack",
+        "test_direct_wrong_echo", "test_local_file_is_explicit_and_unsubmitted"),
+    "test_commercial_first_creation": ("test_real_database_first_creation_and_reopen",),
 }
 
 
-MIN_INSTANCES={("test_w5b_browser_idle","test_not_closed_on_form_login_captcha"):6,
+_SHARED_WINDOW=("test_client_directory_shared_restart","test_shared_edit_revokes_other_role_window")
+MIN_INSTANCES={_SHARED_WINDOW:2,
+               ("test_w5b_browser_idle","test_not_closed_on_form_login_captcha"):6,
                ("test_w5b_browser_idle","test_bridge_idle_respects_user_state"):4}
+
+
+def _complete(key, instances):
+    if len(instances)<MIN_INSTANCES.get(key,1):
+        return False
+    if key==_SHARED_WINDOW:
+        return {key[1]+"[preview]",key[1]+"[draft]"}.issubset(instances)
+    return True
+
+
+_UNITTEST_CLASSES={
+    "test_support_stage_ui":"SupportStageTests",
+    "test_commercial_first_creation":"FreshStart",
+}
 
 
 def check_required(root, required=REQUIRED):
     found={}
     for tc in root.iter("testcase"):
-        module=(tc.get("classname") or "").split(".")[-1]
-        name=(tc.get("name") or "").split("[",1)[0]
-        if module not in required or name not in required[module]:
+        parts=(tc.get("classname") or "").split(".")
+        modules=[part for part in parts if part in required]
+        if len(modules)!=1:
+            continue
+        module=modules[0]
+        # A module in a namespace prefix alone cannot identify the test.
+        suffix=[module,_UNITTEST_CLASSES[module]] if module in _UNITTEST_CLASSES else [module]
+        if parts[-len(suffix):]!=suffix:
+            continue
+        instance=tc.get("name") or ""
+        name=instance.split("[",1)[0]
+        if name not in required[module]:
             continue
         if tc.find("failure") is not None or tc.find("error") is not None:
             status="FAILED"
@@ -114,12 +145,13 @@ def check_required(root, required=REQUIRED):
             status="SKIPPED"
         else:
             status="PASS"
-        found.setdefault((module,name),[]).append(status)
+        found.setdefault((module,name),[]).append((instance,status))
     rows=[]
     for module,names in required.items():
         for name in names:
-            statuses=found.get((module,name),[])
-            status=("MISSING" if len(statuses)<MIN_INSTANCES.get((module,name),1) else "PASS" if all(s=="PASS" for s in statuses)
+            cases=found.get((module,name),[])
+            statuses=[status for _,status in cases]
+            status=("MISSING" if not _complete((module,name),[case for case,_ in cases]) else "PASS" if all(s=="PASS" for s in statuses)
                     else "FAILED" if "FAILED" in statuses else "SKIPPED")
             rows.append({"test":f"{module}::{name}","status":status,"instances":len(statuses)})
     return {"scope":"WINDOWS TEST ONLY - automated required cases; no release authorization",
@@ -137,13 +169,14 @@ def required_node_key(nodeid, required=REQUIRED):
 
 
 def missing_collected(nodeids, required=REQUIRED):
-    counts={}
+    instances={}
     for nodeid in nodeids:
         key=required_node_key(nodeid,required)
         if key:
-            counts[key]=counts.get(key,0)+1
+            _,bracket,params=nodeid.partition("[")
+            instances.setdefault(key,[]).append(key[1]+bracket+params)
     return [f"{module}::{name}" for module,names in required.items() for name in names
-            if counts.get((module,name),0)<MIN_INSTANCES.get((module,name),1)]
+            if not _complete((module,name),instances.get((module,name),[]))]
 
 
 # Enabled only by the explicit full Windows workflow, never by ordinary pytest
