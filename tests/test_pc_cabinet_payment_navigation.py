@@ -125,17 +125,53 @@ class SignedAuthorityTests(unittest.TestCase):
                 post.return_value=(200,{"state":"subscription_inactive","payment_state":state})
                 self.assertFalse(LIC.desktop_payment_check(db)[0]);self.assertTrue(cabinet_snapshot(db).blocked)
             self.assertEqual(db.conn.execute("SELECT COUNT(*) FROM license_state").fetchone()[0],0)
-            post.return_value=(200,{"state":"active","payment_state":"credited","license":{**signed(payload),"sig":"AAAA"}})
-            self.assertFalse(LIC.desktop_payment_check(db)[0]);self.assertTrue(cabinet_snapshot(db).blocked)
-            put(LIC.SETTING_ACCOUNT_STATUS,"subscription_inactive")
-            post.return_value=(200,{"state":"active","payment_state":"credited","license":signed({**payload,"session_tag":"wrong"})})
-            self.assertFalse(LIC.desktop_payment_check(db)[0]);self.assertTrue(cabinet_snapshot(db).blocked)
+            warning = ("Сервер сообщил о зачислении, но подписанное разрешение не принято. "
+                       "Не оплачивайте повторно. Проверьте существующий заказ или обратитесь в поддержку.")
+            for case, permit in (("missing", None), ("bad signature", {**signed(payload), "sig":"AAAA"}),
+                                 ("wrong session", signed({**payload, "session_tag":"wrong"}))):
+                with self.subTest(permit=case):
+                    put(LIC.SETTING_ACCOUNT_STATUS,"subscription_inactive")
+                    response = {"state":"active", "payment_state":"credited"}
+                    if permit is not None:
+                        response["license"] = permit
+                    post.return_value = (200, response)
+                    ok, message = LIC.desktop_payment_check(db)
+                    self.assertFalse(ok)
+                    self.assertTrue(cabinet_snapshot(db).blocked)
+                    self.assertEqual(setting(LIC.SETTING_ACCOUNT_STATUS), "signed_out")
+                    self.assertEqual(db.conn.execute("SELECT COUNT(*) FROM license_state").fetchone()[0], 0)
+                    self.assertEqual(message, warning)
+            for status, payment in ((200,"pending"), (200,"unknown"), (403,"credited"), (429,"credited")):
+                put(LIC.SETTING_ACCOUNT_STATUS,"subscription_inactive")
+                post.return_value = (status, {"state":"active","payment_state":payment})
+                ok, message = LIC.desktop_payment_check(db)
+                self.assertFalse(ok)
+                self.assertNotIn("зачислении", message)
+            for key, changed in ((LIC.SETTING_ACCOUNT_EMAIL, "other@example.invalid"),
+                                 ("install_id", "b"*32), (LIC.SETTING_PROFILE_OWNER, "other"),
+                                 (LIC.SETTING_ACCOUNT_STATUS, "signed_out"),
+                                 (LIC.SETTING_ACCOUNT_STATUS, "logout_pending"),
+                                 (LIC.SETTING_ACCOUNT_STATUS, "replaced")):
+                put(LIC.SETTING_ACCOUNT_STATUS,"subscription_inactive")
+                original = setting(key)
+                def switch(*args, **kwargs):
+                    put(key, changed)
+                    return 200, {"state":"active","payment_state":"credited"}
+                post.side_effect = switch
+                ok, message = LIC.desktop_payment_check(db)
+                self.assertFalse(ok)
+                self.assertNotIn("зачислении", message)
+                put(key, original)
             put(LIC.SETTING_ACCOUNT_STATUS,"subscription_inactive")
             def stale(*_a,**_k):
                 tokens[0]="b"*43
                 return 200,{"state":"active","payment_state":"credited","license":signed(payload)}
             post.side_effect=stale
-            self.assertFalse(LIC.desktop_payment_check(db)[0]);self.assertTrue(cabinet_snapshot(db).blocked)
+            ok, message = LIC.desktop_payment_check(db)
+            self.assertFalse(ok)
+            self.assertTrue(cabinet_snapshot(db).blocked)
+            self.assertNotIn("зачислении", message)
+            self.assertNotIn("платеж", message.lower())
             tokens[0]="a"*43;post.side_effect=None
             post.return_value=(200,{"state":"active","payment_state":"credited","license":signed(payload)})
             self.assertTrue(LIC.desktop_payment_check(db)[0]);self.assertFalse(cabinet_snapshot(db).blocked)

@@ -522,6 +522,10 @@ def _account_post(db, endpoint, body, token=None):
         return response.status_code, data
 
 
+class _PermitRejected(str):
+    """Distinguish a local rejection from an already closed session."""
+
+
 def _apply_desktop_state(db, response, expected_token):
     # Ответ старого запроса не должен стереть или заменить новую сессию.
     db.conn.execute("BEGIN IMMEDIATE")
@@ -539,7 +543,7 @@ def _apply_desktop_state(db, response, expected_token):
             if payload is None or not _personal_permit_valid(db, payload):
                 _clear_permit_locked(db, "signed_out")
                 db.conn.commit()
-                return False, "Подписанное разрешение не принято."
+                return False, _PermitRejected("Подписанное разрешение не принято.")
             _store_setting_locked(db, SETTING_PROFILE_OWNER, _profile_owner(db.get_setting(SETTING_ACCOUNT_EMAIL, "")))
             _save_state_locked(db, payload, blob if isinstance(blob, str) else json.dumps(blob, ensure_ascii=False))
             _store_setting_locked(db, SETTING_ACCOUNT_STATUS, "active")
@@ -806,6 +810,31 @@ def _desktop_refresh_unlocked(db):
     return _apply_desktop_state(db, response, token)
 
 
+def _payment_identity(db, token):
+    import hashlib
+    return (hashlib.sha256(token.encode()).digest(), db.get_setting("install_id", ""),
+            db.get_setting(SETTING_ACCOUNT_EMAIL, ""), db.get_setting(SETTING_PROFILE_OWNER, ""))
+
+
+class RejectedPermitNotice(str):
+    """Keep the queued warning scoped to the session that received it."""
+
+    def __new__(cls, identity):
+        notice = super().__new__(cls, "Сервер сообщил о зачислении, но подписанное разрешение не принято. "
+                                 "Не оплачивайте повторно. Проверьте существующий заказ или обратитесь в поддержку.")
+        notice.identity = identity
+        return notice
+
+    def for_display(self, db):
+        try:
+            if (db.get_setting(SETTING_ACCOUNT_STATUS, "") == "signed_out"
+                    and _payment_identity(db, _secure_account_token(db)) == self.identity):
+                return str(self)
+        except Exception:
+            pass
+        return "Сеанс уже изменился."
+
+
 def desktop_payment_check(db):
     """Server verification of an existing payment and the current signed lease.
 
@@ -826,6 +855,7 @@ def desktop_payment_check(db):
         except Exception:
             pass  # Display only; online check and signed gate unchanged.
         try:
+            identity = _payment_identity(db, token)
             status, response = _account_post(db, "/api/account/desktop/payment-check",
                                              {"install_id": install_id(db)}, token=token)
         except Exception:
@@ -844,8 +874,14 @@ def desktop_payment_check(db):
         # The state can only unlock through the same signature/install/session
         # validation used by every normal lease refresh.
         ok, msg = _apply_desktop_state(db, response, token)
-        if (_secure_account_token(db) != token
-                or db.get_setting(SETTING_ACCOUNT_STATUS, "") in ("replaced", "signed_out", "logout_pending")):
+        if _secure_account_token(db) != token:
+            return ok, msg
+        current = db.get_setting(SETTING_ACCOUNT_STATUS, "")
+        if (not ok and current == "signed_out" and isinstance(msg, _PermitRejected)
+                and response.get("state") == "active" and response.get("payment_state") == "credited"
+                and _payment_identity(db, token) == identity):
+            return False, RejectedPermitNotice(identity)
+        if current in ("replaced", "signed_out", "logout_pending"):
             return ok, msg
         notices = {
             "pending": "Платёж ещё не подтверждён. Повторите проверку позже.",

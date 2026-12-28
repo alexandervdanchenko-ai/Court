@@ -31,7 +31,7 @@ def _wait_cursor(fn):
 class ActivationForm(QWidget):
     """Общая часть: адрес сервера, ключ активации, кнопки «Активировать» и «Проверить лицензию»."""
 
-    _payment_result = Signal(bool, str)
+    _payment_result = Signal(bool, object)
 
     def __init__(self, db, parent=None):
         super().__init__(parent)
@@ -259,6 +259,8 @@ class ActivationForm(QWidget):
         self.b_cabinet.setEnabled(True)
         # A pending payment and an already active lease can coexist: do not
         # show a green checkmark implying payment success.
+        if isinstance(msg, LIC.RejectedPermitNotice):
+            msg = msg.for_display(self.db)
         self.result.setText(msg)
         if ok and not LIC.is_blocked(self.db):
             self.on_unlocked()

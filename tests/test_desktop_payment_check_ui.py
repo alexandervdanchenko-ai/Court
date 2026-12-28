@@ -107,6 +107,30 @@ def test_manual_and_cabinet_return_check_once_on_locked_account(app, monkeypatch
         assert "Платёж подтверждён сервером" in form.result.text()
         assert unlocked == [True] and len(closed) == 2
         assert locked == [True]  # successful lease does not schedule another lock
+        # Exercise the actual queued connection. A different session may be
+        # active by the time the GUI processes the worker's result.
+        blocked[0] = True
+        token = ["a"*43]
+        monkeypatch.setattr(lic, "_secure_account_token", lambda _: token[0])
+        settings = {lic.SETTING_ACCOUNT_STATUS: "signed_out", "install_id": "a"*32,
+                    lic.SETTING_ACCOUNT_EMAIL: "fixture@example.invalid"}
+        monkeypatch.setattr(db, "get_setting", settings.get)
+        warning = lic.RejectedPermitNotice(lic._payment_identity(db, token[0]))
+        monkeypatch.setattr(lic, "desktop_payment_check", lambda _: (False, warning))
+        for changed in (False, True):
+            form.b_refresh.click()
+            workers[-1]()
+            if changed:
+                token[0] = "b"*43
+            app.processEvents()
+            app.processEvents()
+            if changed:
+                assert form.result.text() == "Сеанс уже изменился."
+            else:
+                assert form.result.text() == str(warning)
+                assert "Не оплачивайте повторно" in form.result.text()
+            assert unlocked == [True] and len(opened) == 1
+        assert locked == [True]*3 and len(workers) == len(closed) == 4
     finally:
         form.close()
         form.deleteLater()
