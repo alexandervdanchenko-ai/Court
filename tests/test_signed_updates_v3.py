@@ -1,8 +1,14 @@
-"""V3 verifier-only tests using ephemeral Ed25519 keys; no network or activation."""
+"""V3 verification and isolated history tests with ephemeral keys and no network."""
 import base64
 import hashlib
 import json
+import os
+import shutil
+import tempfile
 import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import patch
 from datetime import datetime, timedelta, timezone
 
 from cryptography.hazmat.primitives import serialization
@@ -40,6 +46,110 @@ class V3VerifierTests(unittest.TestCase):
     def verify(self, p, current=41, stream=STREAM):
         return S.verify_manifest(self.signed(p), self.pub, URL, current,
             now=NOW, expected_stream=stream)
+
+    def test_expiry_is_exclusive(self):
+        p = payload()
+        raw = self.signed(p)
+        expiry = NOW + timedelta(hours=24)
+        def check(seconds):
+            return S.verify_manifest(raw, self.pub, URL, 41,
+                now=expiry + timedelta(seconds=seconds), expected_stream=STREAM)
+        self.assertEqual(check(-1), p)
+        for seconds in (0, 1):
+            with self.subTest(seconds=seconds), self.assertRaises(S.SignedUpdateError):
+                check(seconds)
+
+    def test_exact_168_hour_validity_limit(self):
+        p = payload()
+        limit = NOW + timedelta(hours=168)
+        p["expires_at"] = limit.strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.assertEqual(self.verify(p), p)
+        p["expires_at"] = (limit + timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self.assertRaises(S.SignedUpdateError):
+            self.verify(p)
+
+    def test_exact_five_minute_future_issue_limit(self):
+        p = payload()
+        limit = NOW + timedelta(minutes=5)
+        p["issued_at"] = limit.strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.assertEqual(self.verify(p), p)
+        p["issued_at"] = (limit + timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self.assertRaises(S.SignedUpdateError):
+            self.verify(p)
+
+    def test_expired_v3_history_only_allows_rollback(self):
+        from courtmon import build_config as cfg, commercial_install as install
+        from courtmon import layout, paths, product_scope as scope
+
+        class Clock(datetime):
+            instant = NOW
+
+            @classmethod
+            def now(cls, tz=None):
+                return cls.instant.astimezone(tz)
+
+        def stage(build):
+            p = payload()
+            p["build"] = build
+            vid = layout.vid_for(p["version"], build)
+            folder = lab / vid
+            launcher = folder / layout.LAUNCHER_IN_VERSION
+            launcher.parent.mkdir(parents=True)
+            launcher.write_bytes(b"MZ launcher")
+            exe = layout.exe_name(vid)
+            (folder / exe).write_bytes(b"MZ" + b"x" * 1_000_000)
+            layout.make_manifest(folder, p["version"], build, exe, db_schema=10, db_min_reader=9)
+            archive = S.staging_dir() / (vid + ".zip")
+            with zipfile.ZipFile(archive, "x") as z:
+                for item in folder.rglob("*"):
+                    if item.is_file():
+                        z.write(item, item.relative_to(lab).as_posix())
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            p["assets"]["package"] = dict(size=archive.stat().st_size, sha256=digest,
+                url=S.stream_package_url(URL, STREAM, build, digest))
+            S._sidecar(archive).write_bytes(self.signed(p).encode())
+            return archive, vid
+
+        def seed_files(archive, vid):
+            root = scope.local_root()
+            shutil.copytree(lab / vid, root / layout.VERSIONS / vid)
+            shutil.copyfile(lab / vid / layout.LAUNCHER_IN_VERSION, root / layout.LAUNCHER_NAME)
+            setup = root / install.HISTORY / (".setup-" + vid)
+            setup.mkdir(parents=True)
+            shutil.copyfile(archive, setup / "package.zip")
+            shutil.copyfile(S._sidecar(archive), setup / "manifest.json")
+            return root
+
+        with tempfile.TemporaryDirectory() as tmp, patch.multiple(cfg, COMMERCIAL_BUILD=True,
+                UPDATE_PUBLIC_KEY_PEM=self.pub, UPDATE_MANIFEST_URL=URL, UPDATE_EXPECTED_STREAM=STREAM), \
+                patch.object(S, "datetime", Clock), patch.dict(os.environ, LOCALAPPDATA=tmp), \
+                patch.object(paths, "documents_dir", return_value=Path(tmp) / "documents"):
+            lab = Path(tmp)
+            os.environ.pop(scope.home_env(), None)
+            checks = [lambda *_: None]
+            first, old = stage(41)
+            root = seed_files(first, old)
+            self.assertEqual(install.seed_initial(root, old, 41), old)
+            update, current = stage(42)
+            pending, future = stage(43)
+            self.assertEqual(install.activate(update, root, old, 41, checks), current)
+            Clock.instant = NOW + timedelta(hours=24, seconds=1)
+            for vid in (old, current):
+                raw = (root / install.HISTORY / vid / "manifest.json").read_bytes()
+                with self.assertRaises(S.SignedUpdateError):
+                    S.verify_fresh_manifest(raw, 0)
+            with self.assertRaises(S.SignedUpdateError):
+                install.activate(pending, root, current, 42, checks)
+            self.assertEqual(layout.read_pointer(root), current)
+            self.assertFalse((root / install.HISTORY / future).exists())
+            self.assertEqual(install.rollback(root, checks), (current, old))
+            self.assertEqual(install.verify_active_history(root), old)
+            self.assertIn(current, layout.read_rejected(root))
+            with patch.dict(os.environ, LOCALAPPDATA=str(lab / "clean")):
+                clean = seed_files(first, old)
+                with self.assertRaises(S.SignedUpdateError):
+                    install.seed_initial(clean, old, 41)
+                self.assertFalse((clean / layout.POINTER).exists())
 
     def test_valid_and_equal_metadata(self):
         for current in (41, 42):

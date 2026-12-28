@@ -280,6 +280,13 @@ class CaseDialog(QDialog):
                 self.tabs.setTabToolTip(self.tabs.addTab(self.writs_panel, "Исп. листы"), "Исполнительные листы")
             except Exception:  # noqa — вкладка не должна мешать открытию карточки
                 pass
+            self.primary_button = QPushButton("Основная папка")
+            self.primary_button.setAutoDefault(False)
+            self.primary_button.setToolTip("Открыть сохранённую основную папку дела (Ctrl+O)")
+            self.primary_button.setAccessibleName("Открыть основную папку дела")
+            self.primary_button.setShortcut("Ctrl+O")
+            self.primary_button.clicked.connect(self._open_primary_folder)
+            self.tabs.setCornerWidget(self.primary_button)
             lay.addWidget(self.tabs)
         else:
             lay.addWidget(scroll)
@@ -841,6 +848,9 @@ class CaseDialog(QDialog):
 
     def _reload_folders(self):
         """Обновить список всех папок дела из базы (основная - первой, помечена)."""
+        self._primary_path = None
+        if hasattr(self, "primary_button"):
+            self.primary_button.setEnabled(False)
         self.folders_list.clear()
         if self._case_id is None:
             return
@@ -854,6 +864,24 @@ class CaseDialog(QDialog):
                 primary = r["path"]
         # поле «Папка дела» показывает основную папку
         self.folder.setText(primary or "")
+        if primary and primary.strip() and hasattr(self, "primary_button"):
+            self._primary_path = primary
+            self.primary_button.setEnabled(True)
+
+    def _open_primary_folder(self):
+        from pathlib import Path
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        path = self._primary_path
+        if not path:
+            return
+        try:
+            if Path(path).is_absolute() and Path(path).is_dir():
+                if QDesktopServices.openUrl(QUrl.fromLocalFile(path)):
+                    return
+        except (OSError, ValueError):
+            pass
+        QMessageBox.warning(self, "Основная папка", "Не удалось открыть папку. Проверьте путь и доступ к ней.")
 
     def _selected_folder(self):
         it = self.folders_list.currentItem()
