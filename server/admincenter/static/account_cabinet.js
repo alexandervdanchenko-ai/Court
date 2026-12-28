@@ -76,6 +76,19 @@ function trialState(current) {
   if (state === "replaced" && current.trial_active === false && ["paid","inactive"].includes(kind)) return state;
   return "unavailable";
 }
+// Display only. Keep trialState unavailable for checkout.
+function showOwnerAccess(current) {
+  const end = current.trial_until;
+  return current.subscription_kind === "complimentary" && current.active === true &&
+    current.paid_until === null && current.payment_review === false &&
+    current.trial_status === "unavailable" && current.trial_active === false &&
+    current.trial_payment_allowed === false &&
+    (current.blocked === undefined || current.blocked === false) &&
+    (current.status === undefined || current.status === "active") &&
+    (current.firm_status === undefined || current.firm_status === "active") &&
+    typeof end === "string" && /^(?!0000)\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|\+00:00)$/.test(end) &&
+    Number.isFinite(Date.parse(end)) && new Date(end).toISOString().slice(0,19) === end.slice(0,19);
+}
 const earlyTrialNote = "Оплата добровольна: после подтверждения платежа начинается оплаченный период 30 дней, оставшиеся бесплатные дни не прибавляются.";
 const unknownTrialNote = "Не удалось подтвердить состояние пробного периода. Обновите кабинет.";
 // Display/admission hint only: the API still owns quote/payment authority.
@@ -270,6 +283,9 @@ if (!csrf) {
         get("payment-note").textContent += " После окончания бесплатного периода весь интерфейс программы блокируется, кроме личного кабинета; локальные файлы сохраняются. Оплата в кабинете остаётся доступной при подтверждённых условиях.";
     } else if (trial === "replaced") {
       get("trial").textContent = "Бесплатный период завершён при переходе на оплаченный доступ.";
+    } else if (showOwnerAccess(current)) {
+      get("status").textContent = "Бессрочный доступ владельца";
+      get("trial").textContent = "Пробный период не применяется";
     } else {
       get("trial").textContent = unknownTrialNote;
       get("payment-note").textContent += " " + unknownTrialNote;
