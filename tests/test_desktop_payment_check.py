@@ -185,3 +185,124 @@ def test_payment_check_scope_revocation_and_provider_limit(env):
     result = c.post(ENDPOINT, json={"install_id": pc}, headers=_auth(token))
     assert result.status_code == 403 and result.get_json()["state"] == "replaced"
     assert "license" not in result.get_json() and len(fetched) == 6
+
+
+def test_customer_payment_replay_preserves_complimentary_owner(env):
+    """One fictional SBP credit, two final observations, separate owner."""
+    from admincenter import owner_complimentary as grants
+    from admincenter.accounts import Accounts, OFFLINE_LEASE
+    from courtmon import license as lic
+
+    c, svc, clock, created, fetched, provider = env
+    db = svc.db
+    owner = "owner-payment-regression@example.invalid"
+    pc, owner_pc = "a" * 32, "c" * 32
+    now = datetime.fromtimestamp(clock[0], timezone.utc).replace(tzinfo=None)
+
+    # Only the ephemeral fixture database. Enroll a new verified account
+    # through the restricted registration path, leaving svc unchanged.
+    salt = os.urandom(32)
+
+    def fingerprint(email):
+        return grants.fingerprint(email, salt)
+
+    enrollment = Accounts(svc.st, clock=svc.clock, owner_email_fingerprint=fingerprint,
+                          owner_enrollment_restricted=True)
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        grants.install_schema(db)
+        grants.authorize_locked(db, email_fingerprint=fingerprint(owner),
+                                authorization_ref="fixture-owner-only", now=clock[0])
+    ip = "192.0.2.40"
+    address, proof = enrollment.challenge(owner, "register", ip)
+    assert address == owner
+    enrollment.complete_challenge(proof, PASSWORD, "register", ip)
+
+    def account(email):
+        return tuple(svc.db.execute("SELECT id,firm_id FROM personal_accounts WHERE email=?",
+                                (email,)).fetchone())
+
+    customer_id, customer_firm = account(EMAIL)
+    owner_id, owner_firm = account(owner)
+    assert customer_id != owner_id and customer_firm != owner_firm
+    owner_auth = _auth(_desktop_login(c, owner_pc, owner))
+    customer_auth = _auth(_desktop_login(c, pc))
+
+    def payments(firm):
+        return [tuple(r) for r in svc.db.execute(
+            "SELECT id,provider,ext_id,amount,period_days,received_at,new_paid_until "
+            "FROM payments WHERE firm_id=? ORDER BY id", (firm,))]
+
+    def owner_snapshot():
+        rows = svc.db.execute("SELECT * FROM owner_complimentary_grant WHERE account_id=? AND firm_id=?",
+                          (owner_id, owner_firm)).fetchall()
+        assert len(rows) == 1 and rows[0]["revoked_at"] is None
+        assert grants.grant_state(svc.db, owner_firm) == "active"
+        rights = svc.st.personal_entitlement(owner_firm, now)
+        assert rights["active"] and rights["subscription_kind"] == "complimentary"
+        assert rights["effective_until"] is None
+        assert not rights["trial_payment_allowed"]
+        response = c.post("/api/account/desktop/lease", headers=owner_auth,
+                          json={"install_id": owner_pc})
+        assert response.status_code == 200 and response.json["state"] == "active"
+        signed = lic.verify_blob(response.json["license"])
+        assert signed["install_id"] == owner_pc and signed["status"] == "active"
+        assert signed["lease_until"] == response.json["lease_until"]
+        assert datetime.fromisoformat(signed["lease_until"]) == now + timedelta(seconds=OFFLINE_LEASE)
+        assert payments(owner_firm) == []
+        return tuple(rows[0]), rights, svc.st.firm(owner_firm)["paid_until"], signed["lease_until"]
+
+    before = owner_snapshot()
+    trial = svc.st.personal_entitlement(customer_firm, now)
+    assert trial["active"] and trial["subscription_kind"] == "trial"
+    assert trial["effective_until"] == now + timedelta(days=7)
+    assert payments(customer_firm) == []
+    order_id = str(uuid.uuid4())
+    checkout = c.post("/api/account/checkout", json={"order_id": order_id},
+                      headers=_auth(_web_login(c)))
+    assert checkout.status_code == 200 and created == [order_id]
+    order = svc.st.payment_order(order_id)
+    assert order["firm_id"] == customer_firm and order["period_days"] == 30
+    payment = provider[order_id]
+    assert payment["amount"] == {"value": "2000.00", "currency": "RUB"}
+    assert payment["status"] == "pending" and not payment["paid"]
+    assert payments(customer_firm) == [] and owner_snapshot() == before
+
+    def check_desktop():
+        reply = c.post(ENDPOINT, headers=customer_auth, json={"install_id": pc})
+        assert reply.status_code == 200 and reply.json["payment_state"] == "credited"
+        assert reply.json["state"] == "active"
+        signed = lic.verify_blob(reply.json["license"])
+        assert signed["install_id"] == pc
+        return signed["paid_until"]
+
+    def credited_snapshot(signed_end):
+        rows = payments(customer_firm)
+        assert len(rows) == 1
+        _, source, external, amount, days, received, end = rows[0]
+        assert (source, external, amount, days) == ("yookassa", payment["id"], "2000.00", 30)
+        expected = datetime.fromisoformat(received) + timedelta(days=30)
+        assert end == signed_end and datetime.fromisoformat(end) == expected
+        assert svc.st.payment_order(order_id)["credited_until"] == end
+        assert svc.st.firm(customer_firm)["paid_until"] == end
+        rights = svc.st.personal_entitlement(customer_firm, now)
+        assert rights["active"] and rights["subscription_kind"] == "paid"
+        assert rights["trial_status"] == "replaced" and rights["effective_until"] == expected
+        assert owner_snapshot() == before
+        return rows, rights
+
+    payment.update(status="succeeded", paid=True)
+    first_end = check_desktop()
+    assert fetched == [payment["id"]]
+    first = credited_snapshot(first_end)
+
+    # Force a second observation through the existing in-process fake fetch.
+    # A desktop recheck alone would use the already credited order.
+    replay = c.post("/api/webhook/yookassa", json={
+        "event": "payment.succeeded", "object": {"id": payment["id"]}})
+    assert replay.status_code == 200 and replay.json == {"ok": True, "paid_until": first_end}
+    assert fetched == [payment["id"]] * 2
+    assert credited_snapshot(first_end) == first
+    assert check_desktop() == first_end
+    assert fetched == [payment["id"]] * 2 and created == [order_id]
+    assert credited_snapshot(first_end) == first
