@@ -106,6 +106,13 @@ class EmailChallengeDialog(QDialog):
         self.status.setTextFormat(Qt.PlainText)
         self.status.setProperty("boundedInfo", True)
         lay.addWidget(self.status)
+        self.outcome = QLabel()
+        self.outcome.setTextFormat(Qt.PlainText)
+        self.outcome.setWordWrap(True)
+        self.outcome.setMinimumWidth(1)
+        self.outcome.setMaximumHeight(6 * self.outcome.fontMetrics().lineSpacing())
+        self.outcome.hide()
+        outer.addWidget(self.outcome)
         buttons = QHBoxLayout()
         self.b_complete = QPushButton("Подтвердить почту" if purpose == "register" else "Установить пароль")
         self.b_complete.setAutoDefault(False)
@@ -142,7 +149,13 @@ class EmailChallengeDialog(QDialog):
         for field in (self.token, self.password, self.repeat):
             field.setText("")
 
+    def _set_outcome(self, message=""):
+        text = " ".join(message.split())
+        self.outcome.setText(text if len(text) <= 240 else text[:239] + "…")
+        self.outcome.setVisible(bool(text))
+
     def _on_closed(self, _result):
+        self._set_outcome()
         self._closed = True
         self._cooldown.stop()
         self._clear_secrets()
@@ -196,6 +209,7 @@ class EmailChallengeDialog(QDialog):
         self.policy_tabs.setTabToolTip(1, "")
 
     def _mode_changed(self):
+        self._set_outcome()
         self._requested_email = ""
         self._clear_secrets()
         self._forget_policy()
@@ -255,6 +269,7 @@ class EmailChallengeDialog(QDialog):
             field.setEnabled(ready)
 
     def _email_changed(self, value):
+        self._set_outcome()
         if self._requested_email and LIC._profile_email(value) != self._requested_email:
             self._requested_email = ""
             self._clear_secrets()
@@ -286,6 +301,7 @@ class EmailChallengeDialog(QDialog):
     def send(self):
         if self._closed or self._busy or self._cooldown.isActive():
             return
+        self._set_outcome()
         if not self._policy_ready():
             self.status.setText(ACC._POLICY_REQUIRED)
             return
@@ -305,6 +321,7 @@ class EmailChallengeDialog(QDialog):
     def confirm(self):
         if self._closed or self._busy or not self._requested_email:
             return
+        self._set_outcome()
         if not self._policy_ready():
             self.status.setText(ACC._POLICY_REQUIRED)
             return
@@ -347,7 +364,10 @@ class EmailChallengeDialog(QDialog):
                 self.status.setText(ACC._POLICY_REQUIRED)
             self._controls()
             return
-        self.status.setText(message)
+        if self._ordinary() and (action == "send" or (action == "complete" and not ok)):
+            self._set_outcome(message)
+        else:
+            self.status.setText(message)
         if action == "send":
             if ok:
                 self._requested_email = LIC._profile_email(self.email.text())
