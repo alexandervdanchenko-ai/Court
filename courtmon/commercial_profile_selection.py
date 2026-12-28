@@ -1,12 +1,13 @@
 """Durable commercial profile selection, separate from the replaceable install root.
 
-No scanning, copying, license changes, or database writes. A missing known
+No scanning, copying, license changes, or changes to existing databases. A missing known
 marker or ambiguous path stops before application data is opened.
 """
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import sqlite3
 import stat
 import tempfile
@@ -18,8 +19,9 @@ from .product_scope import local_root, documents_folder, home_env
 MAX_MARKER = 32768
 MARKER_NAME = "selection.json"
 DB_NAME = "court_monitor.db"
-# Only a profile allocated in this process may be temporarily DB-less.
+# Only the installed GUI may admit a matching first-creation ticket.
 _pending_fresh = None
+_opening = None
 
 
 class ProfileSelectionError(ProfilePathError):
@@ -124,9 +126,31 @@ def _regular_db(home):
     return _path_kind(home/DB_NAME,directory=False,missing=True)
 
 
+def _check_existing_file(home):
+    """Reject impossible main-file geometry without recovery or sidecar writes.
+
+    Inspect only the main file, never infer schema or ownership from this
+    probe: committed pages can legitimately be in a live WAL.
+    """
+    from contextlib import closing
+    info = _regular_db(home)
+    if info is None or info.st_size < 512 or info.st_size % 512:
+        raise _fail()
+    uri = (home / DB_NAME).absolute().as_uri() + "?mode=ro&immutable=1"
+    try:
+        with closing(sqlite3.connect(uri, uri=True, timeout=1)) as probe:
+            probe.execute("PRAGMA trusted_schema=OFF")
+            page_count = probe.execute("PRAGMA page_count").fetchone()[0]
+            page_size = probe.execute("PRAGMA page_size").fetchone()[0]
+    except sqlite3.Error:
+        raise _fail() from None
+    if page_count < 1 or info.st_size % page_size or page_count * page_size > info.st_size:
+        raise _fail()
+
+
 def _confirmed_existing_db(home):
     """Bounded identity check of a selected commercial DB; never load secrets."""
-    if _regular_db(home) is None:raise _fail()
+    _check_existing_file(home)
     for suffix in ("-wal","-shm","-journal"):
         if _path_kind(home/(DB_NAME+suffix),directory=False,missing=True) is not None:
             raise _fail()  # do not inspect an ambiguous/live snapshot
@@ -169,7 +193,7 @@ def _atomic(path, raw):
         Path(tmp).unlink(missing_ok=True)
 
 
-def _create_marker(home):
+def _create_marker(home, *, pending=None):
     directory=marker_directory()
     _no_alias(directory.parent)
     directory.parent.mkdir(parents=True,exist_ok=True)
@@ -179,7 +203,14 @@ def _create_marker(home):
     except OSError:
         raise _fail() from None
     try:
-        _atomic(directory/MARKER_NAME,_manifest_bytes(home))
+        if pending is not None:
+            (home / pending["ticket"]).mkdir(exist_ok=False)
+            raw = (json.dumps(pending, ensure_ascii=False) + "\n").encode("utf-8")
+            if len(raw) > MAX_MARKER:
+                raise _fail()
+        else:
+            raw = _manifest_bytes(home)
+        _atomic(directory/MARKER_NAME, raw)
     except BaseException:
         # Remove only our newly-created empty marker directory on failure.
         try:directory.rmdir()
@@ -198,8 +229,107 @@ def _legacy_if_missing(home):
         _atomic(legacy,str(home).encode("utf-8"))
 
 
-def resolve_home():
+def _pending_home(raw, legacy, gui_start):
+    """A copied marker alone is never authority to create a database."""
     global _pending_fresh
+    try:
+        obj = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique_pairs)
+    except (UnicodeError, ValueError, RecursionError):
+        raise _fail() from None
+    if type(obj) is not dict or obj.get("schema") != 2:
+        if _pending_fresh is not None:
+            raise _fail()
+        return None
+    if (type(obj["schema"]) is not int or set(obj) != {"schema","home","ticket","state"}
+            or obj["state"] != "pending-first-create" or legacy is not None
+            or not isinstance(obj["ticket"], str)
+            or not re.fullmatch(r"\.courtmonitor-first-[0-9a-f]{32}", obj["ticket"])
+            or os.environ.get(home_env())):
+        raise _fail()
+    home = _selected(paths.documents_dir() / documents_folder())
+    ticket = home / obj["ticket"]
+    if (obj["home"] != str(home) or (_pending_fresh is None and not gui_start)
+            or (_pending_fresh is not None and _pending_fresh != (home, raw))):
+        raise _fail()
+    _path_kind(ticket, directory=True)
+    if _opening is not None:
+        _path_kind(ticket / "claimed", directory=True)
+        info = _regular_db(home)
+        if info is None or not os.path.samestat(_opening, info):
+            raise _fail()
+        return home
+    if any(ticket.iterdir()):
+        raise _fail()  # already claimed, including an interrupted SQLite open
+    # The GUI sets up logging and persists certificates before Database().
+    for entry in home.iterdir():
+        if entry == ticket:
+            continue
+        if entry.name in ("Журнал действий.log", "аварийное завершение.tmp",
+                          "error.log", "сбой при выходе.log"):
+            _path_kind(entry, directory=False)
+        elif entry.name in ("certs", "Отчёты об ошибках"):
+            _path_kind(entry, directory=True)
+            for child in entry.iterdir():
+                if not (child.name in ("cacert.pem", "cacert.tmp") if entry.name == "certs"
+                        else re.fullmatch(r"Ошибка [0-9 :-]+(?: \([0-9]+\))?\.txt", child.name)):
+                    raise _fail()
+                _path_kind(child, directory=False)
+        else:
+            raise _fail()  # database, sidecar, restore request, documents or unknown state
+    _pending_fresh = (home, raw)
+    return home
+
+
+def prepare_gui_database(path):
+    """Called once under the GUI lock immediately before opening with mode=rw."""
+    global _opening
+    if _opening is not None or os.environ.get(home_env()):
+        raise _fail()
+    home = resolve_home()
+    if Path(path) != home / DB_NAME:
+        raise _fail()
+    if _pending_fresh is None:
+        return False
+    _, raw = _pending_fresh
+    ticket = home / json.loads(raw)["ticket"]
+    # Never undo a claim. A crash here is ambiguous and requires support.
+    (ticket / "claimed").mkdir(exist_ok=False)
+    with Path(path).open("xb") as stream:
+        stream.flush()
+        os.fsync(stream.fileno())
+        _opening = os.fstat(stream.fileno())
+    if resolve_home() != home:
+        raise _fail()
+    return True
+
+
+def check_gui_open(path):
+    """Recheck selection at the constructor boundary, including the fresh claim."""
+    home = resolve_home()
+    if Path(path) != home / DB_NAME or (_pending_fresh is not None and _opening is None):
+        raise _fail()
+
+
+def finish_gui_database(path):
+    """Publish schema 1 only after Database() has returned successfully."""
+    global _pending_fresh, _opening
+    home = resolve_home()
+    if Path(path) != home / DB_NAME:
+        raise _fail()
+    if _opening is None:
+        if _pending_fresh is not None:
+            raise _fail()
+        return
+    _, raw = _pending_fresh
+    _check_existing_file(home)
+    marker = marker_directory() / MARKER_NAME
+    if _marker_bytes(marker) != raw or _marker_bytes(legacy_pointer()) is not None:
+        raise _fail()
+    _atomic(marker, _manifest_bytes(home))
+    _pending_fresh = _opening = None
+
+
+def resolve_home(*, gui_start=False):
     directory=marker_directory()
     legacy=legacy_pointer()
     _no_alias(directory)
@@ -209,14 +339,16 @@ def resolve_home():
     if known:
         marker=_marker_bytes(directory/MARKER_NAME)
         if marker is None:raise _fail()  # known configuration lost, never default
+        pending = _pending_home(marker, raw, gui_start)
+        if pending is not None:
+            return pending
         home=_decode_marker(marker)
         if raw is not None and not _path_equal(home,_decode_legacy(raw)):raise _fail()
-        if _regular_db(home) is None:
-            if _pending_fresh is None or not _path_equal(home,_pending_fresh):raise _fail()
-        else:
-            _pending_fresh=None
+        _check_existing_file(home)
         _legacy_if_missing(home)
         return home
+    if _pending_fresh is not None:
+        raise _fail()
     if raw is not None:
         home=_decode_legacy(raw)
         _confirmed_existing_db(home)
@@ -227,19 +359,21 @@ def resolve_home():
         _confirmed_existing_db(home)
         _create_marker(home)
         return home
+    if not gui_start or os.environ.get(home_env()):raise _fail()
     if home.exists() and any(home.iterdir()):raise _fail()
     # No prior marker and no prior data: genuine first profile, not a reset.
     created=not home.exists()
     home.mkdir(parents=True,exist_ok=True)
     try:
-        _create_marker(home)
+        _create_marker(home, pending={"schema":2, "home":str(home),
+                                     "state":"pending-first-create",
+                                     "ticket":".courtmonitor-first-" + secrets.token_hex(16)})
     except BaseException:
         if created:
             try:home.rmdir()
             except OSError:pass
         raise
-    _pending_fresh=home
-    return home
+    return resolve_home(gui_start=True)
 
 
 def select_existing(home, *, confirmed=False):

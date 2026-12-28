@@ -529,10 +529,18 @@ class _Connection(_Conn):
 
 
 class Database:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, require_existing=False):
         # программа, бот и фоновые проверки работают с базой одновременно — ждём освобождения до 30 с
         self.path = Path(path)
-        self.conn = sqlite3.connect(str(path), timeout=30, factory=_Connection)
+        if require_existing:
+            from .commercial_profile_selection import check_gui_open
+            if not self.path.exists():
+                raise sqlite3.OperationalError("selected database is missing")
+            check_gui_open(self.path)
+            self.conn = sqlite3.connect(self.path.absolute().as_uri() + "?mode=rw",
+                                        uri=True, timeout=30, factory=_Connection)
+        else:
+            self.conn = sqlite3.connect(str(path), timeout=30, factory=_Connection)
         track = getattr(opened, "conns", None)
         if track is not None:
             track.append(weakref.ref(self.conn))

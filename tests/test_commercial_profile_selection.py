@@ -44,10 +44,12 @@ def test_new_first_install_then_missing_db_stops(workspace):
     docs,_,_=workspace
     default=docs/"Мониторинг дел (CourtMonitor Commercial)"
     assert not default.exists()
+    assert selection.resolve_home(gui_start=True)==default
     assert paths.app_dir()==default
-    assert paths.app_dir()==default
-    assert json.loads(marker().read_text(encoding="utf-8"))=={"schema":1,"home":str(default)}
+    assert selection.prepare_gui_database(default/selection.DB_NAME) is True
     existing(default)
+    selection.finish_gui_database(default/selection.DB_NAME)
+    assert json.loads(marker().read_text(encoding="utf-8"))=={"schema":1,"home":str(default)}
     assert paths.app_dir()==default
     (default/"court_monitor.db").unlink()
     with pytest.raises(selection.ProfileSelectionError):

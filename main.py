@@ -313,14 +313,19 @@ def main():
     if commercial():
         # Validate before any log, migration, restore or pending move opens a file.
         from courtmon.paths import ProfilePathError
-        from courtmon.commercial_profile_selection import ProfileSelectionError, choose_existing_profile
+        from courtmon.commercial_profile_selection import (
+            ProfileSelectionError, choose_existing_profile, resolve_home, prepare_gui_database, finish_gui_database,
+        )
         try:
-            app_dir()
+            if os.environ.get(home_env()):
+                app_dir()
+            else:
+                selected_home = resolve_home(gui_start=True)
         except ProfileSelectionError:
             if smoke or os.environ.get(home_env()) or not choose_existing_profile():
                 return 2
             try:
-                app_dir()
+                selected_home = app_dir()
             except (ProfilePathError, OSError):
                 QMessageBox.warning(None, "CourtMonitor", "Рабочую папку не удалось подтвердить. Данные не изменены.")
                 return 2
@@ -363,17 +368,29 @@ def main():
             return 2
     elif not smoke:
         restored = backup.apply_pending_restore()  # legacy: до открытия базы
-    selected_db_path = db_path()
-    new_profile = not selected_db_path.exists()
-    db = Database(selected_db_path)
+    if commercial() and not os.environ.get(home_env()):
+        try:
+            selected_db_path = db_path()
+            if selected_db_path.parent != selected_home:
+                raise ProfileSelectionError()
+            new_profile = prepare_gui_database(selected_db_path)
+        except (ProfilePathError, OSError):
+            QMessageBox.warning(None, "CourtMonitor", "Создание или выбор рабочей базы не подтверждены. "
+                                "Повторное создание заблокировано. Обратитесь в поддержку.")
+            return 2
+        db = Database(selected_db_path, require_existing=True)
+    else:
+        selected_db_path = db_path()
+        new_profile = not selected_db_path.exists()
+        db = Database(selected_db_path)
     if commercial() and not os.environ.get(home_env()):
         # Recheck the durable selection after the initial DB is created.
         # A later missing database must not be treated as a fresh profile.
         try:
-            app_dir()
+            finish_gui_database(selected_db_path)
         except (ProfilePathError, OSError):
             db.conn.close()
-            QMessageBox.warning(None, "CourtMonitor", "Рабочую папку не удалось подтвердить. Данные не изменены.")
+            QMessageBox.warning(None, "CourtMonitor", "Рабочую папку не удалось подтвердить. Обратитесь в поддержку.")
             return 2
     from courtmon import theme
     from courtmon.service import setting
