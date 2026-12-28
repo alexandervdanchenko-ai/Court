@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Кабинет CourtMonitor · Демонстрация</title>
+<style>{% include 'console.css' %}</style>
+{% if 'website' in allowed %}<script defer src="/fixture/editor.js"></script>{% endif %}
+</head>
+<body>
+<a class="skip" href="#main">К содержанию</a>
+<header><strong>CourtMonitor</strong> <span>Кабинет администратора</span><b>Демонстрация</b></header>
+<div class="layout">
+<nav aria-label="Разделы">
+<a href="#main">Обзор</a>
+{% if 'product' in allowed %}
+<a href="#product">CourtMonitor</a>
+{% for name, detail, state, action in product %}<a class="sub" href="#row{{ loop.index }}">{{ name }}</a>{% endfor %}
+{% endif %}
+{% if 'infrastructure' in allowed %}<a href="#infrastructure">Сервер</a>{% endif %}
+{% if 'website' in allowed %}<a href="#website">Сайт</a>{% endif %}
+</nav>
+<main id="main">
+<h1>Обзор</h1>
+<p>Все данные вымышлены. Вход и операции с реальными системами отключены.</p>
+{% if 'product' in allowed %}
+<section id="product">
+<h2>CourtMonitor <small>{{ allowed.product }}</small></h2>
+<table aria-label="Состояние продукта">
+<thead><tr><th>Раздел</th><th>Объект</th><th>Состояние</th><th>Действие отключено</th></tr></thead>
+<tbody>{% for name, detail, state, action in product %}
+<tr id="row{{ loop.index }}"><th scope="row">{{ name }}</th><td>{{ detail }}</td><td>{{ state }}</td>
+<td><button type="button" disabled>{{ action }}</button></td></tr>
+{% endfor %}</tbody></table>
+</section>
+{% endif %}
+{% if 'infrastructure' in allowed %}
+<section id="infrastructure">
+<h2>Сервер <small>{{ allowed.infrastructure }}</small></h2>
+<dl>{% for name in resources %}<div><dt>{{ name }}</dt><dd>Нет данных</dd></div>{% endfor %}</dl>
+<p>Источник показателей не подключён.</p>
+<button type="button" disabled>Создать копию</button>
+<button type="button" disabled>Проверить восстановление</button>
+</section>
+{% endif %}
+{% if 'website' in allowed %}
+<section id="website">
+<h2>Сайт <small>Без публикации</small></h2>
+<p>Черновик не сохраняется. Используйте только вымышленные тексты.</p>
+<div class="split">
+<form method="post" action="/fixture/#website" autocomplete="off">
+<h3>Черновик главной</h3>
+{% for key, label in fields.items() %}
+<label for="{{ key }}">{{ label }}</label>
+<textarea id="{{ key }}" name="{{ key }}" rows="{{ 2 if loop.first else 4 }}" required maxlength="3000"
+{% if key in errors %}aria-invalid="true" aria-describedby="error-{{ key }}"{% endif %}>{{ values[key] }}</textarea>
+{% if key in errors %}<p role="alert" id="error-{{ key }}">{{ errors[key] }}</p>{% endif %}
+{% endfor %}
+<button name="action" value="preview">Обновить предпросмотр</button>
+</form>
+<article>
+<h3>Предпросмотр</h3>
+<p id="notice" role="status">{% if errors %}Исправьте ошибки в черновике.{% endif %}</p>
+{% if result %}
+<div id="snapshot">
+<h4>{{ result.content.texts.title }}</h4>
+<p>{{ result.content.texts.workflow }}</p>
+<p>SHA-256 проверенной версии</p><code>{{ result.revision }}</code>
+</div>
+{% endif %}
+</article>
+</div>
+<button type="button" disabled>Опубликовать</button>
+<button type="button" disabled>Вернуть версию</button>
+</section>
+{% endif %}
+</main></div>
+</body></html>
