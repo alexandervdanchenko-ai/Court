@@ -303,7 +303,8 @@ def isolated_env(runtime, base_env=None):
     return env
 
 
-def verify_constants(code, license_public, update_public, build_number):
+def verify_constants(code, license_public, update_public, build_number, *,
+                     expected_stream=None, manifest_url=MANIFEST_URL):
     if not isinstance(code, types.CodeType):
         raise ValueError("Missing compiled configuration")
     assignments = {}
@@ -334,8 +335,10 @@ def verify_constants(code, license_public, update_public, build_number):
         else:
             raise ValueError("Unexpected frozen configuration instruction")
     expected = {"SERVER_PUBLIC_KEY_PEM": license_public, "UPDATE_PUBLIC_KEY_PEM": update_public,
-                "DEFAULT_SERVER": SERVER, "UPDATE_MANIFEST_URL": MANIFEST_URL,
+                "DEFAULT_SERVER": SERVER, "UPDATE_MANIFEST_URL": manifest_url,
                 "COMMERCIAL_BUILD": True, "PERSONAL_MOBILE_EXPERIMENT": False, "BUILD": build_number}
+    if expected_stream is not None:
+        expected["UPDATE_EXPECTED_STREAM"] = expected_stream
     if (loaded or license_public == update_public or
             set(assignments) - set(expected) - {"__doc__"} or
             any(assignments.get(k) != v or type(assignments.get(k)) is not type(v)
@@ -561,6 +564,36 @@ def compile_only(root, destination, commit, tree, dependencies, vcvars, iscc, bu
         signing_session = SyntheticSigningSession()
     elif type(signing_session) is not SyntheticSigningSession:
         raise ValueError("Invalid synthetic signing session")
+    run, version, vid, count, exe, package, envelope = _compile_payload(
+        root, destination, commit, tree, vcvars, build_number, expected_tree, signing_session,
+        MANIFEST_URL, ())
+    source, runtime = destination / "source", destination / "runtime"
+    lp, up = runtime / "synthetic-license-public.pem", runtime / "synthetic-update-public.pem"
+    argv_py = [sys.executable, "-B"]
+    signing_session.sign_manifest(package, exe, version, build_number, envelope,
+                                  package_only=package_only)
+    # Fresh-process call fixes generated-module cache hazard without bypassing any signature check.
+    verify = ("import sys; from tools.packaging.synthetic_commercial_build import verify_compiled_archive;"
+              "verify_compiled_archive(*sys.argv[1:6],int(sys.argv[6]),package_only=(sys.argv[7]=='1'))")
+    run(argv_py + ["-c", verify, str(exe), str(package), str(envelope), str(lp), str(up),
+                   str(build_number), "1" if package_only else "0"])
+    setup, has_signature = _compile_setup(run, source, iscc, version, vid, commit)
+    report = {"source": commit, "source_tree": expected_tree,
+              "source_provenance": "verified exported Git tree" if expected_tree else "Git archive",
+              "version": version, "build": build_number,
+              "source_blobs": count, "setup_sha256": sha_file(setup), "setup_bytes": setup.stat().st_size,
+              "package_sha256": sha_file(package), "manifest_sha256": sha_file(envelope),
+              "manifest_format": "courtmon-update/2" if package_only else "courtmon-update/1",
+              "dependency_versions": dependencies, "authenticode_directory_present": has_signature,
+              "synthetic_only": True, "installed_or_launched": False,
+              "native_install_acceptance": False}
+    (runtime / "build-report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(json.dumps(report))
+    return report
+
+
+def _compile_payload(root, destination, commit, tree, vcvars, build_number, expected_tree,
+                     signing_session, manifest_url, config_args):
     destination.mkdir()
     runtime = destination / "runtime"
     runtime.mkdir()
@@ -591,7 +624,7 @@ def compile_only(root, destination, commit, tree, dependencies, vcvars, iscc, bu
     # each generated-config consumer starts in a fresh interpreter.
     run(argv_py + ["tools/packaging/generate_build_config.py", "--commercial",
                    "--public-key", str(lp), "--server", SERVER, "--build", str(build_number),
-                   "--update-public-key", str(up), "--update-manifest", MANIFEST_URL])
+                   "--update-public-key", str(up), "--update-manifest", manifest_url, *config_args])
     # Explicit file inventory after generation; no git checkout required in export.
     scan = ("from pathlib import Path; from tools.packaging.check_secrets import check; "
             "r=Path.cwd(); p=[x for x in r.rglob('*') if x.is_file()]; "
@@ -640,13 +673,10 @@ def compile_only(root, destination, commit, tree, dependencies, vcvars, iscc, bu
     package = source / "dist" / "package" / "CourtMonitor-win64.zip"
     envelope = package.with_name("synthetic-manifest.json")
     exe = app / ("CourtMonitor-" + vid + ".exe")
-    signing_session.sign_manifest(package, exe, version, build_number, envelope,
-                                  package_only=package_only)
-    # Fresh-process call fixes generated-module cache hazard without bypassing any signature check.
-    verify = ("import sys; from tools.packaging.synthetic_commercial_build import verify_compiled_archive;"
-              "verify_compiled_archive(*sys.argv[1:6],int(sys.argv[6]),package_only=(sys.argv[7]=='1'))")
-    run(argv_py + ["-c", verify, str(exe), str(package), str(envelope), str(lp), str(up),
-                   str(build_number), "1" if package_only else "0"])
+    return run, version, vid, count, exe, package, envelope
+
+
+def _compile_setup(run, source, iscc, version, vid, commit):
     run(inno_args(iscc, version, vid, commit), timeout=1800, log="inno.log")
     setup = source / "installer_out" / ("CourtMonitorCommercialSetup-synthetic-" + commit[:8] + ".exe")
     if not setup.is_file():
@@ -657,19 +687,9 @@ def compile_only(root, destination, commit, tree, dependencies, vcvars, iscc, bu
     import pefile
     pe = pefile.PE(str(setup), fast_load=True)
     security = pe.OPTIONAL_HEADER.DATA_DIRECTORY[4]
-    report = {"source": commit, "source_tree": expected_tree,
-              "source_provenance": "verified exported Git tree" if expected_tree else "Git archive",
-              "version": version, "build": build_number,
-              "source_blobs": count, "setup_sha256": sha_file(setup), "setup_bytes": setup.stat().st_size,
-              "package_sha256": sha_file(package), "manifest_sha256": sha_file(envelope),
-              "manifest_format": "courtmon-update/2" if package_only else "courtmon-update/1",
-              "dependency_versions": dependencies, "authenticode_directory_present": bool(security.Size),
-              "synthetic_only": True, "installed_or_launched": False,
-              "native_install_acceptance": False}
+    has_signature = bool(security.Size)
     pe.close()
-    (runtime / "build-report.json").write_text(json.dumps(report, indent=2), encoding="utf-8")
-    print(json.dumps(report))
-    return report
+    return setup, has_signature
 
 
 def main(argv=None):
