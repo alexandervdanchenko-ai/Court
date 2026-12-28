@@ -36,9 +36,14 @@
 {% endif %}
 {% if 'infrastructure' in allowed %}
 <section tabindex="-1" id="infrastructure">
-<h2>Сервер <small>{{ allowed.infrastructure }}</small></h2>
-<dl>{% for name in resources %}<div><dt>{{ name }}</dt><dd>Нет данных</dd></div>{% endfor %}</dl>
-<p>Источник показателей не подключён.</p>
+{% set state, age, indicators = health %}
+<h2>Сервер <small>{{ state }}</small></h2>
+{% if age is not none %}<p>Возраст тестового снимка: {{ age }} с.</p>{% endif %}
+{% if indicators %}
+<dl>{% for name, value in indicators %}<div><dt>{{ name }}</dt><dd>{{ value or 'Нет данных' }}</dd></div>{% endfor %}</dl>
+{% elif age is not none %}<p>Текущее состояние не подтверждено.</p>
+{% else %}<p>Нет доступных показателей для просмотра.</p>{% endif %}
+<p>{% if not indicators %}Процессор не входит в снимок. {% endif %}Сбор показателей отключён.</p>
 <button type="button" disabled>Создать копию</button>
 <button type="button" disabled>Проверить восстановление</button>
 </section>

@@ -10,7 +10,7 @@ from hashlib import sha256
 
 from flask import Flask, abort, render_template, request, redirect, session
 
-from admincenter import site_content
+from admincenter import infra_health, site_content
 from admincenter.admin_console_navigation import LABELS, Observation, ReadGrant, navigation
 from admincenter.admin_observation_views import InfraReadPrincipal
 
@@ -26,7 +26,30 @@ PRODUCT = (
     ("Лицензии", "Пробный доступ", "Не выдан", "Выдать лицензию"),
     ("Платежи", "Тестовый заказ", "Оплата отключена", "Создать счёт"),
 )
-RESOURCES = ("Процессор", "Память", "Диск", "Резервная копия")
+
+def _health_rows(raw, now):
+    """Only validate a precomputed synthetic snapshot. Never call a collector."""
+    empty = ("Нет данных", None, ())
+    try:
+        s = infra_health.validate_snapshot(raw, now)
+    except (ValueError, TypeError):
+        return empty
+    age = now - s.observed_at
+    if s.freshness == "stale":
+        return "Данные устарели", age, ()
+    states = {"ok": "Работает", "degraded": "Требуется внимание",
+              "unknown": None, "unavailable": "Недоступно"}
+    names = {"web": "Сайт", "account": "Кабинет", "database": "База данных",
+             "mail": "Почта", "updates": "Обновления"}
+    rows = [(names[k], states[v]) for k, v in s.services]
+    for label, pct in (("Память", s.memory_pct), ("Диск", s.disk_pct)):
+        rows.append((label, None if pct is None else f"{pct} %"))
+    rows.append(("Резервная копия", {"ok": "Создана", "failed": "Ошибка",
+                                     "unknown": None}[s.backup_state]))
+    rows.append(("Процессор", None))
+    if not any(value for _, value in rows):
+        return empty
+    return "Наблюдение", age, rows
 
 
 OPERATOR = sha256(BINDING.encode()).hexdigest()
@@ -48,7 +71,7 @@ class Form:
 
 
 def create_fixture(*, grants=(), owner=False, infra=None, draft_db=None,
-                   draft_grants=(), clock=lambda: NOW):
+                   draft_grants=(), clock=lambda: NOW, health_snapshot=None):
     """Inputs come exclusively from the test harness, never the request."""
     app = Flask(__name__, template_folder=".", static_folder=None)
     app.config["MAX_CONTENT_LENGTH"] = 32768
@@ -67,8 +90,7 @@ def create_fixture(*, grants=(), owner=False, infra=None, draft_db=None,
         return token
 
     rows = navigation(enabled=True, operator_binding=BINDING, grants=grants,
-                      observations=(Observation("product", "attention", NOW),
-                                    Observation("infrastructure", "unavailable", NOW)),
+                      observations=(Observation("product", "attention", NOW),),
                       now=NOW)
     allowed = {domain: LABELS[state] for domain, _, state, _ in rows or ()
                if state != "locked"}
@@ -119,8 +141,19 @@ def create_fixture(*, grants=(), owner=False, infra=None, draft_db=None,
     def console(number=None):
         if not allowed or request.query_string:
             abort(404)
-        common = dict(allowed=allowed, product=PRODUCT, resources=RESOURCES, fields=FIELDS)
-        if "website" not in allowed:
+        visible = allowed.copy()
+        health = None
+        if "infrastructure" in visible:
+            now = clock()
+            expires = next(g.expires_at for g in grants if g.domain == "infrastructure")
+            if type(now) is int and NOW <= now < expires:
+                health = _health_rows(health_snapshot, now)
+            else:
+                visible.pop("infrastructure")
+        if not visible:
+            abort(404)
+        common = dict(allowed=visible, product=PRODUCT, health=health, fields=FIELDS)
+        if "website" not in visible:
             if number is not None or request.method == "POST":
                 abort(404)
             return render_template("console.html", **common)

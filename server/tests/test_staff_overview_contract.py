@@ -71,6 +71,17 @@ class StaffOverviewTests(unittest.TestCase):
         self.assertEqual(self.staff.dashboard_summary(OWNER,"2025-12")["confirmed_unrefunded_payments"],0)
         self.assertIn("0 ₽",self.get("/staff?month=2025-12").text)
 
+    def test_scope_notice_for_both_empty_and_nonempty_months(self):
+        self.financial_rows()
+        for month, amount in (("2025-12","0 ₽"), ("2026-01","2 000 ₽")):
+            with self.subTest(month=month):
+                page = self.get("/staff?month="+month).text
+                tile = re.search(r'data-tone="accent">(.*?)</div>', page, re.S)[1]
+                self.assertIn(amount, tile)
+                self.assertIn("По доступному проверенному журналу", tile)
+                self.assertIn("Платежи с любым возвратом исключены полностью", tile)
+                self.assertIn("нулевую выручку", tile)
+
     def mixed_page(self):
         self.financial_rows()
         with patch.object(self.staff, "_tochka_credited_sql", return_value=CREDIT):
