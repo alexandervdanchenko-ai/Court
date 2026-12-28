@@ -144,7 +144,7 @@ if(!csrf){
     if(before){params.set("before_at",before.before_at);params.set("before_seq",String(before.before_seq));}
     const data=await api("payments?"+params.toString());
     const list=get("recent-payments");list.replaceChildren();
-    if(!data.payments.length)row(list,"Нет записей в исторической ленте ЮKassa.");
+    if(!data.payments.length)row(list,"В истории платежей пока нет записей.");
     for(const payment of data.payments){
       const li=document.createElement("li"),title=document.createElement("strong"),status=document.createElement("p"),lease=document.createElement("p");
       title.textContent=time(payment.event_at)+" · "+payment.email+" · "+payment.amount+" ₽";

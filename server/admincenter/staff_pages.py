@@ -6,6 +6,14 @@ import re
 from .staff import cookie_token, csrf_for
 from .admin_observation_views import product_release_panel
 
+def _decimal_rub(value):
+    """Format the exact decimal string returned by Staff.dashboard_summary."""
+    if type(value) is str and re.fullmatch(r"(?:0|[1-9][0-9]{0,18})\.[0-9]{2}", value):
+        whole, fraction = value.split(".")
+        return f"{int(whole):,}".replace(",", " ") + "," + fraction
+    return None
+
+
 _TEMPLATE = """<!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CourtMonitor | Поддержка</title>
@@ -33,11 +41,14 @@ _TEMPLATE = """<!doctype html>
 {% if owner %}
 {% macro metric(key, label, note, tone='neutral', money=false) %}
 <div class="staff-metric" data-tone="{{ tone }}"><span class="metric-label">{{ label }}</span>
+{% set decimal_amount = decimal_rub(summary.get(key)) if money and summary is mapping else none %}
 {% if money and summary is mapping and summary.get('confirmed_unrefunded_minor') is integer and summary.get('confirmed_unrefunded_minor') >= 0 %}
 {% set minor = summary.get('confirmed_unrefunded_minor') %}
 <strong class="metric-value">{{ '{:,}'.format(minor // 100).replace(',', ' ') }}{% if minor % 100 %},{{ '%02d'|format(minor % 100) }}{% endif %} ₽</strong>
 {% elif summary is mapping and summary.get(key) is integer and summary.get(key) >= 0 %}
 <strong class="metric-value">{{ '{:,}'.format(summary.get(key)).replace(',', ' ') }}{% if money %} ₽{% endif %}</strong>
+{% elif decimal_amount %}
+<strong class="metric-value">{{ decimal_amount }} ₽</strong>
 {% else %}<strong class="metric-missing">Нет сводки</strong>{% endif %}
 <span class="metric-note">{{ note }}</span></div>
 {% endmacro %}
@@ -45,11 +56,11 @@ _TEMPLATE = """<!doctype html>
 {{ metric('total_accounts', 'Пользователи', 'Все личные аккаунты') }}
 {{ metric('active_subscription', 'Платный доступ', 'Действующий доступ по журналу лицензий', 'positive') }}
 {{ metric('expired', 'Истекли', 'Срок доступа закончился', 'attention') }}
-{{ metric('confirmed_unrefunded_rub', 'ЮKassa: зачислено', 'Исторические записи без возвратов за месяц', 'accent', true) }}
+{{ metric('confirmed_unrefunded_rub', 'Зачисления без возвратов', 'За выбранный месяц по времени UTC', 'accent', true) }}
 {{ metric('open_reports', 'Обращения', 'Нерешённые отчёты') }}
 </div>
 {% if summary is mapping %}
-<p class="staff-summary-note">Пробный срок: {{ summary.get('trial', 'нет сводки') }} · Бессрочный доступ владельца: {{ summary.get('owner_complimentary', 'нет сводки') }} · Доступ не подтверждён: {{ summary.get('unavailable', 'нет сводки') }} · Заблокированы: {{ summary.get('blocked', 'нет сводки') }} · Сверка: {{ summary.get('review', 'нет сводки') }}. Поступления относятся только к историческим записям ЮKassa без возвратов; не оборот и не чистая прибыль; кассовый чек не подтверждается. Данные Точки в этой сводке не подключены.</p>
+<p class="staff-summary-note">Пробный срок: {{ summary.get('trial', 'нет сводки') }} · Бессрочный доступ владельца: {{ summary.get('owner_complimentary', 'нет сводки') }} · Доступ не подтверждён: {{ summary.get('unavailable', 'нет сводки') }} · Заблокированы: {{ summary.get('blocked', 'нет сводки') }} · Сверка: {{ summary.get('review', 'нет сводки') }}. В сумму входят подтверждённые зачисления без возвратов за выбранный месяц. Сумма не учитывает комиссии и налоги и не подтверждает выдачу кассового чека.</p>
 {% else %}<p class="staff-summary-note">Сводные показатели пока недоступны. Списки ниже работают независимо.</p>{% endif %}
 {% else %}<p class="staff-summary-note">Выберите пользователя или импортируйте отчёт. Общие финансовые показатели доступны только владельцу.</p>{% endif %}
 </section>
@@ -100,8 +111,8 @@ _TEMPLATE = """<!doctype html>
 </div>
 {% if owner %}
 <section class="card staff-section" id="recent-payments-panel" aria-labelledby="payments-title">
-<div class="section-title"><div><p class="eyebrow">Платежи</p><h2 id="payments-title">История платежей ЮKassa</h2></div><button type="button" class="secondary" id="refresh-payments">Обновить</button></div>
-<p>Историческая лента ЮKassa, не отчёт по Точке. Время зачисления берётся из платёжного журнала; повторная проверка не считается новым поступлением. Кассовый чек здесь не подтверждается. Состояние доступа и разрешения ПК показывается на текущий момент.</p>
+<div class="section-title"><div><p class="eyebrow">Платежи</p><h2 id="payments-title">История платежей</h2></div><button type="button" class="secondary" id="refresh-payments">Обновить</button></div>
+<p>Время зачисления берётся из платёжного журнала. Повторная проверка не считается новым поступлением. Кассовый чек здесь не подтверждается. Состояние доступа и разрешения ПК показывается на текущий момент.</p>
 <p>После подтверждённого зачисления программа выдаёт подписанное разрешение при подключении ПК. Его формирование сервером не подтверждает, что ПК уже получил ответ.</p>
 
 <ul id="recent-payments" aria-label="Последние платежи"></ul>
@@ -168,7 +179,7 @@ def register_staff_pages(app):
                     except (ValueError, PermissionError):
                         status=400
         release_panel=product_release_panel(user,stage=app.config.get("COURTMON_STAFF_STAGE"),projection=app.config.get("COURTMON_PRODUCT_RELEASE_PROJECTION"),now=app.config["STAFF"].now()) if owner and status==200 else None
-        response=make_response(render_template_string(_TEMPLATE,csrf=csrf,owner=owner,release_panel=release_panel,
+        response=make_response(render_template_string(_TEMPLATE,decimal_rub=_decimal_rub,csrf=csrf,owner=owner,release_panel=release_panel,
                                                        summary=summary,summary_error=status==400,
                                                        read_only=app.config.get("COURTMON_STAFF_STAGE")=="read-only"),status)
         response.headers.update({
