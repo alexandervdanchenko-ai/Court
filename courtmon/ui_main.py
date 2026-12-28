@@ -524,6 +524,29 @@ class CasesTab(QWidget):
             "Заявлено к взысканию — по исковым требованиям; средний заработок и проценты по ст. 236 ТК РФ — "
             "по сегодняшний день.\nЗначок калькулятора — калькуляторы ст. 236 ТК РФ и рабочих дней (Ctrl+L)")
 
+    def _roll_deadline_labels(self):
+        """Refresh local captions only. The existing service timer also resumes after sleep."""
+        today = datetime.now().date()
+        if today == self._deadline_label_day:
+            return
+        from . import deadlines as DL
+        columns = {spec[0]: i for i, spec in enumerate(COLUMNS)}
+        role = Qt.ItemDataRole.AccessibleDescriptionRole
+        for row in range(self.table.rowCount()):
+            state = self.table.item(row, columns["state"])
+            if state is None or not state.data(role):
+                continue
+            due = self._desktop._near.get(state.data(Qt.UserRole))
+            item = self.table.item(row, columns["deadline"])
+            if not due or item is None:
+                continue
+            days = DL.days_left(due["due_date"], today=today)
+            state.setData(role, _deadline_caption(item.text().partition(" ")[0], days))
+            item.setToolTip(f"{due['title']}: {DL.left_text(days)}\n{due['basis'] or ''}")
+        self._deadline_label_day = today
+        self._desktop.queue()  # Refit wrapped captions even if the viewport width did not change.
+        self.table.viewport().update()
+
     def refresh(self):
         from . import resources as R
         with R.timed("Обновление реестра дел", slow=1.0):
@@ -2429,7 +2452,9 @@ class MainWindow(QMainWindow):
                         *(group.layout() for group in self.cases_tab.responsive_filters.groups))
             wrap_rows(self, preserve=preserve)
             from .ui_desktop_abc import Desktop
+            self.cases_tab._deadline_label_day = datetime.now().date()
             self.desktop_abc = Desktop(self)
+            self.svc.timer.timeout.connect(self.cases_tab._roll_deadline_labels)
         else:
             wrap_rows(self)
         fit_to_screen(self, 1300, 780, 0.96, 0.92)
