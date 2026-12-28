@@ -3,7 +3,20 @@ function invalidate() {
   draft.querySelector("[value=save]")?.remove();
   const snapshot = document.querySelector("#snapshot");
   if (snapshot) snapshot.remove();
-  document.querySelector("#notice").textContent = "Текст изменён. Обновите предпросмотр.";
+  const message = "Текст изменён. Обновите предпросмотр.";
+  const summary = document.querySelector("#error-summary");
+  if (summary) {
+    for (const field of draft.querySelectorAll('textarea[aria-invalid="true"]')) {
+      if (field.value === field.defaultValue) continue;
+      field.removeAttribute("aria-invalid");
+      const hint = document.getElementById(field.getAttribute("aria-describedby"));
+      hint.setAttribute("role", "status");
+      hint.textContent = "Проверка устарела. Обновите предпросмотр.";
+      summary.querySelector(`a[href="#${field.id}"]`).remove();
+    }
+    if (!summary.querySelector("a")) summary.querySelector("p").textContent = message;
+  }
+  document.querySelector("#notice").textContent = message;
 }
 draft.addEventListener("input", invalidate);
 window.addEventListener("pageshow", () => {

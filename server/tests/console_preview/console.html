@@ -27,6 +27,7 @@
 {% if 'product' in allowed %}
 <section tabindex="-1" id="product">
 <h2>CourtMonitor <small>{{ allowed.product }}</small></h2>
+<p>Действия в демонстрации недоступны.</p>
 <table aria-label="Состояние продукта">
 <thead><tr><th>Раздел</th><th>Объект</th><th>Состояние</th><th>Действие отключено</th></tr></thead>
 <tbody>{% for name, detail, state, action in product %}
@@ -44,7 +45,7 @@
 <dl>{% for name, value in indicators %}<div><dt>{{ name }}</dt><dd>{{ value or 'Нет данных' }}</dd></div>{% endfor %}</dl>
 {% elif age is not none %}<p>Текущее состояние не подтверждено.</p>
 {% else %}<p>Нет доступных показателей для просмотра.</p>{% endif %}
-<p>{% if not indicators %}Процессор не входит в снимок. {% endif %}Сбор показателей отключён.</p>
+<p>Процессор не входит в снимок. Сбор показателей отключён.</p>
 <button type="button" disabled>Создать копию</button>
 <button type="button" disabled>Проверить восстановление</button>
 </section>
@@ -52,6 +53,14 @@
 {% if 'website' in allowed %}
 <section tabindex="-1" id="website">
 <h2>Сайт <small>Без публикации</small></h2>
+{% if errors %}
+<div id="error-summary">
+<p role="status">Исправьте ошибки в полях</p>
+{% for key, label in fields.items() if key in errors %}
+<a class="jump" href="#{{ key }}">{{ label }}</a>
+{% endfor %}
+</div>
+{% endif %}
 {% if stored %}
 <p>Отдельная тестовая база. Используйте только вымышленные тексты.</p>
 <div class="versions">
