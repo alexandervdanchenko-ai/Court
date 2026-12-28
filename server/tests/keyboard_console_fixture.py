@@ -105,6 +105,91 @@ def edit(p, title):
     assert p.locator("h4").inner_text() == title
 
 
+CAPACITY = "/fixture/capacity"
+
+
+# Only the two canonical GET targets exercised here may reach the test client.
+RECALC = CAPACITY + "?users=1000&hours=168&reserve=40"
+
+
+def capacity_request(route, client, log):
+    request = route.request
+    if (request.method != "GET" or not request.is_navigation_request()
+            or request.url not in (ORIGIN + CAPACITY, ORIGIN + RECALC)):
+        route.abort()
+        raise AssertionError("Unexpected request during calculator test")
+    target = request.url[len(ORIGIN):]
+    response = client.get(target, base_url=ORIGIN)
+    log.append((request.method, target, response.status_code))
+    route.fulfill(status=response.status_code, headers=dict(response.headers), body=response.data)
+
+
+def recalculate(calc):
+    def selected():
+        return {key: calc.locator(f"select[name={key}]").input_value()
+                for key in ("users", "hours", "reserve")}
+
+    assert selected() == {"users": "10000", "hours": "24", "reserve": "30"}
+    calc.locator("select[name=users]").focus()
+    for key in ("ArrowUp", "Tab", "End", "Tab", "End", "Tab"):
+        calc.keyboard.press(key)
+    assert calc.locator("button[type=submit]:focus").inner_text() == "Пересчитать"
+    calc.keyboard.press("Enter")
+    calc.wait_for_url(ORIGIN + RECALC + "#result")
+    assert selected() == {"users": "1000", "hours": "168", "reserve": "40"}
+    assert calc.locator("#result h2").inner_text() == "Бюджет раздачи 60 Мбит/с"
+    cards = calc.locator("#result article")
+    assert cards.count() == 2
+    # For 1000 downloads, ceil(bits / 604800) bps and ceil(bits / 60000000) s.
+    for package, volume, rate, seconds in (
+        ("ZIP", "71 201 571 000", "0,9418", 9494),
+        ("EXE", "120 086 875 000", "1,5885", 16012),
+    ):
+        card = cards.filter(has_text=package)
+        assert card.get_by_text(f"Всего {volume} Б", exact=True).count() == 1
+        assert card.locator("strong").inner_text() == f"≈ {rate} Мбит/с"
+        assert card.locator("b").inner_text() == "В пределах бюджета"
+        assert card.locator("p").last.inner_text().endswith(f" минимум {seconds} с.")
+
+
+def check_calculator(p, client, db, log):
+    def draft():
+        return (p.url, p.locator("textarea").evaluate_all("els => els.map(e => e.value)"),
+                p.locator("#snapshot code").inner_text(),
+                p.locator("input[name=csrf]").input_value(), db.total_changes)
+
+    def respond(route):
+        capacity_request(route, client, log)
+
+    before, offset = draft(), len(log)
+    assert before[1][0] == "Календарь заседаний" and len(before[2]) == 64 and before[3]
+    press(p, "Shift+Tab", CAPACITY)
+    ctx = p.context
+    # Intercept the first navigation before the popup has a per-page CDP session.
+    ctx.route("**/*", respond)
+    calc = None
+    try:
+        with ctx.expect_page() as opened:
+            p.keyboard.press("Enter")
+        calc = opened.value
+        calc.wait_for_url(ORIGIN + CAPACITY)
+        assert calc.locator("h1").inner_text() == "Нагрузка при обновлении Windows"
+        assert calc.evaluate("window.opener === null")
+        assert draft() == before
+        recalculate(calc)
+        assert draft() == before
+    finally:
+        ctx.unroute("**/*", respond)
+        if calc is not None:
+            calc.close()
+    p.bring_to_front()
+    assert focus(p)[0] == CAPACITY
+    press(p, "Shift+Tab", "#website")
+    press(p, "Enter", "website")
+    assert draft() == before
+    assert log[offset:] == [("GET", CAPACITY, 200), ("GET", RECALC, 200)], log[offset:]
+
+
 def commit(p, n, log):
     if n > 1:
         tab(p, "#title")
@@ -134,11 +219,14 @@ def scenario(browser, db, width, height, scale, scheme, out):
     tab(p, "#main", "#product", "#row1", "#row2", "#row3", "#row4", "#infrastructure", "#website")
     if width == 1440 and scheme == "light":
         p.screenshot(path=out/"after-nav.png",scale="css")
+    tab(p, CAPACITY)
+    press(p, "Shift+Tab", "#website")
     press(p, "Shift+Tab", "#infrastructure")
     tab(p, "#website")
     press(p, "Enter", "website")
     tab(p, "title")
     edit(p, "Календарь заседаний")
+    check_calculator(p, client, db, log)
     commit(p, 1, log)
     other = open_page(ctx,client,log)
     tab(other, "#main")

@@ -24,6 +24,18 @@ class CapacityUI(unittest.TestCase):
                        "Превышение бюджета", "В пределах бюджета"):
             self.assertIn(marker, page.text)
 
+    def test_build_provenance(self):
+        page = demo().test_client().get(PATH)
+        self.assertIn("разные сборки", page.text)
+        cards = re.findall("<article>(.*?)</article>", page.text, re.S)
+        self.assertEqual(len(cards), 2)
+        for card, expected, other in ((cards[0], "ZIP · 71 201 571 Б", "b65217"),
+                                      (cards[1], "EXE · 120 086 875 Б", "b65218")):
+            self.assertIn(expected, card)
+            self.assertNotIn(other, card)
+        self.assertIn("Синтетическая сборка b65218", cards[0])
+        self.assertIn("Публичная сборка b65217", cards[1])
+
     def test_all_choices(self):
         c = demo().test_client()
         for users, hours, reserve in product((5, 10, 100, 1000, 10000), (24, 168), (20, 30, 40)):
