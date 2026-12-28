@@ -12,9 +12,11 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
+import android.widget.ArrayAdapter
 import android.widget.BaseAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.RadioButton
@@ -55,7 +57,10 @@ class CommercialReaderActivity : Activity() {
     private lateinit var disconnect: Button
     private lateinit var status: TextView
     private lateinit var rows: ListView
-    private lateinit var modes: RadioGroup
+    private lateinit var modes: FrameLayout
+    private lateinit var modeTabs: RadioGroup
+    private lateinit var modeButton: Button
+    private val periodLabels = listOf("Дела", "День", "Неделя", "Месяц")
     private lateinit var dateBar: LinearLayout
     private lateinit var dateLabel: TextView
     private lateinit var summary: TextView
@@ -109,12 +114,12 @@ class CommercialReaderActivity : Activity() {
             isSaveEnabled = false
         }
         layout.addView(status)
-        modes = RadioGroup(this).apply {
+        modeTabs = RadioGroup(this).apply {
             orientation = RadioGroup.HORIZONTAL
             isSaveEnabled = false
         }
-        val periodLabels = listOf("Дела", "День", "Неделя", "Месяц")
-        val tabs = CommercialAgendaPeriod.values().mapIndexed { index, mode ->
+        val periods = CommercialAgendaPeriod.values()
+        val tabs = periods.mapIndexed { index, mode ->
             RadioButton(this).apply {
                 id = View.generateViewId()
                 text = periodLabels[index]
@@ -122,15 +127,35 @@ class CommercialReaderActivity : Activity() {
                 minHeight = dp(48)
                 isSaveEnabled = false
                 contentDescription = periodLabels[index]
-                setOnClickListener {
-                    if (!viewAdmitted()) return@setOnClickListener
-                    period = mode
-                    render()
-                }
-                modes.addView(this, RadioGroup.LayoutParams(0, -2, 1f))
+                setOnClickListener { selectPeriod(mode) }
+                modeTabs.addView(this, RadioGroup.LayoutParams(0, -2, 1f))
             }
         }
-        modes.check(tabs.first().id)
+        modeButton = Button(this).apply {
+            isSaveEnabled = false
+            isAllCaps = false
+            setSingleLine(false)
+            ellipsize = null
+            textSize = 14f
+            minHeight = dp(48)
+            setOnClickListener { showPeriods() }
+        }
+        syncPeriodControls()
+        // Each weighted tab must fit the widest label including its radio indicator.
+        val tabWidth = tabs.maxOf {
+            it.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+            maxOf(dp(48), it.measuredWidth)
+        }
+        modes = object : FrameLayout(this) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val compact = View.MeasureSpec.getSize(widthMeasureSpec) < tabWidth * tabs.size
+                modeTabs.visibility = if (compact) View.GONE else View.VISIBLE
+                modeButton.visibility = if (compact) View.VISIBLE else View.GONE
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            }
+        }
+        modes.addView(modeTabs, -1, -2)
+        modes.addView(modeButton, -1, -2)
         layout.addView(modes)
         dateBar = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; isSaveEnabled = false }
         val previous = Button(this).apply {
@@ -279,6 +304,45 @@ class CommercialReaderActivity : Activity() {
             case.instance.ifBlank { unspecified }, whenText)
     }
 
+    private fun syncPeriodControls() {
+        modeTabs.check(modeTabs.getChildAt(period.ordinal).id)
+        val label = "Режим: ${periodLabels[period.ordinal]}"
+        modeButton.text = "$label\u00a0▾"
+        modeButton.contentDescription = label
+    }
+
+    private fun selectPeriod(mode: CommercialAgendaPeriod) {
+        if (!viewAdmitted() || period == mode) return
+        period = mode
+        syncPeriodControls()
+        render()
+    }
+
+    private fun showPeriods() {
+        if (!viewAdmitted()) return
+        val builder = AlertDialog.Builder(this)
+        val choices = object : ArrayAdapter<String>(builder.context,
+            android.R.layout.simple_list_item_single_choice, periodLabels) {
+            override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
+                return (super.getView(position, convertView, parent) as TextView).apply {
+                    layoutParams?.height = ViewGroup.LayoutParams.WRAP_CONTENT
+                    setSingleLine(false)
+                    ellipsize = null
+                    minHeight = dp(48)
+                }
+            }
+        }
+        detail?.dismiss()
+        detail = builder.setTitle("Режим")
+            .setSingleChoiceItems(choices, period.ordinal) { dialog, index ->
+                dialog.dismiss()
+                selectPeriod(CommercialAgendaPeriod.values()[index])
+            }.create().also { dialog ->
+                dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                dialog.show()
+            }
+    }
+
     private fun periodLabel(): String {
         val format = DateTimeFormatter.ofPattern("dd.MM.uuuu", Locale.ROOT)
         return when (period) {
@@ -325,7 +389,7 @@ class CommercialReaderActivity : Activity() {
         hideRows()
         period = CommercialAgendaPeriod.CASES
         anchor = CommercialPublicAgenda.referenceDate(Instant.now())
-        modes.check(modes.getChildAt(0).id)
+        syncPeriodControls()
         input.text.clear()
         setButtons(false)
     }
