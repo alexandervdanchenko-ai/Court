@@ -178,6 +178,7 @@ class PersonalEventDialog(QDialog):
         outer=QVBoxLayout(self)
         scroll=QScrollArea()
         scroll.setWidgetResizable(True)
+        self._form_scroll=scroll
         pane=QWidget()
         form=QFormLayout(pane)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.ExpandingFieldsGrow)
@@ -306,6 +307,12 @@ class PersonalEventDialog(QDialog):
                 "Invalid reminder offsets":"До 8 напоминаний, каждое от 0 до 43 200 минут.",
                 "Undated record cannot have reminders":"Для напоминания назначьте дату.",
             }
+            if str(ex) == "Invalid calendar text" and not self.title_edit.text().strip():
+                self.error.setText("Введите название записи.")
+                self.title_edit.setFocus(Qt.FocusReason.OtherFocusReason)
+                self.title_edit.selectAll()
+                self._form_scroll.ensureWidgetVisible(self.title_edit)
+                return
             self.error.setText(messages.get(str(ex),str(ex)))
             return
         super().accept()
