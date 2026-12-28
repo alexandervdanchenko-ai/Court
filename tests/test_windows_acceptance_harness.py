@@ -59,10 +59,14 @@ def test_collection_checks_exact_required_nodes_and_parameter_count():
 
 def test_full_gate_collection_orders_required_once(monkeypatch):
     monkeypatch.setenv("COURTMON_ACCEPTANCE_FULL","1")
-    nodes=[SimpleNamespace(nodeid=f"tests/{m}.py::{n}[{i}]")
-           for m,names in report.REQUIRED.items() for n in names
-           for i in (("preview","draft") if (m,n)==report._SHARED_WINDOW
-                     else range(report.MIN_INSTANCES.get((m,n),1)))]
+    nodes=[]
+    for m,names in report.REQUIRED.items():
+        for n in names:
+            count=report.MIN_INSTANCES.get((m,n),1)
+            suffixes=report._EXACT_SUFFIXES.get((m,n),[""] if count==1 else [f"[{i}]" for i in range(count)])
+            nodes.extend(SimpleNamespace(nodeid=f"tests/{m}.py::{n}{s}") for s in suffixes)
+    assert sum(map(len,report.REQUIRED.values()))==78
+    assert len(nodes)==91
     unrelated=SimpleNamespace(nodeid="tests/test_other.py::test_misc")
     items=[unrelated,*nodes]
     report.pytest_collection_modifyitems(None,items)
@@ -423,3 +427,43 @@ def test_required_module_in_namespace_is_not_evidence(classname):
     result=report.check_required(root,{"test_browser":("test_local",)})
     assert not result["passed"]
     assert result["required"]==[{"test":"test_browser::test_local","status":"MISSING","instances":0}]
+
+
+@pytest.mark.parametrize("module,name,labels", [
+    ("test_client_directory_conflict_notice","test_conflict_notice_only_for_discarded_edit",
+     ["[dirty]","[untouched]","[undo]","[cancelled]","[revoked]"]),
+    ("test_native_registration_integration_v2","test_native_register_reset_use_real_v2_contract",[""]),
+    ("test_client_directory_shared_restart","test_shared_edit_revokes_other_role_window",["[preview]","[draft]"]),
+])
+@pytest.mark.parametrize("variant,status", [
+    ("reverse","PASS"), ("missing","MISSING"), ("duplicate","MISSING"),
+    ("extra","MISSING"), ("unknown","MISSING"), ("class","MISSING"),
+    ("failure","FAILED"), ("error","FAILED"), ("skipped","SKIPPED"),
+])
+def test_required_exact_instances(module,name,labels,variant,status):
+    assert name in report.REQUIRED[module]
+    assert report.MIN_INSTANCES.get((module,name),1)==len(labels)
+    required={module:(name,)}
+    suffixes=list(reversed(labels))
+    if variant=="missing":
+        suffixes.pop()
+    elif variant=="duplicate":
+        suffixes.append(labels[0])
+    elif variant=="extra":
+        suffixes.append("[private]")
+    elif variant=="unknown":
+        suffixes[0]="[private]"
+    root=ET.Element("testsuite")
+    nodes=[]
+    for suffix in suffixes:
+        cls=".Unrelated" if variant=="class" else ""
+        case=ET.SubElement(root,"testcase",classname="tests."+module+cls,name=name+suffix)
+        nodes.append(f"tests/{module}.py::"+("Unrelated::" if cls else "")+name+suffix)
+    if variant in ("failure","error","skipped"):
+        ET.SubElement(case,variant).text="private"
+    result=report.check_required(root,required)
+    assert result["required"][0]["status"]==status
+    assert result["passed"]==(status=="PASS") and "private" not in repr(result)
+    assert report.missing_collected(nodes,required)==([module+"::"+name] if status=="MISSING" else [])
+    if module=="test_native_registration_integration_v2":
+        assert result["v2_fixture_requirement"]["separate_source_evidence_required"] is True

@@ -110,37 +110,47 @@ def _validate(conn):
         _fail()
 
 def _validate_dormant_triggers(conn):
-    # Database._migrate_all installs legacy synchronization triggers even in a
-    # fresh commercial profile. They must be exact and dormant, not removed.
+    # Reject local overrides before reading the installed schema.
+    if conn.execute("SELECT 1 FROM sqlite_temp_master WHERE type IN ('trigger','table','view')").fetchone():
+        _fail()
     actual = dict(conn.execute("SELECT name,sql FROM sqlite_master WHERE type='trigger'"))
     has_flags = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sync_flags'").fetchone()
     if not has_flags:
-        if actual:
+        # Only the original minimal staging layout has no sync or ICS schema.
+        minimal = dict(COLUMNS, settings=["key", "value"], license_state=["id", "blob"],
+                       personal_active_ops=["id"])
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if actual or tables != set(minimal) or conn.execute("SELECT 1 FROM sqlite_master WHERE type='view'").fetchone():
             _fail()
+        for table, columns in minimal.items():
+            if [r[1] for r in conn.execute(f'PRAGMA table_xinfo("{table}")')] != columns:
+                _fail()
         return
     if conn.execute("SELECT 1 FROM sync_flags WHERE k IS NULL OR k <> 'sig'").fetchone():
         _fail()
     for table in ("sync_outbox", "sync_pending", "sync_meta", "sync_peers", "sync_conflicts"):
         if conn.execute(f'SELECT 1 FROM "{table}" LIMIT 1').fetchone():
             _fail()
-    # Generate the canonical SQL from the installed sync implementation, using
-    # ONLY column identifiers from the trusted destination shape. No user SQL
-    # or source rows are executed in the ephemeral comparison database.
-    from . import sync
-    import re
-    shadow = sqlite3.connect(":memory:")
+    # Reproduce the fresh installed schema independently of both files.
+    # Database._migrate_all runs telegram_ics_scope.install and sync.install
+    # on this empty in-memory DB. Never replay SQL from either file.
+    from . import sync, telegram_ics_scope
+    from .db import Database
+    shadow = Database(":memory:").conn
     try:
-        shadow.executescript(sync.LOCAL_SCHEMA)
         for table in sync.TABLES:
-            cols = [row[1] for row in conn.execute(f'PRAGMA table_info("{table}")')]
-            if not cols or any(not re.fullmatch(r"[a-zA-Z_][a-zA-Z0-9_]*", c) for c in cols):
+            if sync._cols(conn, table) != sync._cols(shadow, table):
                 _fail()
-            shadow.execute(f'CREATE TABLE "{table}" (' + ",".join('"' + c + '" TEXT' for c in cols) + ")")
-        sync._install_triggers(shadow)
+        scope_sql = "SELECT sql FROM sqlite_master WHERE type='table' AND name=?"
+        args = (telegram_ics_scope.TABLE,)
+        scope = conn.execute(scope_sql, args).fetchone()
+        if not scope or scope[0] != shadow.execute(scope_sql, args).fetchone()[0]:
+            _fail()
         expected = dict(shadow.execute("SELECT name,sql FROM sqlite_master WHERE type='trigger'"))
         expected_sig = shadow.execute("SELECT v FROM sync_flags WHERE k='sig'").fetchone()
         actual_sig = conn.execute("SELECT v FROM sync_flags WHERE k='sig'").fetchone()
-        if actual != expected or not actual_sig or not expected_sig or actual_sig[0] != expected_sig[0]:
+        if (len(expected) != 81 + 9 or actual != expected or not actual_sig
+                or not expected_sig or actual_sig[0] != expected_sig[0]):
             _fail()
     finally:
         shadow.close()
@@ -225,12 +235,15 @@ def stage_transfer(source_snapshot, source_docs, db, staging_home, approved_file
             _fail()
         # Destination schema is trusted installed client, not SQL from source.
         _authorize(db,owner_email)
+        # Admission itself writes personal_active_ops. Check before that write
+        # as well as under the import transaction and before committing.
+        _validate_dormant_triggers(db.conn)
         with license.paid_operation(db):
             con=db.conn
             con.execute("BEGIN IMMEDIATE")
             try:
                 _authorize(db,owner_email)
-                # Allow only the installed, disabled canonical synchronization triggers.
+                # Require dormant sync and the installed consent triggers.
                 _validate_dormant_triggers(con)
                 for table in COLUMNS:
                     sc=_columns(ro,table)

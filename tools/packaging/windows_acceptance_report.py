@@ -100,11 +100,20 @@ REQUIRED = {
         "test_mail_unavailable_even_after_consent", "test_direct_exact_ack",
         "test_direct_wrong_echo", "test_local_file_is_explicit_and_unsubmitted"),
     "test_commercial_first_creation": ("test_real_database_first_creation_and_reopen",),
+    "test_client_directory_conflict_notice": ("test_conflict_notice_only_for_discarded_edit",),
+    "test_native_registration_integration_v2": ("test_native_register_reset_use_real_v2_contract",),
 }
 
 
 _SHARED_WINDOW=("test_client_directory_shared_restart","test_shared_edit_revokes_other_role_window")
-MIN_INSTANCES={_SHARED_WINDOW:2,
+_CONFLICT=("test_client_directory_conflict_notice","test_conflict_notice_only_for_discarded_edit")
+_NATIVE_V2=("test_native_registration_integration_v2","test_native_register_reset_use_real_v2_contract")
+_EXACT_SUFFIXES={
+    _SHARED_WINDOW: ("[preview]","[draft]"),
+    _CONFLICT: ("[dirty]","[untouched]","[undo]","[cancelled]","[revoked]"),
+    _NATIVE_V2: ("",),
+}
+MIN_INSTANCES={_SHARED_WINDOW:2, _CONFLICT:5,
                ("test_w5b_browser_idle","test_not_closed_on_form_login_captcha"):6,
                ("test_w5b_browser_idle","test_bridge_idle_respects_user_state"):4}
 
@@ -112,8 +121,9 @@ MIN_INSTANCES={_SHARED_WINDOW:2,
 def _complete(key, instances):
     if len(instances)<MIN_INSTANCES.get(key,1):
         return False
-    if key==_SHARED_WINDOW:
-        return {key[1]+"[preview]",key[1]+"[draft]"}.issubset(instances)
+    if key in _EXACT_SUFFIXES:
+        expected=[key[1]+suffix for suffix in _EXACT_SUFFIXES[key]]
+        return sorted(instances)==sorted(expected)
     return True
 
 
@@ -154,8 +164,17 @@ def check_required(root, required=REQUIRED):
             status=("MISSING" if not _complete((module,name),[case for case,_ in cases]) else "PASS" if all(s=="PASS" for s in statuses)
                     else "FAILED" if "FAILED" in statuses else "SKIPPED")
             rows.append({"test":f"{module}::{name}","status":status,"instances":len(statuses)})
-    return {"scope":"WINDOWS TEST ONLY - automated required cases; no release authorization",
+    result={"scope":"WINDOWS TEST ONLY - automated required cases; no release authorization",
             "passed":all(row["status"]=="PASS" for row in rows),"required":rows}
+    if _NATIVE_V2[1] in required.get(_NATIVE_V2[0],()):
+        # XML identifies the case, but cannot establish which server code ran.
+        result["v2_fixture_requirement"]={
+            "separate_source_evidence_required":True,
+            "fixture":"server/tests/test_public_free_registration.py",
+            "commit":"2d69f8908faa2b8226b58b53f7be9629a2b712a5",
+            "tree":"2ceb1184f2659eff3d6bdf9ca4653ff3da8feb4b",
+        }
+    return result
 
 
 def required_node_key(nodeid, required=REQUIRED):
@@ -165,6 +184,8 @@ def required_node_key(nodeid, required=REQUIRED):
         return None
     module=Path(path).stem
     name=tail.split("[",1)[0].split("::")[-1]
+    if (module,name) in _EXACT_SUFFIXES and "::" in tail.split("[",1)[0]:
+        return None
     return (module,name) if name in required.get(module,()) else None
 
 

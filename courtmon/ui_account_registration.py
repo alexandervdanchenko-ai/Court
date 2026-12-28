@@ -27,6 +27,7 @@ class EmailChallengeDialog(QDialog):
         lay = QVBoxLayout(body)
         lay.setContentsMargins(0, 0, 0, 0)
         scroll = QScrollArea()
+        self._content_scroll = scroll
         scroll.setObjectName("registrationContentScroll")
         scroll.setFrameShape(QFrame.NoFrame)
         scroll.setWidgetResizable(True)
@@ -113,6 +114,13 @@ class EmailChallengeDialog(QDialog):
         self.outcome.setMaximumHeight(6 * self.outcome.fontMetrics().lineSpacing())
         self.outcome.hide()
         outer.addWidget(self.outcome)
+        if purpose == "register":
+            self.policy_hint = QLabel()
+            self.policy_hint.setMinimumWidth(1)
+            self.policy_hint.setMaximumHeight(6 * self.policy_hint.fontMetrics().lineSpacing())
+            self.policy_hint.setWordWrap(True)
+            self.policy_hint.setTextFormat(Qt.PlainText)
+            outer.addWidget(self.policy_hint)
         buttons = QHBoxLayout()
         self.b_complete = QPushButton("Подтвердить почту" if purpose == "register" else "Установить пароль")
         self.b_complete.setAutoDefault(False)
@@ -254,6 +262,7 @@ class EmailChallengeDialog(QDialog):
         self.email.setEnabled(not self._busy)
         policy_ready = self._policy_ready()
         if self.purpose == "register":
+            self.policy_hint.setVisible(self._ordinary() and self._policy is not None and not policy_ready and not self._busy)
             self.owner_invite.setEnabled(not self._busy)
             self.policy_panel.setVisible(self._ordinary())
             # Unavailable policy must block signup, but an empty document pane
@@ -298,12 +307,34 @@ class EmailChallengeDialog(QDialog):
         except Exception:
             self._finished_event(action, False, "Не удалось начать запрос. Повторите позже.")
 
+    def _missing_consent(self):
+        self.status.clear()
+        if self._policy is None:
+            self.policy_hint.setText(ACC._POLICY_REQUIRED)
+            self.policy_hint.show()
+            self.b_policy.setFocus()
+            return
+        for index, check in enumerate(self.policy_checks.values()):
+            if not check.isChecked():
+                self.policy_tabs.setCurrentIndex(index)
+                check.setFocus()
+                self._content_scroll.ensureWidgetVisible(check)
+                return
+
+    def _confirmation_error(self, message):
+        if self._ordinary():
+            self.status.clear()
+            self._set_outcome(message)
+            self.token.setFocus()
+        else:
+            self.status.setText(message)
+
     def send(self):
         if self._closed or self._busy or self._cooldown.isActive():
             return
         self._set_outcome()
         if not self._policy_ready():
-            self.status.setText(ACC._POLICY_REQUIRED)
+            self._missing_consent()
             return
         email = LIC._profile_email(self.email.text())
         if not email:
@@ -323,7 +354,7 @@ class EmailChallengeDialog(QDialog):
             return
         self._set_outcome()
         if not self._policy_ready():
-            self.status.setText(ACC._POLICY_REQUIRED)
+            self._missing_consent()
             return
         if LIC._profile_email(self.email.text()) != self._requested_email:
             self._requested_email = ""
@@ -340,13 +371,13 @@ class EmailChallengeDialog(QDialog):
         # Clear all masked fields before any network call, even on failure.
         self._clear_secrets()
         if not token:
-            self.status.setText("Вставьте код или ссылку из последнего письма CourtMonitor.")
+            self._confirmation_error("Вставьте код или ссылку из последнего письма CourtMonitor.")
             return
         if not ACC.password_valid(password):
-            self.status.setText("Пароль должен содержать 12–128 символов (не более 256 байт).")
+            self._confirmation_error("Пароль должен содержать 12–128 символов (не более 256 байт).")
             return
         if password != repeated:
-            self.status.setText("Пароли не совпадают.")
+            self._confirmation_error("Пароли не совпадают.")
             return
         purpose, policy_args = self._action(), self._policy_arguments()
         self._launch("complete", lambda: ACC.complete_challenge(token, password, purpose, **policy_args))
@@ -357,12 +388,15 @@ class EmailChallengeDialog(QDialog):
         self._busy = False
         if action == "policy":
             if ok and self._show_policy(message):
-                self.status.setText("Примите условия бесплатной регистрации и отдельно подтвердите ознакомление с политикой."
-                                    + (" Затем введите код и пароль." if self._requested_email else " Затем запросите письмо."))
+                self.status.clear()
+                self.policy_hint.setText("Примите условия бесплатной регистрации и отдельно подтвердите ознакомление с политикой."
+                                         + (" Затем введите код и пароль." if self._requested_email else " Затем запросите письмо."))
+                self._controls()
+                self.policy_tabs.tabBar().setFocus()
             else:
                 self._forget_policy()
-                self.status.setText(ACC._POLICY_REQUIRED)
-            self._controls()
+                self._controls()
+                self._missing_consent()
             return
         if self._ordinary() and (action == "send" or (action == "complete" and not ok)):
             self._set_outcome(message)
