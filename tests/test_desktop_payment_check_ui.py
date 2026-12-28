@@ -137,3 +137,36 @@ def test_manual_and_cabinet_return_check_once_on_locked_account(app, monkeypatch
         QCoreApplication.sendPostedEvents(None, QEvent.DeferredDelete)
         app.processEvents()
         db.conn.close()
+
+
+@pytest.mark.parametrize("commercial,reason,expected", [
+    (True, "replaced", "выполнен вход на другом компьютере"),
+    (True, "lease_expired", "Проверьте лицензию через интернет"),
+    (True, "other_install", "для другой установки"),
+    (True, "server_blocked", "Доступ заблокирован сервером"),
+    (True, "expired", "Срок доступа истёк по последнему подписанному разрешению"),
+    (False, "expired", "Оплатите подписку, чтобы продолжить работу"),
+])
+def test_lock_hint_requires_restored_access(app, monkeypatch, commercial, reason, expected):
+    from courtmon import license as lic
+    from courtmon.ui_license import LockDialog
+
+    db = SimpleNamespace(get_setting=lambda key, default="": default)
+    monkeypatch.setattr(lic, "COMMERCIAL_BUILD", commercial)
+    monkeypatch.setattr(lic, "_evaluate", lambda _: (True, reason, None))
+    monkeypatch.setattr(lic, "_secure_account_token", lambda _: "")
+    monkeypatch.setattr(lic, "install_id", lambda _: "synthetic-device")
+    monkeypatch.setattr(lic, "hard_locked", lambda _: True)
+    dialog = LockDialog(db)
+    try:
+        hint = ("Данные, документы и настройки сохранены. После восстановления "
+                "подтверждённого доступа работа продолжится с того же места.")
+        assert expected in dialog.reason.text()
+        assert dialog.reason.text().splitlines()[-1] == hint
+        if commercial:
+            dialog._account_tick()
+            assert expected in dialog.reason.text()
+            assert dialog.reason.text().splitlines()[-1] == hint
+    finally:
+        dialog.close()
+        dialog.deleteLater()

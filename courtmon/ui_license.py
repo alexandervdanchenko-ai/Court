@@ -13,6 +13,9 @@ from PySide6.QtWidgets import (
 
 from . import license as LIC
 
+_LOCK_HINT = ("Данные, документы и настройки сохранены. После восстановления "
+              "подтверждённого доступа работа продолжится с того же места.")
+
 LOCK_MODE_TITLES = {
     "soft": "Мягкая: останавливаются мониторинг, бот и ИИ, просмотр дел остаётся",
     "hard": "Жёсткая: доступ к программе закрывается до оплаты (данные сохраняются)",
@@ -385,7 +388,7 @@ class LockDialog(QDialog):
                 lines.append(f"Фирма: {info['firm']}")
             if info["paid_until"]:
                 lines.append(f"Оплаченный период закончился: {info['paid_until']}")
-        lines.append("Все дела, документы и настройки сохранены — после оплаты работа продолжится с того же места.")
+        lines.append(_LOCK_HINT)
         self.reason = QLabel("\n".join(lines)); self.reason.setWordWrap(True)
         self.reason.setTextFormat(Qt.PlainText)
         self.reason.setProperty("boundedInfo", True)
@@ -466,8 +469,7 @@ class LockDialog(QDialog):
                 self.accept()
         else:
             from .personal_cabinet import summary_text
-            self.reason.setText(summary_text(self.db) +
-                                "\nВсе дела, документы и настройки сохранены на компьютере.")
+            self.reason.setText(summary_text(self.db) + "\n" + _LOCK_HINT)
             self._maybe_release()
 
     def _maybe_release(self):

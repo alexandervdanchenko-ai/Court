@@ -287,6 +287,10 @@ class CaseDialog(QDialog):
             self.primary_button.setShortcut("Ctrl+O")
             self.primary_button.clicked.connect(self._open_primary_folder)
             self.tabs.setCornerWidget(self.primary_button)
+            from . import theme
+            if theme.current() == "courtmonitor_light":
+                # Keep the corner button's top border inside the tab strip.
+                self.tabs.tabBar().setStyleSheet("QTabBar::tab { min-height: 20px; }")
             lay.addWidget(self.tabs)
         else:
             lay.addWidget(scroll)

@@ -175,6 +175,45 @@ db.close()
         self.run_code(DENY)
         self.assertFalse(self.db.exists())
 
+    def test_real_database_first_creation_and_reopen(self):
+        self.run_code(START + """
+from courtmon.db import Database, read_schema, SCHEMA_VERSION, SCHEMA_MIN_READER
+p = paths.db_path()
+assert p == home / s.DB_NAME
+assert s.prepare_gui_database(p) is True
+claimed = p.stat()
+assert claimed.st_size == 0
+db = Database(p, require_existing=True)
+try:
+    assert os.path.samestat(claimed, p.stat())
+    assert read_schema(db.conn) == (SCHEMA_VERSION, SCHEMA_MIN_READER)
+    assert db.conn.execute('SELECT COUNT(*) FROM courts').fetchone()[0] > 0
+    assert db.get_setting('commercial_profile_owner_v1') is None
+    s.finish_gui_database(p)
+    db.conn.execute("INSERT INTO settings(key,value) VALUES('fixture_reopen','kept')")
+    db.conn.commit()
+finally:
+    db.conn.close()
+""")
+        expected = {"schema": 1, "home": str(self.home)}
+        self.assertEqual(json.loads(self.marker.read_bytes()), expected)
+        self.run_code("""
+from courtmon.db import Database, read_schema, SCHEMA_VERSION, SCHEMA_MIN_READER
+home = start()
+p = paths.db_path()
+assert p == home / s.DB_NAME
+assert s.prepare_gui_database(p) is False
+db = Database(p, require_existing=True)
+try:
+    assert read_schema(db.conn) == (SCHEMA_VERSION, SCHEMA_MIN_READER)
+    assert db.get_setting('fixture_reopen') == 'kept'
+    assert db.get_setting('commercial_profile_owner_v1') is None
+    s.finish_gui_database(p)
+finally:
+    db.conn.close()
+""")
+        self.assertEqual(json.loads(self.marker.read_bytes()), expected)
+
     def test_claim_interrupted(self):
         self.run_code(START + "assert s.prepare_gui_database(paths.db_path())")
         self.run_code(DENY)

@@ -108,7 +108,8 @@ class SupportReportDialog(QDialog):
         from .ui_common import FlowLayout
         actions = FlowLayout()
         self.send_button = QPushButton("Отправить на сервер")
-        self.mail_button = QPushButton("Подготовить файл для почты")
+        self.mail_button = QPushButton("Файл для почты недоступен")
+        self.mail_button.setToolTip("В этой версии нельзя подготовить почтовую заявку. Можно сохранить локальный отчёт.")
         self.save_local_button = QPushButton("Сохранить локальный отчёт")
         self.close_button = QPushButton("Закрыть")
         actions.addWidget(self.send_button)
@@ -130,7 +131,6 @@ class SupportReportDialog(QDialog):
         self.save_local_button.clicked.connect(self.save_local_report)
         self.consent.toggled.connect(self._buttons)
         self.send_button.clicked.connect(lambda: self._start(False))
-        self.mail_button.clicked.connect(lambda: self._start(True))
         self.close_button.clicked.connect(self.reject)
         self._buttons()
         from .ui_common import fit_to_screen
@@ -145,7 +145,8 @@ class SupportReportDialog(QDialog):
         self.local_prepare_button.setEnabled(idle and not local)
         self.consent.setEnabled(idle and account)
         self.send_button.setEnabled(idle and account and self.consent.isChecked())
-        self.mail_button.setEnabled(idle and account and self.consent.isChecked())
+        # Consent to direct submission does not establish mail-ticket support.
+        self.mail_button.setEnabled(False)
         self.save_local_button.setEnabled(idle and local)
         self.prepare_button.setVisible(not local)
         self.local_prepare_button.setVisible(not local)
@@ -176,7 +177,8 @@ class SupportReportDialog(QDialog):
             self.prepare_local_report()
             return
         self.payload.setPlainText(self.preview.text)
-        self.status.setText("Проверьте содержание. Пока ничего не отправлено.")
+        self.status.setText("Пока ничего не отправлено. Файл для почты недоступен. "
+                            "Проверьте отчёт перед отправкой на сервер.")
         self._buttons()
 
     def prepare_local_report(self):
@@ -218,6 +220,8 @@ class SupportReportDialog(QDialog):
             self.status.setText("Не удалось сохранить локальный файл. Ничего не отправлено.")
 
     def _start(self, by_mail):
+        if by_mail:
+            return
         if self.worker is not None or not isinstance(self.preview, diag.Preview) or not self.consent.isChecked():
             return
         self.worker = _ReportWorker(self.db.path, self.preview, by_mail, self)

@@ -8,7 +8,17 @@ import pytest
 from courtmon import build_config, product_scope as scope, paths, layout, datamove, docsearch, updater
 
 
-def test_isolated_default_and_environment(tmp_path, monkeypatch):
+@pytest.fixture
+def fresh_selection(monkeypatch):
+    from courtmon import commercial_profile_selection as selection
+
+    monkeypatch.delenv("COURTMON_COMMERCIAL_HOME", raising=False)
+    monkeypatch.setattr(selection, "_pending_fresh", None)
+    monkeypatch.setattr(selection, "_opening", None)
+    return selection
+
+
+def test_isolated_default_and_environment(tmp_path, monkeypatch, fresh_selection):
     docs=tmp_path/"docs"
     monkeypatch.setattr(paths,"documents_dir",lambda: docs)
     monkeypatch.setenv("LOCALAPPDATA",str(tmp_path/"local"))
@@ -24,7 +34,14 @@ def test_isolated_default_and_environment(tmp_path, monkeypatch):
     monkeypatch.setattr(build_config,"COMMERCIAL_BUILD",True)
     own=tmp_path/"local"/"CourtMonitor-commercial"
     assert layout.default_root()==own and datamove.config_dir()==own
-    assert paths.app_dir()==docs/"Мониторинг дел (CourtMonitor Commercial)"
+    home = docs / "Мониторинг дел (CourtMonitor Commercial)"
+    with pytest.raises(fresh_selection.ProfileSelectionError):
+        paths.app_dir()
+    assert not home.exists()
+    assert not fresh_selection.marker_directory().exists()
+    assert not fresh_selection.legacy_pointer().exists()
+    assert fresh_selection.resolve_home(gui_start=True) == home
+    assert paths.app_dir() == home
     assert (personal/"sentinel").read_text()=="leave intact"
     assert docsearch.install_dir().parent==own
     assert docsearch.data_dir()!=tmp_path/"personal-index"
@@ -165,7 +182,7 @@ def test_commercial_home_rejects_directory_alias(isolated_roots):
     assert sentinel.read_bytes() == b"synthetic stable DB: never open or modify"
 
 
-def test_commercial_home_rejects_shared_db_file(isolated_roots):
+def test_commercial_home_rejects_shared_db_file(isolated_roots, fresh_selection):
     import os
     docs, local, personal, sentinel = isolated_roots
     alias = docs / "Мониторинг дел (CourtMonitor Commercial)"
@@ -176,7 +193,16 @@ def test_commercial_home_rejects_shared_db_file(isolated_roots):
         pytest.skip("hardlink unavailable")
     with pytest.raises(paths.ProfilePathError):
         paths.app_dir()
+    with pytest.raises(paths.ProfilePathError):
+        fresh_selection.resolve_home(gui_start=True)
+    assert not fresh_selection.marker_directory().exists()
     (alias / "court_monitor.db").unlink()
+    with pytest.raises(fresh_selection.ProfileSelectionError):
+        paths.app_dir()
+    assert not list(alias.iterdir())
+    assert not fresh_selection.marker_directory().exists()
+    assert not fresh_selection.legacy_pointer().exists()
+    assert fresh_selection.resolve_home(gui_start=True) == alias
     assert paths.app_dir() == alias
     assert sentinel.read_bytes() == b"synthetic stable DB: never open or modify"
 

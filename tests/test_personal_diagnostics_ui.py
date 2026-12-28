@@ -74,24 +74,37 @@ def test_preview_confirmation_retry_and_invalidation(env):
     dlg.close()
 
 
-def test_mail_explicit_save_and_no_email_on_cancel(env, tmp_path, monkeypatch):
+def test_mail_unavailable_even_with_consent(env, tmp_path, monkeypatch):
+    from unittest.mock import Mock
+    from courtmon import ui_personal_diagnostics as ui
+
     app,db,calls=env
     dlg=SupportReportDialog(db)
     dlg.prepare_report()
-    dlg.consent.setChecked(True)
+    assert isinstance(dlg.preview, diag.Preview)
+    preview=dlg.preview
     target=tmp_path/"report.json"
-    monkeypatch.setattr("courtmon.ui_personal_diagnostics.QFileDialog.getSaveFileName",lambda *a: (str(target),"JSON"))
-    dlg._start(True)
-    wait_done(app,dlg)
-    body=json.loads(target.read_text())
-    assert set(body)=={"ticket","report"} and body["report"]==json.loads(dlg.preview.text)
-    assert "a"*43 not in target.read_text()
-    assert calls[-1][0].endswith("mail-ticket")
-    monkeypatch.setattr("courtmon.ui_personal_diagnostics.QFileDialog.getSaveFileName",lambda *a: ("",""))
-    dlg._start(True)
-    wait_done(app,dlg)
-    assert "не отправлено" in dlg.status.text()
-    dlg.close()
+    worker, save, mail, submit = Mock(), Mock(), Mock(), Mock()
+    choose = Mock(return_value=(str(target), "JSON"))
+    monkeypatch.setattr(ui, "_ReportWorker", worker)
+    monkeypatch.setattr(ui.QFileDialog, "getSaveFileName", choose)
+    monkeypatch.setattr(ui, "QSaveFile", save)
+    monkeypatch.setattr(diag, "email_envelope", mail)
+    monkeypatch.setattr(diag, "submit", submit)
+    try:
+        dlg.consent.setChecked(True)
+        assert dlg.send_button.isEnabled() and not dlg.mail_button.isEnabled()
+        assert "недоступ" in dlg.mail_button.text()
+        dlg.mail_button.click()
+        dlg._start(True)
+        app.processEvents()
+        assert dlg.worker is None and not calls and not target.exists()
+        for operation in (worker, choose, save, mail, submit):
+            operation.assert_not_called()
+        assert dlg.preview is preview and dlg.send_button.isEnabled()
+        assert "не отправлено" in dlg.status.text()
+    finally:
+        dlg.close()
 
 
 def test_unauthenticated_preview_and_commercial_entry_points(env,monkeypatch):
