@@ -11,6 +11,35 @@ from pathlib import Path
 import xml.etree.ElementTree as ET
 
 
+_OWNER = "test_owner_data_transfer"
+_ICS = "test_owner_transfer_ics"
+_OWNER_CLASSES = {
+    "test_signed_owner_actual_schema": "SignedOwnerTransferTests",
+    "test_active_sync_denied": "SignedOwnerTransferTests",
+    "test_unknown_trigger_denied": "SignedOwnerTransferTests",
+    "test_modified_canonical_trigger_denied": "SignedOwnerTransferTests",
+    "test_signed_lease_expiry_denied": "SignedOwnerTransferTests",
+    "test_wrong_owner_denied": "SignedOwnerTransferTests",
+    "test_import": "TransferTests",
+    "test_wrong_owner": "TransferTests",
+    "test_no_confirmation": "TransferTests",
+    "test_expired": "TransferTests",
+    "test_nonempty": "TransferTests",
+    "test_incompatible_kad": "TransferTests",
+    "test_external": "TransferTests",
+    "test_failure_after_copy": "TransferTests",
+    "test_lease_changes": "TransferTests",
+}
+_ICS_SUFFIXES = {
+    "test_each_trigger_required_verbatim": ("",),
+    "test_rejection_before_admission_or_copy": (
+        "[extra-owner]", "[temporary]", "[extra-sync]", "[missing-owner]",
+        "[case-shape]", "[scope-shape]", "[wrong-signature]", "[active-sync]"),
+    "test_recipient_and_security_state_is_local": ("[commit]", "[rollback]"),
+    "test_minimal_stage_does_not_admit_partial_schema": ("",),
+}
+
+
 REQUIRED = {
     # Real Chromium/CDP loopback fixtures, not optional substitutes.
     "test_w5b_browser_idle": (
@@ -101,6 +130,8 @@ REQUIRED = {
         "test_direct_wrong_echo", "test_local_file_is_explicit_and_unsubmitted"),
     "test_commercial_first_creation": ("test_real_database_first_creation_and_reopen",),
     "test_client_directory_conflict_notice": ("test_conflict_notice_only_for_discarded_edit",),
+    _OWNER: tuple(_OWNER_CLASSES),
+    _ICS: tuple(_ICS_SUFFIXES),
     "test_native_registration_integration_v2": ("test_native_register_reset_use_real_v2_contract",),
 }
 
@@ -112,8 +143,11 @@ _EXACT_SUFFIXES={
     _SHARED_WINDOW: ("[preview]","[draft]"),
     _CONFLICT: ("[dirty]","[untouched]","[undo]","[cancelled]","[revoked]"),
     _NATIVE_V2: ("",),
+    **{(_OWNER,name): ("",) for name in _OWNER_CLASSES},
+    **{(_ICS,name): labels for name,labels in _ICS_SUFFIXES.items()},
 }
 MIN_INSTANCES={_SHARED_WINDOW:2, _CONFLICT:5,
+               **{(_ICS,name): len(labels) for name,labels in _ICS_SUFFIXES.items()},
                ("test_w5b_browser_idle","test_not_closed_on_form_login_captcha"):6,
                ("test_w5b_browser_idle","test_bridge_idle_respects_user_state"):4}
 
@@ -141,13 +175,14 @@ def check_required(root, required=REQUIRED):
         if len(modules)!=1:
             continue
         module=modules[0]
-        # A module in a namespace prefix alone cannot identify the test.
-        suffix=[module,_UNITTEST_CLASSES[module]] if module in _UNITTEST_CLASSES else [module]
-        if parts[-len(suffix):]!=suffix:
-            continue
         instance=tc.get("name") or ""
         name=instance.split("[",1)[0]
         if name not in required[module]:
+            continue
+        # Owner transfer methods belong to two different unittest classes.
+        cls=_OWNER_CLASSES.get(name) if module==_OWNER else _UNITTEST_CLASSES.get(module)
+        suffix=[module,cls] if cls else [module]
+        if parts[-len(suffix):]!=suffix:
             continue
         if tc.find("failure") is not None or tc.find("error") is not None:
             status="FAILED"
@@ -184,7 +219,10 @@ def required_node_key(nodeid, required=REQUIRED):
         return None
     module=Path(path).stem
     name=tail.split("[",1)[0].split("::")[-1]
-    if (module,name) in _EXACT_SUFFIXES and "::" in tail.split("[",1)[0]:
+    if module==_OWNER:
+        if name not in _OWNER_CLASSES or tail.split("[",1)[0]!=_OWNER_CLASSES[name]+"::"+name:
+            return None
+    elif (module,name) in _EXACT_SUFFIXES and "::" in tail.split("[",1)[0]:
         return None
     return (module,name) if name in required.get(module,()) else None
 

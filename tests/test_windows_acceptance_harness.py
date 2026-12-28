@@ -64,9 +64,10 @@ def test_full_gate_collection_orders_required_once(monkeypatch):
         for n in names:
             count=report.MIN_INSTANCES.get((m,n),1)
             suffixes=report._EXACT_SUFFIXES.get((m,n),[""] if count==1 else [f"[{i}]" for i in range(count)])
-            nodes.extend(SimpleNamespace(nodeid=f"tests/{m}.py::{n}{s}") for s in suffixes)
-    assert sum(map(len,report.REQUIRED.values()))==78
-    assert len(nodes)==91
+            cls=report._OWNER_CLASSES[n]+"::" if m==report._OWNER else ""
+            nodes.extend(SimpleNamespace(nodeid=f"tests/{m}.py::{cls}{n}{s}") for s in suffixes)
+    assert sum(map(len,report.REQUIRED.values()))==97
+    assert len(nodes)==118
     unrelated=SimpleNamespace(nodeid="tests/test_other.py::test_misc")
     items=[unrelated,*nodes]
     report.pytest_collection_modifyitems(None,items)
@@ -433,6 +434,12 @@ def test_required_module_in_namespace_is_not_evidence(classname):
     ("test_client_directory_conflict_notice","test_conflict_notice_only_for_discarded_edit",
      ["[dirty]","[untouched]","[undo]","[cancelled]","[revoked]"]),
     ("test_native_registration_integration_v2","test_native_register_reset_use_real_v2_contract",[""]),
+    ("test_owner_transfer_ics","test_each_trigger_required_verbatim",[""]),
+    ("test_owner_transfer_ics","test_minimal_stage_does_not_admit_partial_schema",[""]),
+    ("test_owner_transfer_ics","test_rejection_before_admission_or_copy",
+     ["[extra-owner]","[temporary]","[extra-sync]","[missing-owner]",
+      "[case-shape]","[scope-shape]","[wrong-signature]","[active-sync]"]),
+    ("test_owner_transfer_ics","test_recipient_and_security_state_is_local",["[commit]","[rollback]"]),
     ("test_client_directory_shared_restart","test_shared_edit_revokes_other_role_window",["[preview]","[draft]"]),
 ])
 @pytest.mark.parametrize("variant,status", [
@@ -467,3 +474,32 @@ def test_required_exact_instances(module,name,labels,variant,status):
     assert report.missing_collected(nodes,required)==([module+"::"+name] if status=="MISSING" else [])
     if module=="test_native_registration_integration_v2":
         assert result["v2_fixture_requirement"]["separate_source_evidence_required"] is True
+
+
+@pytest.mark.parametrize("name,cls", [
+    ("test_signed_owner_actual_schema","SignedOwnerTransferTests"),
+    ("test_import","TransferTests"),
+])
+@pytest.mark.parametrize("variant,status", [
+    ("valid","PASS"), ("missing","MISSING"), ("duplicate","MISSING"),
+    ("wrong","MISSING"), ("bare","MISSING"), ("nested","MISSING"),
+    ("parameter","MISSING"), ("failure","FAILED"), ("error","FAILED"), ("skipped","SKIPPED"),
+])
+def test_owner_exact_method_class(name,cls,variant,status):
+    module="test_owner_data_transfer"
+    assert name in report.REQUIRED[module]
+    required={module:(name,)}
+    wrong="TransferTests" if cls=="SignedOwnerTransferTests" else "SignedOwnerTransferTests"
+    classes={"wrong":[wrong],"bare":[],"nested":["Other",cls]}.get(variant,[cls])
+    instance=name+("[private]" if variant=="parameter" else "")
+    root=ET.Element("testsuite")
+    nodes=[]
+    for _ in range({"missing":0,"duplicate":2}.get(variant,1)):
+        case=ET.SubElement(root,"testcase",classname=".".join(["tests",module,*classes]),name=instance)
+        nodes.append("::".join(["tests/"+module+".py",*classes,instance]))
+        if variant in ("failure","error","skipped"):
+            ET.SubElement(case,variant).text="private"
+    result=report.check_required(root,required)
+    assert result["required"][0]["status"]==status
+    assert result["passed"]==(status=="PASS") and "private" not in repr(result)
+    assert report.missing_collected(nodes,required)==([module+"::"+name] if status=="MISSING" else [])

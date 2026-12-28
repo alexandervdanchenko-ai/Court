@@ -65,7 +65,8 @@ def test_each_trigger_required_verbatim(signed):
     "ALTER TABLE telegram_ics_scope_local ADD COLUMN unexpected TEXT",
     "UPDATE sync_flags SET v='incorrect' WHERE k='sig'",
     "INSERT INTO sync_flags VALUES('on','1')",
-])
+], ids=["extra-owner", "temporary", "extra-sync", "missing-owner",
+        "case-shape", "scope-shape", "wrong-signature", "active-sync"])
 def test_rejection_before_admission_or_copy(signed, change):
     conn = signed.dest.conn
     conn.execute(change)
@@ -79,7 +80,7 @@ def test_rejection_before_admission_or_copy(signed, change):
     signed.verify_unchanged()
 
 
-@pytest.mark.parametrize("rollback", [False, True])
+@pytest.mark.parametrize("rollback", [False, True], ids=["commit", "rollback"])
 def test_recipient_and_security_state_is_local(signed, monkeypatch, rollback):
     with closing(sqlite3.connect(signed.source)) as src, src:
         src.execute("INSERT INTO tg_users(user_id,name) VALUES(11,'SOURCE')")
