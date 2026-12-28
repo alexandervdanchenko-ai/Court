@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Нагрузка при обновлении · CourtMonitor</title>
+<style>
+{% include 'console.css' %}
+select {display:block;width:100%;font:inherit;padding:8px;color:inherit;background:var(--paper);border:1px solid var(--secondary)}
+form {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr));gap:12px;align-items:end}
+form label {margin:0}
+main {overflow-wrap:anywhere}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">К содержанию</a>
+<header><strong>CourtMonitor</strong> <span>Кабинет администратора</span><b>Демонстрация</b></header>
+<div class="layout">
+<nav aria-label="Разделы"><a href="/fixture/#infrastructure">К разделу «Сервер»</a></nav>
+<main id="main" tabindex="-1">
+<h1>Нагрузка при обновлении Windows</h1>
+<p>Расчёт, реальных метрик нет. Номинальный канал 100 Мбит/с. Один выпуск, один файл на пользователя.</p>
+<section>
+<h2>Равномерная раздача</h2>
+<form method="get" action="/fixture/capacity#result">
+{% for name, title in [('users', 'Пользователей'), ('hours', 'Окно, ч'), ('reserve', 'Резерв, %')] %}
+<label>{{ title }}
+<select name="{{ name }}">
+{% for n in choices[name] %}<option value="{{ n }}"{% if n == selected[name] %} selected{% endif %}>{{ n }}</option>{% endfor %}
+</select></label>
+{% endfor %}
+<button type="submit">Пересчитать</button>
+</form>
+</section>
+<section id="result" tabindex="-1">
+{% set first = rows[0][0] %}
+<h2>Бюджет раздачи {{ first.budget_bps // mbit }} Мбит/с</h2>
+<p>{{ selected.users }} пользователей за {{ selected.hours }} ч при резерве {{ selected.reserve }}%. Сравните два варианта загрузки по отдельности.</p>
+<div class="split">
+{% for model, window in rows %}
+<article>
+<h3>{{ model.package }} · {{ '{:,}'.format(model.size_bytes)|replace(',', ' ') }} Б</h3>
+<p>Всего {{ '{:,}'.format(model.release_bytes)|replace(',', ' ') }} Б</p>
+<strong>≈ {{ '%.4f'|format(window.required_bps_ceil / mbit)|replace('.', ',') }} Мбит/с</strong>
+<p>В среднем за выбранное окно</p>
+{% if window.fits_average %}
+<b>В пределах бюджета</b>
+{% else %}
+<b>Превышение бюджета</b>
+<p>Рекомендуем уменьшить группу или увеличить окно.</p>
+{% endif %}
+<p>При одновременном старте на передачу всего объёма потребуется минимум {{ model.simultaneous_min_seconds_ceil }} с.</p>
+</article>
+{% endfor %}
+</div>
+<p>Пики, повторы и служебный трафик не учтены. Перед выпуском проверьте фактическую нагрузку. Владелец выбирает график вручную. Пересчёт ничего не запускает.</p>
+</section>
+</main></div>
+</body></html>

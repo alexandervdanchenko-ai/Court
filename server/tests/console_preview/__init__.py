@@ -6,6 +6,7 @@ from secrets import token_hex
 from threading import Lock
 
 import site_draft_registry as registry
+from update_capacity import MBIT, estimate
 from hashlib import sha256
 
 from flask import Flask, abort, render_template, request, redirect, session
@@ -135,6 +136,37 @@ def create_fixture(*, grants=(), owner=False, infra=None, draft_db=None,
             abort(404)
         return app.response_class(render_template("editor.js"), mimetype="text/javascript")
 
+    def infra_visible(now):
+        if "infrastructure" not in allowed:
+            return False
+        expires = next(g.expires_at for g in grants if g.domain == "infrastructure")
+        return type(now) is int and NOW <= now < expires
+
+    @app.get("/fixture/capacity")
+    def capacity():
+        if not infra_visible(clock()):
+            abort(404)
+        choices = {"users": (5, 10, 100, 1000, 10000), "hours": (24, 168), "reserve": (20, 30, 40)}
+        selected = dict(users=10000, hours=24, reserve=30)
+        if request.query_string:
+            if len(request.query_string) > 80 or request.query_string.count(b"&") != 2:
+                abort(400)
+            if request.args.keys() != choices.keys():
+                abort(400)
+            for name, options in choices.items():
+                values = request.args.getlist(name)
+                if len(values) != 1 or values[0] not in map(str, options):
+                    abort(400)
+                selected[name] = int(values[0])
+        rows = []
+        for package, size in (("ZIP", 71_201_571), ("EXE", 120_086_875)):
+            model = estimate(package=package, size_bytes=size, users=selected["users"],
+                             releases_per_month=1, nominal_mbps=100, reserve_pct=selected["reserve"])
+            window = model.day if selected["hours"] == 24 else model.week
+            rows.append((model, window))
+        return render_template("capacity.html", choices=choices, selected=selected,
+                               rows=rows, mbit=MBIT)
+
     @app.get("/fixture/current")
     @app.get("/fixture/versions/<int:number>")
     @app.route("/fixture/", methods=["GET", "POST"])
@@ -145,8 +177,7 @@ def create_fixture(*, grants=(), owner=False, infra=None, draft_db=None,
         health = None
         if "infrastructure" in visible:
             now = clock()
-            expires = next(g.expires_at for g in grants if g.domain == "infrastructure")
-            if type(now) is int and NOW <= now < expires:
+            if infra_visible(now):
                 health = _health_rows(health_snapshot, now)
             else:
                 visible.pop("infrastructure")
