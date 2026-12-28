@@ -1955,6 +1955,8 @@ class ChangesTab(QWidget):
         self.hidden_note = QLabel(""); self.hidden_note.setStyleSheet("color:#667085")
         self.find = QLineEdit(); self.find.setPlaceholderText("номер дела, доверитель, суд, текст изменения…")
         self.find.textChanged.connect(self.refresh)
+        self.find.setToolTip("Enter открывает карточку дела, если найдена одна запись.")
+        self.find.returnPressed.connect(self._open_single_match)
         top = QHBoxLayout(); top.addWidget(QLabel("Виды изменений:")); top.addWidget(self.kind_btn)
         top.addWidget(self.hidden_note, 1)
         top.addWidget(QLabel("Найти:")); top.addWidget(self.find, 2)
@@ -1977,6 +1979,20 @@ class ChangesTab(QWidget):
         lay.addLayout(top)
         lay.addWidget(self.table)
         self.refresh()
+
+    def _open_single_match(self):
+        q = self.find.text().strip().lower()
+        if not q or q != self._refreshed_query:
+            return
+        if self.table.rowCount() != 1 or self.table.isRowHidden(0):
+            return
+        item = self.table.item(0, 0)
+        cid = item.data(Qt.UserRole) if item is not None else None
+        if cid is None:
+            return
+        self.table.selectRow(0)
+        if self.current_case() == cid:
+            self._go("card")
 
     def current_case(self):
         r = self.table.currentRow()
@@ -2056,6 +2072,7 @@ class ChangesTab(QWidget):
         self.set_hidden_kinds(hidden)
 
     def refresh(self):
+        self._refreshed_query = None
         from . import theme
         hidden = self.hidden_kinds()
         q = self.find.text().strip().lower()
@@ -2095,6 +2112,7 @@ class ChangesTab(QWidget):
         self.table.sortItems(0, Qt.DescendingOrder)
         if hasattr(self, "_desktop"):
             self._desktop.journal_updated()
+        self._refreshed_query = q
 
 
 class LazyTab(QWidget):
