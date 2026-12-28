@@ -3,7 +3,7 @@ import os,tempfile,unittest
 from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch,Mock
-from PySide6.QtCore import QObject,Signal,QRect
+from PySide6.QtCore import QObject,Signal,QRect,QTimer
 from PySide6.QtWidgets import QApplication,QWidget
 from courtmon import theme
 from courtmon.db import Database
@@ -13,7 +13,9 @@ class ServiceStub(QObject):
     status=Signal(str);gas_status=Signal(str);mos_status=Signal(str);phonebook_status=Signal(str)
     synced=Signal(dict);deadlines_done=Signal();checked=Signal(dict);mos_done=Signal();gas_done=Signal()
     greeting_status=Signal(str);toast=Signal(str,str,int)
-    def __init__(self,db):super().__init__()
+    def __init__(self,db):
+        super().__init__()
+        self.timer = QTimer(self)
     def sync_enabled(self):raise AssertionError("Unexpected external sync")
     def start_bot(self):raise AssertionError("Unexpected bot launch")
 
