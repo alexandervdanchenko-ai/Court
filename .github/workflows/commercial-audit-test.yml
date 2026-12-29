@@ -25,6 +25,16 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+          ref: ${{ github.sha }}
+
+      - name: Record synthetic source identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual_commit="$(git rev-parse --verify HEAD)"
+          actual_tree="$(git rev-parse --verify 'HEAD^{tree}')"
+          [[ "$actual_commit" == "$GITHUB_SHA" && "$actual_tree" =~ ^[0-9a-f]{40}$ ]]
+          printf 'TEST ONLY\nSource: %s\nTree: %s\nRun: %s\n' "$actual_commit" "$actual_tree" "$GITHUB_RUN_ID" > SOURCE-PROVENANCE.txt
 
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
@@ -162,6 +172,7 @@ jobs:
           name: courtmonitor-commercial-test-logs-${{ github.run_number }}
           path: |
             TEST-BUILD.txt
+            SOURCE-PROVENANCE.txt
             audit.log
             pytest.log
             smoke.log
@@ -177,6 +188,7 @@ jobs:
           name: CourtMonitor-COMMERCIAL-LOCK-TEST-ONLY-${{ github.run_number }}
           path: |
             TEST-BUILD.txt
+            SOURCE-PROVENANCE.txt
             installer_out/CourtMonitorCommercialSetup.exe
             dist/package/synthetic-manifest.json
             synthetic-public.pem
