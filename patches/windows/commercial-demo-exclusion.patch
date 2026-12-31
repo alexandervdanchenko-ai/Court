@@ -1,0 +1,19 @@
+diff --git a/main.py b/main.py
+index 0f420e885584581d42cc156093571cc7a7821fa1..79bf410b3589179c93be10b97fe97a98703860c1
+--- a/main.py
++++ b/main.py
+@@ -61,2 +61,5 @@
+ if "--demo" in sys.argv:
++    from courtmon import product_scope as _demo_scope
++    if _demo_scope.commercial():
++        raise SystemExit("Demo mode is not included in the commercial edition.")
+     # публичная демоверсия веб-версии: вымышленные данные, без базы, судов и кабинетов, без окна программы
+diff --git a/tools/packaging/commercial_production.spec b/tools/packaging/commercial_production.spec
+index dca5d745c7fcfc33cfd79e50c3adafc0c1a6cdfb..1de0b2119f307b9abae3233a8cfcc3baa0845b7f
+--- a/tools/packaging/commercial_production.spec
++++ b/tools/packaging/commercial_production.spec
+@@ -241,3 +241,3 @@
+              hiddenimports=hiddenimports, hookspath=[str(hookdir)], hooksconfig={}, runtime_hooks=[],
+-             excludes=[], noarchive=False, module_collection_mode={"PySide6": "py", "shiboken6": "py"},
++             excludes=["courtmon.webdemo"], noarchive=False, module_collection_mode={"PySide6": "py", "shiboken6": "py"},
+              optimize=0)

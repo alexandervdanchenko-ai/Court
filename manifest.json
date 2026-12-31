@@ -47,11 +47,42 @@
       "path": "patches/macos/stage4.patch",
       "bytes": 5005,
       "sha256": "1a071686e776f423ad376e3162d2fd54dd88df832d1db944021f5155f5cd16fd"
+    },
+    {
+      "path": "patches/windows/commercial-demo-exclusion.patch",
+      "bytes": 1219,
+      "sha256": "55705bda7bc306e24e1463d2ee379786454775dd6ae10d06dbfe217dbf011e46"
+    },
+    {
+      "path": "patches/macos/stage5.patch",
+      "bytes": 11673,
+      "sha256": "2a83c296845e9ba04cc104e3cf55e76c62cab467b8a31a508b7be64bf7da1f01"
+    },
+    {
+      "path": "patches/macos/stage6.patch",
+      "bytes": 13713,
+      "sha256": "d5b8c21ccfd5472e473e53148bb10d6c11c184f4090029e6d014ac12829a2748"
+    },
+    {
+      "path": "patches/android/phone-status-regressions.patch",
+      "bytes": 3078,
+      "sha256": "caf12c5d53b3451a0e65e09cb8a5103d0b16a0ee385d5c3e483d846727ad6a30"
+    },
+    {
+      "path": "patches/ios/fail-closed-presentation.patch",
+      "bytes": 10560,
+      "sha256": "96929b3a1aa5ff106bdf468eb0ff1ee55d664d41a257e63f7a71006ab7e3243d"
     }
   ],
   "checks": {
-    "native_builds_verified": false,
+    "archive_ci_enabled": false,
     "release_published": false,
-    "ci_enabled": false
+    "external_native_proofs": {
+      "android_unsigned_compile": 52893039409,
+      "ios_unsigned_compile": 52893817299,
+      "macos_fixture_stage4": 52893216364,
+      "macos_fixture_stage5": 52894202605,
+      "macos_fixture_stage6": 52895060324
+    }
   }
 }

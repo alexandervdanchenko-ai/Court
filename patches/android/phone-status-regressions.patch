@@ -1,0 +1,50 @@
+diff --git a/android/core/src/test/kotlin/ru/danchenko/courtmonitor/core/IndependentPhoneStatusDisplayTest.kt b/android/core/src/test/kotlin/ru/danchenko/courtmonitor/core/IndependentPhoneStatusDisplayTest.kt
+--- a/android/core/src/test/kotlin/ru/danchenko/courtmonitor/core/IndependentPhoneStatusDisplayTest.kt
++++ b/android/core/src/test/kotlin/ru/danchenko/courtmonitor/core/IndependentPhoneStatusDisplayTest.kt
+@@ -165,4 +165,46 @@
++    @Test fun replacementAfterConfirmationClearsOldDisplayUntilFreshAuthority() {
++        val expected=context()
++        var current:IndependentPhoneStatusContext?=expected
++        val session=controller(expected,{ current })
++        val original=session.begin(nonce('a'),true)
++        assertTrue(session.accept(original,wire(),true))
++        assertEquals(IndependentPhoneStatusKind.CONFIRMED,session.display(true).kind)
++        current=expected.copy(admission=expected.admission.copy(generation="e".repeat(64)))
++        assertEquals(IndependentPhoneStatusKind.UNKNOWN,session.display(true).kind)
++        assertThrows(IllegalArgumentException::class.java) { session.begin(nonce('b'),true) }
++        assertFalse(session.accept(original,wire(),true))
++        // Even a later matching context cannot resurrect an already cleared display.
++        current=expected
++        assertEquals(IndependentPhoneStatusKind.UNKNOWN,session.display(true).kind)
++        assertNull(session.display(true).accessUntil)
++    }
++
++    @Test fun pendingStatusExpiresBeforeDeliveryWithoutDisplayingLease() {
++        var clock=now
++        val expected=context(now+5)
++        val session=controller(expected,clock={clock})
++        val request=session.begin(nonce('a'),true)
++        clock=now+5
++        assertFalse(session.accept(request,wire(),true))
++        assertEquals(IndependentPhoneStatusKind.UNKNOWN,session.display(true).kind)
++        assertNull(session.display(true).accessUntil)
++        assertFalse(session.accept(request,wire(),true))
++    }
++
++    @Test fun uncertainRefreshClearsPriorConfirmedDisplayAndRejectsLateCallback() {
++        val session=controller()
++        assertTrue(session.accept(session.begin(nonce('a'),true),wire(),true))
++        assertEquals(IndependentPhoneStatusKind.CONFIRMED,session.display(true).kind)
++        val refresh=session.begin(nonce('b'),true)
++        assertEquals(IndependentPhoneStatusKind.UNKNOWN,session.display(true).kind)
++        assertFalse(session.accept(refresh,"{}".toByteArray(),true))
++        assertEquals(IndependentPhoneStatusKind.UNKNOWN,session.display(true).kind)
++        assertNull(session.display(true).accessUntil)
++        assertFalse(session.accept(refresh,wire("nonce" to JsonPrimitive(nonce('b'))),true))
++        assertEquals(IndependentPhoneStatusKind.UNKNOWN,session.display(true).kind)
++    }
++
+     @Test fun noPhoneConsentOrExpiredContextCannotBegin() {
+         for(ctx in listOf(context(role=0),context(consent=false),context(expiry=now))) {
+             assertThrows(IllegalArgumentException::class.java) { controller(ctx).begin(nonce('a'),true) }
+         }

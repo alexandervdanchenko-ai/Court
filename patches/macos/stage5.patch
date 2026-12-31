@@ -1,0 +1,272 @@
+diff --git a/courtmon/macos_storage_evidence.py b/courtmon/macos_storage_evidence.py
+new file mode 100644
+--- /dev/null
++++ b/courtmon/macos_storage_evidence.py
+@@ -0,0 +1,77 @@
++"""Stage5 candidate: read-only private directory evidence, not startup admission.
++
++Only call with a trusted, already opened synthetic fixture anchor fd.  This
++module never opens a user profile, never creates files and cannot authorize
++application startup.  Native APFS/ACL probe is a separate test-only C helper.
++"""
++import os
++import re
++import stat
++from contextlib import contextmanager
++
++
++class StorageEvidenceError(ValueError):
++    """Refused evidence; messages omit filesystem paths."""
++
++
++def _safe_stat(st):
++    if not stat.S_ISDIR(st.st_mode):
++        raise StorageEvidenceError("not a directory")
++    if st.st_uid != os.getuid() or os.getuid() != os.geteuid() or os.getuid() == 0:
++        raise StorageEvidenceError("unexpected owner or execution identity")
++    if stat.S_IMODE(st.st_mode) != 0o700:
++        raise StorageEvidenceError("private 0700 directory required")
++
++
++def _identity(st):
++    return st.st_dev, st.st_ino
++
++
++@contextmanager
++def observe_private_dir(anchor_fd, parts):
++    """Yield the checked read-only descriptor, bounded to fixed ASCII names.
++
++    Not a persistent path guarantee, not a TOCTOU guarantee for later pathname
++    use.  Consumers must not use this prototype to authorize writes.  Keep the
++    descriptor-based walk within a separately admitted synthetic anchor.
++    """
++    if type(parts) is not tuple or not 1 <= len(parts) <= 5:
++        raise StorageEvidenceError("bounded path components required")
++    if not all(type(p) is str and re.fullmatch(r"[A-Za-z][A-Za-z0-9 _-]{0,63}", p)
++               and p == p.strip() for p in parts):
++        raise StorageEvidenceError("invalid component")
++    if not hasattr(os, "O_NOFOLLOW") or not hasattr(os, "O_DIRECTORY"):
++        raise StorageEvidenceError("native descriptor flags unavailable")
++    if os.listdir not in os.supports_fd or os.stat not in os.supports_dir_fd or os.open not in os.supports_dir_fd:
++        raise StorageEvidenceError("native descriptor operations unavailable")
++    fds = []
++    try:
++        try:
++            fd = os.dup(anchor_fd)
++            fds.append(fd)
++            root = os.fstat(fd)
++            _safe_stat(root)
++            for name in parts:
++                # Reject filesystem case/normalization aliases, never print names.
++                if name not in os.listdir(fd):
++                    raise StorageEvidenceError("exact directory spelling absent")
++                prior = os.stat(name, dir_fd=fd, follow_symlinks=False)
++                _safe_stat(prior)
++                if prior.st_dev != root.st_dev:
++                    raise StorageEvidenceError("different volume")
++                child = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
++                                | getattr(os, "O_CLOEXEC", 0), dir_fd=fd)
++                fds.append(child)
++                after = os.fstat(child)
++                _safe_stat(after)
++                confirmed = os.stat(name, dir_fd=fd, follow_symlinks=False)
++                if _identity(prior) != _identity(after) or _identity(after) != _identity(confirmed):
++                    raise StorageEvidenceError("directory identity changed")
++                _safe_stat(confirmed)
++                fd = child
++        except OSError:
++            raise StorageEvidenceError("directory evidence unavailable") from None
++        yield fd
++    finally:
++        for fd in reversed(fds):
++            os.close(fd)
+diff --git a/tests/macos_storage_probe.c b/tests/macos_storage_probe.c
+new file mode 100644
+--- /dev/null
++++ b/tests/macos_storage_probe.c
+@@ -0,0 +1,48 @@
++/* Test-only macOS fd metadata probe. Never accepts or accesses a pathname.
++ * No object writes, no credential data, no startup-admission status.
++ * Empty/absent ACL evidence deliberately remains unknown until independently
++ * proven on native APFS; an actual ACL entry is a definite refusal.
++ */
++#include <sys/types.h>
++#include <sys/stat.h>
++#include <sys/mount.h>
++#include <sys/acl.h>
++#include <errno.h>
++#include <limits.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <unistd.h>
++
++int main(int argc, char **argv) {
++    char *end = NULL;
++    long id;
++    struct stat st;
++    struct statfs fs;
++    acl_t acl;
++    acl_entry_t entry;
++    int has_entry = 0;
++    if (argc != 2 || !argv[1][0]) return 2;
++    errno = 0;
++    id = strtol(argv[1], &end, 10);
++    if (errno || *end || id < 3 || id > INT_MAX) return 2;
++    if (fstat((int)id, &st) || !S_ISDIR(st.st_mode) ||
++        st.st_uid != getuid() || getuid() != geteuid() || getuid() == 0 ||
++        (st.st_mode & 07777) != 0700) return 2;
++    if (fstatfs((int)id, &fs)) return 2;
++    if (strncmp(fs.f_fstypename, "apfs", sizeof fs.f_fstypename) ||
++        !(fs.f_flags & MNT_LOCAL) || (fs.f_flags & MNT_RDONLY)) return 2;
++#ifdef MNT_IGNORE_OWNERSHIP
++    if (fs.f_flags & MNT_IGNORE_OWNERSHIP) return 2;
++#else
++    /* Cannot claim ownership semantics without this SDK flag. */
++    return 2;
++#endif
++    acl = acl_get_fd_np((int)id, ACL_TYPE_EXTENDED);
++    if (acl) {
++        has_entry = (acl_get_entry(acl, ACL_FIRST_ENTRY, &entry) == 0);
++        acl_free(acl);
++    }
++    puts(has_entry ? "APFS_PRIVATE_ACL_PRESENT_REFUSED" : "APFS_PRIVATE_ACL_UNKNOWN_HOLD");
++    return has_entry ? 3 : 4;
++}
+diff --git a/tests/test_macos_storage_evidence.py b/tests/test_macos_storage_evidence.py
+new file mode 100644
+--- /dev/null
++++ b/tests/test_macos_storage_evidence.py
+@@ -0,0 +1,132 @@
++"""Stage5 isolated synthetic fixture tests; no actual user profile is opened."""
++import os
++from pathlib import Path
++import platform
++import stat
++import subprocess
++import sys
++import tempfile
++import unittest
++from unittest.mock import patch
++
++from courtmon.macos_storage_evidence import observe_private_dir, StorageEvidenceError
++
++
++@unittest.skipUnless(os.name == "posix" and os.getuid() != 0, "non-root POSIX fixture only")
++class PrivateFixtureTests(unittest.TestCase):
++    def setUp(self):
++        self.temp = tempfile.TemporaryDirectory(prefix="cm-stage5-fixture-")
++        self.addCleanup(self.temp.cleanup)
++        self.root = Path(self.temp.name).resolve(strict=True)
++        self.anchor = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
++        self.addCleanup(os.close, self.anchor)
++
++    def private(self, *parts):
++        path = self.root.joinpath(*parts)
++        path.mkdir(mode=0o700, parents=False)
++        return path
++
++    def refuse(self, *parts):
++        with self.assertRaises(StorageEvidenceError):
++            with observe_private_dir(self.anchor, parts):
++                self.fail("unexpectedly observed directory")
++
++    def test_existing_private_directory(self):
++        p = self.private("CourtMonitor-personal")
++        before = p.stat()
++        with observe_private_dir(self.anchor, ("CourtMonitor-personal",)) as fd:
++            self.assertEqual(os.fstat(fd).st_ino, before.st_ino)
++            self.assertEqual(os.fstat(fd).st_dev, before.st_dev)
++        self.assertEqual(list(p.iterdir()), [])
++        self.assertEqual(p.stat().st_mode, before.st_mode)
++
++    def test_nested_directory(self):
++        self.private("Application Support")
++        p = self.private("Application Support", "CourtMonitor-commercial")
++        with observe_private_dir(self.anchor, ("Application Support","CourtMonitor-commercial")) as fd:
++            self.assertEqual(os.fstat(fd).st_ino, p.stat().st_ino)
++
++    def test_missing_no_creation(self):
++        self.refuse("Missing")
++        self.assertFalse((self.root / "Missing").exists())
++
++    def test_symlink_refused(self):
++        self.private("Target")
++        (self.root / "Alias").symlink_to("Target", target_is_directory=True)
++        self.refuse("Alias")
++
++    def test_symlink_intermediate_refused(self):
++        self.private("Target")
++        self.private("Target","Child")
++        (self.root / "Alias").symlink_to("Target", target_is_directory=True)
++        self.refuse("Alias","Child")
++
++    def test_file_refused(self):
++        (self.root / "File").write_bytes(b"synthetic")
++        self.refuse("File")
++
++    def test_mode_refused(self):
++        p = self.private("Shared")
++        p.chmod(0o755)
++        self.refuse("Shared")
++
++    def test_wrong_owner_refused(self):
++        self.private("Target")
++        class WrongOwner:
++            st_mode = stat.S_IFDIR | 0o700
++            st_uid = os.getuid() + 1
++        with patch("courtmon.macos_storage_evidence.os.stat", return_value=WrongOwner()):
++            # support membership check must still use the original function.
++            with patch("courtmon.macos_storage_evidence.os.supports_dir_fd",
++                       os.supports_dir_fd | {os.stat}):
++                self.refuse("Target")
++
++    def test_case_alias_refused(self):
++        self.private("Target")
++        self.refuse("target")
++        # On case-insensitive APFS, the alternative spelling may resolve to
++        # the same inode. The observer still rejects it by exact listing.
++        alias = self.root / "target"
++        if alias.exists():
++            self.assertEqual(alias.stat().st_ino, (self.root / "Target").stat().st_ino)
++
++    def test_invalid_component_refused(self):
++        for p in ("..", ".", "", "/Target", "A/B", "A\\B", "A\n", "A ", "é"):
++            with self.subTest(component=p):
++                self.refuse(p)
++
++    def test_existing_symlink_realpath_changes(self):
++        target = self.private("Target")
++        link = self.root / "Alias"
++        link.symlink_to("Target", target_is_directory=True)
++        self.assertNotEqual(link, link.resolve(strict=True))
++        self.assertEqual(link.resolve(strict=True), target)
++        self.refuse("Alias")
++
++    @unittest.skipUnless(sys.platform == "darwin" and platform.machine() == "arm64", "Darwin arm64 probe only")
++    def test_native_apfs_acl_unknown_and_present(self):
++        # Compile and run only this unrelated disposable test helper; no paths
++        # are given to it, only the opened fixture directory descriptor.
++        src = Path(__file__).resolve().parents[1] / "tests" / "macos_storage_probe.c"
++        binary = self.root / "probe"
++        subprocess.run(["/usr/bin/clang","-Wall","-Wextra","-Werror","-o",str(binary),str(src)],
++                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True, timeout=30)
++        p = self.private("Native")
++        with observe_private_dir(self.anchor, ("Native",)) as fd:
++            def probe():
++                return subprocess.run([str(binary),str(fd)], pass_fds=(fd,), capture_output=True,
++                                      text=True, timeout=10)
++            before = probe()
++            self.assertEqual((before.returncode, before.stdout.strip()), (4,"APFS_PRIVATE_ACL_UNKNOWN_HOLD"))
++            subprocess.run(["/bin/chmod","+a","everyone allow list",str(p)], check=True,
++                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
++            after = probe()
++            self.assertEqual((after.returncode, after.stdout.strip()), (3,"APFS_PRIVATE_ACL_PRESENT_REFUSED"))
++            subprocess.run(["/bin/chmod","-N",str(p)], check=True,
++                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
++            again = probe()
++            self.assertEqual((again.returncode, again.stdout.strip()), (4,"APFS_PRIVATE_ACL_UNKNOWN_HOLD"))
++
++
++if __name__ == "__main__":
++    unittest.main()
