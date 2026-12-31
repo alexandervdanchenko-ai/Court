@@ -1,0 +1,23 @@
+import Foundation
+// Compile with only the exact PersonalReadError declaration from the patched source.
+// This is text-only; no network, account, credential, app route or server behavior.
+@main
+struct PersonalReadErrorCopySyntheticTests {
+    static func main() {
+        let cases:[(PersonalReadError,String)] = [
+            (.invalidPair,"Код личного подключения не принят."),
+            (.invalidResponse,"Не удалось проверить полученные сведения. Данные не показаны."),
+            (.unavailable,"Личная синхронизация недоступна. Повторите проверку позже."),
+            (.accessDenied,"Не удалось подтвердить доступ. Проверьте подписку и подключение телефона на компьютере."),
+            (.rollback,"Не удалось подтвердить актуальность сведений. Данные не показаны.")
+        ]
+        for (error,expected) in cases {
+            precondition(error.errorDescription == expected)
+            precondition(error.localizedDescription == expected)
+        }
+        let denied=PersonalReadError.accessDenied.localizedDescription
+        precondition(!denied.contains("истёк") && !denied.contains("отозван"))
+        precondition(!PersonalReadError.rollback.localizedDescription.contains("устаревший"))
+        print("Synthetic localized-copy assertions: 12")
+    }
+}

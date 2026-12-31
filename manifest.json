@@ -122,6 +122,26 @@
       "path": "patches/ios/accessibility-ui-only.patch",
       "bytes": 8199,
       "sha256": "bc169cac7f007ec1e8599c57b7ca8c31d77854bee70f85e76cb88a35c4000393"
+    },
+    {
+      "path": "patches/android/truthful-copy-source.patch",
+      "bytes": 2412,
+      "sha256": "f1fb7505697b1559a2639e6fee0a3bdf82efc084413316533d79e7b77cc4df6a"
+    },
+    {
+      "path": "patches/android/truthful-copy-resource-test.patch",
+      "bytes": 1294,
+      "sha256": "924f6814eceb7a2657d66d42c6e742e94bd37656375004de02e93e59e3ef4b9a"
+    },
+    {
+      "path": "patches/ios/truthful-copy-ui-only-r2.patch",
+      "bytes": 12931,
+      "sha256": "78cc1bb0b853166f58f6340cf9e4202086e3285c1fe5ea5407054f02eb04720a"
+    },
+    {
+      "path": "patches/ios/truthful-copy-synthetic-test.swift.txt",
+      "bytes": 1557,
+      "sha256": "319607f30f65a3bbaf2e5aeebd5be15a4f76b39d87814897d2004d5e041323ad"
     }
   ],
   "checks": {
@@ -139,7 +159,11 @@
       "android_edge_insets_unsigned_compile": 52897622997,
       "android_code_label_unsigned_compile": 52899225267,
       "ios_accessibility_unsigned_compile": 52898482254,
-      "ios_presentation_xctest": 52897321251
+      "ios_presentation_xctest": 52897321251,
+      "android_truthful_copy_unsigned_compile": 52899909783,
+      "ios_truthful_copy_unsigned_compile": 52900475019,
+      "macos_synthetic_qt_bundle": 52899605180,
+      "macos_responsive_component": 52900090009
     },
     "latest_native_proof_scope": {
       "android_calendar_unsigned_compile": "Release-variant unsigned compile only; no APK uploaded, no device acceptance.",
@@ -148,7 +172,11 @@
       "android_edge_insets_unsigned_compile": "Unsigned release variant compile only; no APK uploaded, no device acceptance.",
       "android_code_label_unsigned_compile": "Unsigned release variant compile only; synthetic Android instrumentation test is archived source, not executed.",
       "ios_accessibility_unsigned_compile": "Unsigned iOS compile only; no signed IPA, device VoiceOver test or App Store release.",
-      "ios_presentation_xctest": "Pure synthetic XCTest presentation checks only; separate from accessibility UI/device acceptance."
+      "ios_presentation_xctest": "Pure synthetic XCTest presentation checks only; separate from accessibility UI/device acceptance.",
+      "android_truthful_copy_unsigned_compile": "Unsigned release variant compile only; separate resource instrumentation test archived source, not executed.",
+      "ios_truthful_copy_unsigned_compile": "Unsigned iOS commercial scheme compile only; archived pure localized-copy test is not a native UI or device proof.",
+      "macos_synthetic_qt_bundle": "Synthetic native Qt bundle build and smoke only; not a commercial application or installer.",
+      "macos_responsive_component": "Isolated two-wheel offscreen native component tests only; not commercial Darwin startup acceptance."
     }
   }
 }

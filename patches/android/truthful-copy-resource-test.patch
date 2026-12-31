@@ -1,0 +1,25 @@
+diff --git a/android/app/src/androidTest/java/ru/danchenko/courtmonitor/AndroidCommercialCopyUiTest.kt b/android/app/src/androidTest/java/ru/danchenko/courtmonitor/AndroidCommercialCopyUiTest.kt
+new file mode 100644
+--- /dev/null
++++ b/android/app/src/androidTest/java/ru/danchenko/courtmonitor/AndroidCommercialCopyUiTest.kt
+@@ -0,0 +1,20 @@
++package ru.danchenko.courtmonitor
++
++import android.content.Context
++import androidx.test.core.app.ApplicationProvider
++import androidx.test.ext.junit.runners.AndroidJUnit4
++import org.junit.Assert.assertEquals
++import org.junit.Test
++import org.junit.runner.RunWith
++
++/** Resource-only synthetic assertion: no Activity, account, activation or network. */
++@RunWith(AndroidJUnit4::class)
++class AndroidCommercialCopyUiTest {
++    @Test fun primaryCopyDescribesOnlyCurrentCompanionScope() {
++        val context = ApplicationProvider.getApplicationContext<Context>()
++        assertEquals("Приложение-компаньон: подключение телефона и проверка доступа.",
++            context.getString(R.string.app_subtitle))
++        assertEquals("Реестр дел и QR-сканер в этой версии недоступны.",
++            context.getString(R.string.registry_not_connected))
++    }
++}

@@ -1,0 +1,21 @@
+diff --git a/android/app/src/main/res/values/strings.xml b/android/app/src/main/res/values/strings.xml
+--- a/android/app/src/main/res/values/strings.xml
++++ b/android/app/src/main/res/values/strings.xml
+@@ -1,7 +1,7 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+     <string name="app_name">Мониторинг дел</string>
+-    <string name="app_subtitle">Реестр судебных дел вашей фирмы — на телефоне и компьютере.</string>
++    <string name="app_subtitle">Приложение-компаньон: подключение телефона и проверка доступа.</string>
+     <string name="activation_intro">Вставьте полный код подключения из настроек совместной работы на компьютере. На этом этапе используется только интернет-ретранслятор; параметры Wi-Fi из совмещённого QR не активируются.</string>
+     <string name="pair_code_label">Код подключения</string>
+     <string name="pair_code_hint">Вставьте код с компьютера</string>
+@@ -12,7 +12,7 @@
+     <string name="paired_access_refresh">Подключение сохранено. Обновите подписанные лицензию и роль перед началом работы.</string>
+     <string name="paired_license_soft">Подписка заблокирована. Синхронизация запрещена; смена канала не обходит блокировку.</string>
+     <string name="paired_license_hard">Лицензия заблокирована. Просмотр и синхронизация запрещены.</string>
+-    <string name="registry_not_connected">Реестр дел и QR-сканер будут подключены следующими этапами. Этот экран не имитирует их работу.</string>
++    <string name="registry_not_connected">Реестр дел и QR-сканер в этой версии недоступны.</string>
+     <string name="refresh_access">Обновить лицензию и роль</string>
+     <string name="new_pairing">Новое подключение</string>
+     <string name="reset_title">Сбросить текущее подключение?</string>
