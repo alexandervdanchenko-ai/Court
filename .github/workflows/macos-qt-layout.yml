@@ -1,6 +1,6 @@
 # Private proposal: replace SOURCE_COMMIT only after root independently verifies
 # exact clean source-only tree and public R7 native synthetic smoke success.
-name: macOS synthetic Qt bundle layout and verified launch
+name: macOS synthetic Qt bundle layout R2 exact interpreter
 'on':
   push:
     branches: ['review/macos-qt-layout-20261231']
@@ -18,19 +18,20 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 4
           submodules: false
           lfs: false
       - name: Verify source-only parent and exact fixture files
         env:
           CM_SOURCE_COMMIT: '9ff5b763405dc9248fa8088f042e1360ec02b88f'
+          CM_PREVIOUS_HEAD: 'e7f21adbe3bd063f9bbb725fac223f9477bba9dc'
         shell: bash
         run: |
           set -euo pipefail
           /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin GITHUB_REF="$GITHUB_REF" \
             GITHUB_SHA="$GITHUB_SHA" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" \
             GITHUB_EVENT_PATH="$GITHUB_EVENT_PATH" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
-            CM_SOURCE_COMMIT="$CM_SOURCE_COMMIT" /usr/bin/python3 -I -B - <<'PY'
+            CM_SOURCE_COMMIT="$CM_SOURCE_COMMIT" CM_PREVIOUS_HEAD="$CM_PREVIOUS_HEAD" /usr/bin/python3 -I -B - <<'PY'
           import json, os, pathlib, re, subprocess, sys
           def git(*args):
               return subprocess.check_output(["/usr/bin/git",*args])
@@ -57,13 +58,14 @@ jobs:
           assert os.environ["GITHUB_REF"]=="refs/heads/review/macos-qt-layout-20261231"
           source=os.environ["CM_SOURCE_COMMIT"]
           head=os.environ["GITHUB_SHA"]
+          previous=os.environ["CM_PREVIOUS_HEAD"]
           root="edaac761ab9155cc6e4d33ee49d4e087703fe1dc"
           assert re.fullmatch(r"[a-f0-9]{40}",source) and re.fullmatch(r"[a-f0-9]{40}",head)
           event=json.loads(pathlib.Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-          assert event["before"]==source and event["after"]==head and event["ref"]==os.environ["GITHUB_REF"]
+          assert event["before"]==previous and event["after"]==head and event["ref"]==os.environ["GITHUB_REF"]
           assert event.get("created") is False and event.get("deleted") is False and event.get("forced") is False
           assert one("rev-parse","HEAD")==head
-          assert parents(head)==[source] and parents(source)==[root] and parents(root)==[]
+          assert parents(head)==[previous] and parents(previous)==[source] and parents(source)==[root] and parents(root)==[]
           assert one("rev-parse",root+"^{tree}")=="7c1be4ca49ffc3511f6ab436260fc399a5c1cc66"
           assert one("rev-parse",source+"^{tree}")=="0fe83522a66833fe01c8e00f8c79010c8fabfb51"
           # External prerequisite verified before this workflow is committed:
@@ -80,32 +82,18 @@ jobs:
           }
           workflow=".github/workflows/macos-qt-layout.yml"
           assert files(source)==pins
+          assert one("rev-parse",previous+"^{tree}")=="03ca648fe074a557b51daa334f0bfb212c30bec1"
+          assert files(previous)==dict(pins,**{workflow:"2a83191677c2a7019c9c9347b366e8b9abff85fa"})
           actual=files(head)
           assert set(actual)==set(pins)|{workflow}
           assert all(actual[p]==oid for p,oid in pins.items())
-          delta=git("diff-tree","--no-commit-id","--name-status","-z","--no-renames","-r",source,head).split(b"\0")
-          assert delta==[b"A",workflow.encode(),b""]
+          delta=git("diff-tree","--no-commit-id","--name-status","-z","--no-renames","-r",previous,head).split(b"\0")
+          assert delta==[b"M",workflow.encode(),b""]
           for path,oid in actual.items():
               p=pathlib.Path(path)
               assert p.is_file() and not p.is_symlink()
               assert one("hash-object","--no-filters",path)==oid
-          print("Exact eight fixture source files, workflow-only addition verified")
-          PY
-      - name: Isolated 35 synthetic layout tests
-        shell: bash
-        run: |
-          set -euo pipefail
-          test "$RUNNER_ENVIRONMENT" = github-hosted
-          scratch="$(/usr/bin/mktemp -d "$RUNNER_TEMP/cm-layout-tests-XXXXXX")"
-          trap '/bin/rm -rf -- "$scratch"' EXIT
-          /bin/mkdir -m 700 "$scratch/home" "$scratch/tmp"
-          /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$scratch/home" TMPDIR="$scratch/tmp" \
-            LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 /usr/bin/python3 -I -B - <<'PY'
-          import pathlib, sys, unittest
-          sys.path.insert(0,str(pathlib.Path.cwd()))
-          suite=unittest.defaultTestLoader.discover("tests",pattern="test_macos_*.py")
-          result=unittest.TextTestRunner(verbosity=1).run(suite)
-          assert result.testsRun==35 and result.wasSuccessful()
+          print("Exact eight fixture source files, R1 parent and workflow-only correction verified")
           PY
       - name: Set up exact official Python
         id: py
@@ -116,6 +104,87 @@ jobs:
           check-latest: false
           update-environment: false
           token: ''
+      - name: Isolated 35 synthetic layout tests using exact CPython
+        env:
+          CM_APPROVED_PYTHON: ${{ steps.py.outputs.python-path }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin RUNNER_TEMP="$RUNNER_TEMP" \
+            RUNNER_TOOL_CACHE="$RUNNER_TOOL_CACHE" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            CM_APPROVED_PYTHON="$CM_APPROVED_PYTHON" /bin/bash --noprofile --norc -s <<'SH'
+          set -euo pipefail
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$(/usr/bin/uname -s)" == Darwin && "$(/usr/bin/uname -m)" == arm64 ]]
+          [[ "$RUNNER_TEMP" == /* && -d "$RUNNER_TEMP" && ! -L "$RUNNER_TEMP" ]]
+          [[ "$RUNNER_TOOL_CACHE" == /* && -d "$RUNNER_TOOL_CACHE" && ! -L "$RUNNER_TOOL_CACHE" ]]
+          case "$CM_APPROVED_PYTHON" in
+            "$RUNNER_TOOL_CACHE"/Python/3.12.3/arm64/bin/python|"$RUNNER_TOOL_CACHE"/Python/3.12.3/arm64/bin/python3|"$RUNNER_TOOL_CACHE"/Python/3.12.3/arm64/bin/python3.12) ;;
+            *) echo "HOLD: approved interpreter path unavailable"; exit 2 ;;
+          esac
+          scratch="$(/usr/bin/mktemp -d "$RUNNER_TEMP/cm-layout-tests-XXXXXX")"
+          trap '/bin/rm -rf -- "$scratch"' EXIT
+          /bin/mkdir -m 700 "$scratch/home" "$scratch/tmp"
+          clean() {
+            /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$scratch/home" TMPDIR="$scratch/tmp" \
+              LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 "$@"
+          }
+          approved_root="$RUNNER_TOOL_CACHE/Python/3.12.3/arm64"
+          clean "$CM_APPROVED_PYTHON" -I -B - "$approved_root" "$CM_APPROVED_PYTHON" <<'PY'
+          import pathlib, platform, sys
+          root=pathlib.Path(sys.argv[1])
+          framework=pathlib.Path("/Library/Frameworks/Python.framework/Versions/3.12")
+          approved=pathlib.Path(sys.argv[2])
+          assert sys.version_info[:3]==(3,12,3) and sys.platform=="darwin" and platform.machine()=="arm64"
+          assert root.resolve(strict=True)==root and framework.resolve(strict=True)==framework
+          for name in ("bin","include","share","lib"):
+              link=root/name
+              assert link.is_symlink() and link.readlink()==framework/name and link.resolve(strict=True)==framework/name
+          expected=(framework/"bin/python3.12").resolve(strict=True)
+          assert expected.is_file() and expected.is_relative_to(framework)
+          assert approved.resolve(strict=True)==expected and pathlib.Path(sys.executable).resolve(strict=True)==expected
+          base=pathlib.Path(sys.base_prefix).resolve(strict=True)
+          assert base in (framework,root) and pathlib.Path(sys.prefix).resolve(strict=True)==base
+          assert pathlib.Path(sys.base_exec_prefix).resolve(strict=True)==base
+          print("Exact official CPython ARM64 framework links verified for 35 layout tests")
+          PY
+          clean "$CM_APPROVED_PYTHON" -I -B - <<'PY'
+          import os, pathlib, sys, tempfile, unittest
+          assert sys.version_info[:3]==(3,12,3)
+          # Probe the same disposable TMPDIR used by both fixture test classes.
+          # Case-insensitive APFS cannot create the collision being tested.
+          tmp=pathlib.Path(os.environ["TMPDIR"]).resolve(strict=True)
+          assert pathlib.Path(tempfile.gettempdir()).resolve(strict=True)==tmp
+          assert tmp.name=="tmp" and tmp.parent.name.startswith("cm-layout-tests-")
+          with tempfile.TemporaryDirectory(prefix="cm-layout-case-probe-") as work:
+              probe=pathlib.Path(work).resolve(strict=True)
+              assert probe.parent==tmp and probe.stat().st_dev==tmp.stat().st_dev
+              lower=probe/"fixture.dat"
+              upper=probe/"FIXTURE.dat"
+              with lower.open("xb") as stream:
+                  stream.write(b"synthetic-lower")
+              try:
+                  with upper.open("xb") as stream:
+                      stream.write(b"synthetic-upper")
+              except FileExistsError:
+                  assert lower.samefile(upper) and upper.read_bytes()==b"synthetic-lower"
+                  insensitive=True
+              else:
+                  assert not lower.samefile(upper)
+                  assert lower.read_bytes()==b"synthetic-lower" and upper.read_bytes()==b"synthetic-upper"
+                  insensitive=False
+          sys.path.insert(0,str(pathlib.Path.cwd()))
+          suite=unittest.defaultTestLoader.discover("tests",pattern="test_macos_*.py")
+          assert suite.countTestCases()==35
+          result=unittest.TextTestRunner(verbosity=1).run(suite)
+          assert result.testsRun==35 and result.wasSuccessful()
+          skipped=[(test.id(),reason) for test,reason in result.skipped]
+          allowed=("test_macos_bundle_layout.BundleFixtureTests.test_case_collision_if_filesystem_allows",
+                   "case-insensitive fixture filesystem")
+          assert skipped==([allowed] if insensitive else [])
+          print("LAYOUT_TESTS_DISCOVERED=35 PASSED=34 SKIPPED=1 CASE_INSENSITIVE" if insensitive else
+                "LAYOUT_TESTS_DISCOVERED=35 PASSED=35 SKIPPED=0 CASE_SENSITIVE")
+          PY
+          SH
       - name: Synthetic native Qt bundle build and smoke only
         env:
           CM_APPROVED_PYTHON: ${{ steps.py.outputs.python-path }}
