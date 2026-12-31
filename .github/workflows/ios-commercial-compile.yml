@@ -1,0 +1,138 @@
+# Private review candidate. Replace the single source-commit placeholder only after independently
+# verifying the exact 21-file source tree and its one README-only root ancestor.
+# Intended workflow path: .github/workflows/ios-commercial-compile.yml
+# No release, upload, tests, signing, production origin, secrets or paid runners.
+# XcodeGen SHA256: official expanded_assets/2.49.1 agrees with independent cashapp/hermit-packages xcodegen.hcl.
+name: iOS commercial compile only
+'on':
+  push:
+    branches:
+      - review/ios-commercial-compile-20261231
+    paths:
+      - .github/workflows/ios-commercial-compile.yml
+permissions:
+  contents: read
+concurrency:
+  group: courtmonitor-ios-commercial-compile
+  cancel-in-progress: false
+env:
+  SOURCE_COMMIT: 'e00f811450f5b6794003c81a7d53e5bdffafe37b'
+  SOURCE_TREE: '5e19dec404090b7ede67fa9a292a525a868d3698'
+  IOS_TREE: 'b2e875a894b693b0fbc64b5ba7667b986a196e5f'
+  ROOT_PARENT: 'edaac761ab9155cc6e4d33ee49d4e087703fe1dc'
+  ROOT_TREE: '7c1be4ca49ffc3511f6ab436260fc399a5c1cc66'
+  XCODEGEN_SHA256: '85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b'
+jobs:
+  compile:
+    if: github.repository == 'alexandervdanchenko-ai/Court' && github.event_name == 'push' && github.ref == 'refs/heads/review/ios-commercial-compile-20261231' && github.event.forced == false && github.event.created == false && github.event.deleted == false
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - name: Validate this push contains only the one workflow addition
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          e = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+          pin = os.environ["SOURCE_COMMIT"]
+          path = ".github/workflows/ios-commercial-compile.yml"
+          commits = e.get("commits", [])
+          assert re.fullmatch(r"[a-f0-9]{40}", pin)
+          assert e.get("before") == pin
+          assert e.get("after") == os.environ["GITHUB_SHA"]
+          assert len(commits) == 1
+          assert commits[0]["id"] == e["after"]
+          assert commits[0]["added"] == [path]
+          assert not commits[0]["modified"] and not commits[0]["removed"]
+          print("Validated single workflow addition")
+          PY
+      - name: Checkout only reviewed exact source commit
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ env.SOURCE_COMMIT }}
+          path: source-only
+          persist-credentials: false
+          fetch-depth: 2
+          submodules: false
+          lfs: false
+          show-progress: false
+      - name: Verify source tree, isolate exactly 21 files
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/source-only"
+          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
+          test "$(git rev-parse HEAD^)" = "$ROOT_PARENT"
+          test "$(git rev-parse HEAD^^{tree})" = "$ROOT_TREE"
+          test "$(git rev-parse HEAD:ios)" = "$IOS_TREE"
+          test "$(git rev-list --parents -n 1 HEAD | wc -w | tr -d '[:space:]')" = '2'
+          test "$(git ls-tree -r --name-only HEAD | wc -l | tr -d '[:space:]')" = '21'
+          test "$(git ls-tree -r --name-only HEAD ios | wc -l | tr -d '[:space:]')" = '21'
+          test -z "$(git ls-tree -r HEAD | awk '$1 != "100644" {print "bad"}')"
+          mkdir "$RUNNER_TEMP/ios-compile-root"
+          git archive --format=tar HEAD ios | tar -xf - -C "$RUNNER_TEMP/ios-compile-root"
+          test "$(find "$RUNNER_TEMP/ios-compile-root" -type f | wc -l | tr -d '[:space:]')" = '21'
+          test -z "$(find "$RUNNER_TEMP/ios-compile-root" -type l -print)"
+          test -f "$RUNNER_TEMP/ios-compile-root/ios/project.yml"
+          echo "Source tree verified: $IOS_TREE, 21 regular files"
+      - name: Verify Xcode and exact trusted generator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -d /Applications/Xcode_26.6.app/Contents/Developer
+          export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
+          xcodebuild -version | grep -Fx 'Xcode 26.6'
+          xcrun --sdk iphoneos --show-sdk-version | grep -E '^26([.]|$)'
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 \
+            -o "$RUNNER_TEMP/xcodegen.zip" \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          printf '%s  %s\n' "$XCODEGEN_SHA256" "$RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          mkdir "$RUNNER_TEMP/pinned-xcodegen"
+          python3 - <<'PY'
+          import os, stat, zipfile
+          from pathlib import Path, PurePosixPath
+          temp = Path(os.environ["RUNNER_TEMP"])
+          target = temp / "pinned-xcodegen"
+          with zipfile.ZipFile(temp / "xcodegen.zip") as z:
+              for i in z.infolist():
+                  p = PurePosixPath(i.filename)
+                  mode = i.external_attr >> 16
+                  assert p.parts and not p.is_absolute() and ".." not in p.parts
+                  assert p.parts[0] == "xcodegen" and not stat.S_ISLNK(mode)
+                  assert stat.S_IFMT(mode) in (0, stat.S_IFREG, stat.S_IFDIR)
+              z.extractall(target)
+          exe = target / "xcodegen/bin/xcodegen"
+          assert exe.is_file() and not exe.is_symlink()
+          exe.chmod(0o700)
+          PY
+          "$RUNNER_TEMP/pinned-xcodegen/xcodegen/bin/xcodegen" --version | grep -F '2.49.1'
+      - name: Generate project and compile actual commercial scheme
+        shell: bash
+        run: |
+          set -euo pipefail
+          export DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer
+          cd "$RUNNER_TEMP/ios-compile-root/ios"
+          if ! "$RUNNER_TEMP/pinned-xcodegen/xcodegen/bin/xcodegen" generate --spec project.yml > "$RUNNER_TEMP/ios-xcodegen.log" 2>&1; then
+            echo "Xcode project generation failed (raw log not published)"
+            exit 1
+          fi
+          test -f CourtMobile.xcodeproj/project.pbxproj
+          if ! xcodebuild -project CourtMobile.xcodeproj \
+            -scheme CourtMobileCommercial -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/ios-derived" \
+            -disableAutomaticPackageResolution \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= \
+            DEVELOPMENT_TEAM= COURT_PERSONAL_ORIGIN= build > "$RUNNER_TEMP/ios-build.log" 2>&1; then
+            echo "Commercial compilation failed (raw log not published)"
+            exit 1
+          fi
+          app="$RUNNER_TEMP/ios-derived/Build/Products/Release-iphoneos/CourtMobileCommercial.app"
+          test -f "$app/CourtMobileCommercial"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")" = 'ru.danchenko.courtmonitor.personal'
+          test ! -e "$app/embedded.mobileprovision"
+          test ! -e "$app/_CodeSignature"
+          echo "CourtMobileCommercial: unsigned device compile succeeded; no IPA or upload."
