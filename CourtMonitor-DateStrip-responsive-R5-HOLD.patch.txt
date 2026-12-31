@@ -1,0 +1,131 @@
+diff --git a/courtmon/ui_calendar_schedule.py b/courtmon/ui_calendar_schedule.py
+--- a/courtmon/ui_calendar_schedule.py
++++ b/courtmon/ui_calendar_schedule.py
+@@ -4,11 +4,12 @@
+ from datetime import timedelta, timezone
+ from html import escape
+ 
+-from PySide6.QtCore import Qt, Signal, QSignalBlocker, QSize
+-from PySide6.QtGui import QColor, QPainter, QPen, QTextDocument
++from PySide6.QtCore import Qt, Signal, QSignalBlocker, QSize, QEvent
++from PySide6.QtGui import QColor, QPainter, QPen, QTextDocument, QFontMetrics
+ from PySide6.QtWidgets import (
+     QAbstractItemView, QHeaderView, QHBoxLayout, QLabel, QPushButton,
+     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QStyledItemDelegate, QStyle,
++    QFrame, QScrollArea,
+ )
+ 
+ KEY = Qt.ItemDataRole.UserRole
+@@ -98,6 +99,20 @@
+         painter.restore()
+ 
+ 
++def _date_button_minimum_size(text):
++    """Reserve measured weekday/date space; the optional count still follows DateButton."""
++    parts = text.split()
++    if len(parts) < 2:
++        parts = ("Пн", "31", "0")
++    # Match the custom DateButton paint fonts, gap (6) and maximum padding (8 each).
++    metrics = [QFontMetrics(V.font(px, bold)) for px, bold in
++               ((15, False), (18, True), (14, False))]
++    weekday, date = (max(1, metric.horizontalAdvance(part))
++                     for metric, part in zip(metrics, parts[:2]))
++    return QSize(max(46, weekday + 6 + date + 16),
++                 max(46, max(metric.height() for metric in metrics) + 12))
++
++
+ class CalendarSchedule(QWidget):
+     selected = Signal(object, str)
+     activated = Signal()
+@@ -118,17 +133,20 @@
+         self.days = []
+         for i in range(7):
+             button = V.DateButton()
+-            button.setStyleSheet("QPushButton{min-height:38px;max-height:38px;}")
+-            button.setFixedHeight(46)
+-            button.setMinimumWidth(0)
+-            button.setSizePolicy(button.sizePolicy().Policy.Ignored, button.sizePolicy().Policy.Fixed)
++            button.setSizePolicy(button.sizePolicy().Policy.Expanding, button.sizePolicy().Policy.Fixed)
+             button.setCheckable(True)
+             button.setObjectName("scheduleDate")
+             button.clicked.connect(lambda _, j=i: self.dayRequested.emit(self.monday + timedelta(days=j)))
+             band.addWidget(button, 1)
+             self.days.append(button)
+-        self.strip.setFixedHeight(46)
+-        root.addWidget(self.strip)
++        self.date_scroll = QScrollArea()
++        self.date_scroll.setFrameShape(QFrame.Shape.NoFrame)
++        self.date_scroll.setWidgetResizable(True)
++        self.date_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
++        self.date_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
++        self.date_scroll.setAccessibleName("Выбор дня недели")
++        self.date_scroll.setWidget(self.strip)
++        root.addWidget(self.date_scroll)
+         self.summary = QLabel()
+         self.summary.setTextFormat(Qt.TextFormat.PlainText)
+         self.summary.setWordWrap(True)
+@@ -156,6 +174,27 @@
+         self.monday = None
+         self.columns = []
+         self._layout_key = None
++        self._fit_date_strip()
++
++    def _fit_date_strip(self):
++        minima = [_date_button_minimum_size(button.text()) for button in self.days]
++        if not minima:
++            return
++        height = max(hint.height() for hint in minima)
++        band = self.strip.layout()
++        width = sum(hint.width() for hint in minima) + max(0, band.spacing()) * (len(minima) - 1)
++        for button, hint in zip(self.days, minima):
++            button.setMinimumWidth(hint.width())
++            button.setFixedHeight(height)
++        self.strip.setMinimumWidth(width)
++        self.strip.setFixedHeight(height)
++        # Reserve scrollbar height even before layout settles, so no button is
++        # vertically clipped when a narrow viewport starts scrolling.
++        scrollbar = self.date_scroll.horizontalScrollBar()
++        extent = max(0, scrollbar.sizeHint().height(),
++                     self.date_scroll.style().pixelMetric(QStyle.PixelMetric.PM_ScrollBarExtent))
++        self.date_scroll.setFixedHeight(height + extent)
++        band.activate()
+ 
+     def _header(self, col):
+         if 0 <= col < len(self.columns):
+@@ -204,7 +243,14 @@
+             b.setText(f"{WEEKDAYS[day.weekday()]} {day.day} {self.counts.get(day, len(items.get(day,())))}")
+             b.setChecked(day == anchor)
+             b.setAccessibleName(day.strftime("%d.%m.%Y"))
+-        self.strip.setVisible(mode == "day" or (mode == "week" and self.single))
++        self._fit_date_strip()
++        strip_visible = mode == "day" or (mode == "week" and self.single)
++        self.date_scroll.setVisible(strip_visible)
++        if strip_visible:
++            for button in self.days:
++                if button.isChecked():
++                    self.date_scroll.ensureWidgetVisible(button, 0, 0)
++                    break
+         self.listing = mode == "list"
+         self.panorama = mode == "week"
+         days = [anchor] if mode == "day" else days
+@@ -375,6 +421,7 @@
+                     t.setItem(row, col, blank)
+ 
+     def fit(self):
++        self._fit_date_strip()
+         t = self.table
+         width = t.viewport().width()
+         key = (width, t.fontMetrics().height())
+@@ -399,6 +446,12 @@
+         for i in range(t.rowCount()):
+             t.setRowHeight(i, max(39 if self.listing else 56, t.rowHeight(i) + (0 if self.columns else 6)))
+ 
++    def changeEvent(self, event):
++        super().changeEvent(event)
++        if (hasattr(self, "date_scroll") and event.type() in
++                (QEvent.Type.FontChange, QEvent.Type.ApplicationFontChange, QEvent.Type.StyleChange)):
++            self._fit_date_strip()
++
+     def resizeEvent(self, event):
+         super().resizeEvent(event)
+         self.fit()

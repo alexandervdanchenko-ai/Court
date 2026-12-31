@@ -26,3 +26,11 @@ Apply only after the reviewed geometry patch, against the exact 10,492-byte inte
 - Patch SHA-256: `aba8dcf0025b9a00c0e87a10bcc1674bb70b09bfc9e3c778a203ad343b4de910`
 - Native R3 diagnostic: [GitHub run 53055425611](https://github.com/alexandervdanchenko-ai/Court/actions/runs/53055425611)
 - Actual product DateButton pixels, product fonts, high-DPI rendering, installer integration and release: **HOLD**. This patch is source-only; no product acceptance or deployment is claimed.
+
+## Desktop calendar responsive date strip R5
+
+This fourth inert source patch targets `courtmon/ui_calendar_schedule.py` (exact 20,076-byte baseline, SHA-256 `dac5be58368b98448e8308f9f136059ee47c04f9b8760f31a1f7e615493205c9`). It reserves measured date-button minima and uses a horizontal scroll area under constrained width, preserving seven buttons rather than shrinking text. The R4 isolated native fixture reported 11/12 fitting cases; its remaining 40 px at 200% is legitimately too narrow for the measured 41 px date. The matrix remains HOLD.
+
+- Patch SHA-256: `1fb1f5dc8aa8396c76fa3dc117f5f377b685c9208077ee83deeda2021d400a3f`
+- Independent review: seven reversible hunks; 7,595 fake-metric sizing combinations and four repeated-sizing checks passed.
+- Actual widget and scroll viewport sizing, original fonts, focus/tab/active-date visibility, repeated resize/style/font transitions, 200% rendering and commercial release: **HOLD**. This patch is a proposed source change, not a released application.
