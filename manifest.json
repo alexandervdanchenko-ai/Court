@@ -262,6 +262,11 @@
       "path": "patches/macos/native-lock-only-fixture.patch",
       "bytes": 4656,
       "sha256": "099ee03a2f3251e4ccb968aac53aae4f967b2ce345e10c24868f62d73a45a710"
+    },
+    {
+      "path": "patches/macos/native-two-process-lock-fixture.patch",
+      "bytes": 8167,
+      "sha256": "77610b8c364adf3eb4841f8391b57afde9537ba67b9ed3583153d4a58b95eae4"
     }
   ],
   "checks": {
@@ -291,7 +296,8 @@
       "android_activity_compile": 52934189698,
       "ios_latest_offline_simulator": 52934285329,
       "android_provider_report_receipt": 52935671110,
-      "macos_qt6_12_lock_fixture": 52939325185
+      "macos_qt6_12_lock_fixture": 52939325185,
+      "macos_qt6_12_two_process_lock_fixture": 52940347389
     },
     "latest_native_proof_scope": {
       "android_calendar_unsigned_compile": "Release-variant unsigned compile only; no APK uploaded, no device acceptance.",
@@ -312,7 +318,8 @@
       "android_activity_compile": "Actual exact release Kotlin source and Activity invocation compiled, no application APK/provider or device acceptance.",
       "ios_latest_offline_simulator": "Actual latest commercial candidate launched in fresh iPhone simulator, empty origin, three tabs and relaunch, one named XCTest passed, no skips. No paired data, authority, connection, physical device, signing, IPA or release.",
       "android_provider_report_receipt": "Actual exact release Kotlin compile and bounded public provider decision report only: androidx.startup.InitializationProvider; profileinstaller:1.3.0 ADDED, startup-runtime:1.1.1 MERGED twice. Surviving merged manifest identity and provenance of final attributes not verified; no APK, allowlist or acceptance.",
-      "macos_qt6_12_lock_fixture": "Actual native pinned Qt/PySide6 Essentials 6.12.1 ARM64 with cached CPython 3.12.10, exact nonshipping same-process two QLockFile objects, bounded refusal/release/reacquire. No cross-process identity, actual product/startup, profile, command channel, package or release."
+      "macos_qt6_12_lock_fixture": "Actual native pinned Qt/PySide6 Essentials 6.12.1 ARM64 with cached CPython 3.12.10, exact nonshipping same-process two QLockFile objects, bounded refusal/release/reacquire. No cross-process identity, actual product/startup, profile, command channel, package or release.",
+      "macos_qt6_12_two_process_lock_fixture": "Actual native pinned Qt/PySide6 Essentials6.12.1 ARM64 with cached CPython3.12.10, exact nonshipping cooperative same-account lock test in two processes; bounded refusal while parent live and acquisition/cleanup after release. No hostile-process or cross-user authority, actual app/startup/profile/IPC/package/release."
     },
     "local_synthetic_metadata_only": {
       "android_release_metadata_r2": {
