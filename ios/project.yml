@@ -35,7 +35,7 @@ targets:
         UIBackgroundModes: [fetch]
         BGTaskSchedulerPermittedIdentifiers: [ru.danchenko.courtmonitor.refresh]
         NSAppTransportSecurity:
-          NSAllowsArbitraryLoads: true
+          NSAllowsArbitraryLoads: false
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ru.danchenko.courtmonitor
@@ -59,6 +59,7 @@ targets:
       - path: CourtMobile/Sources/CourtDesign.swift
       - path: CourtMobile/Sources/PersonalMobileClient.swift
       - path: CourtMobile/Sources/PersonalMobileViews.swift
+      - path: CourtMobile/Sources/PersonalCasePresentationRow.swift
       - path: CourtMobile/Sources/Pickers.swift
       - path: CourtMobile/Assets.xcassets
     dependencies:

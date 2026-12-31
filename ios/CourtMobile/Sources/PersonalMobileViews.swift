@@ -55,40 +55,6 @@ private extension PersonalMobileReader {
     }
 }
 
-// UI-only spoken summary. Include the date even in calendar rows whose
-// visual date is provided by a section heading. Never infer a court timezone.
-enum PersonalCaseSpokenSummary {
-    static func text(_ record:PersonalReaderCase,reference:Date) -> String {
-        func trimmed(_ value:String) -> String {
-            value.trimmingCharacters(in:.whitespacesAndNewlines)
-        }
-        let number=trimmed(record.number)
-        let court=trimmed(record.court_name)
-        let instance=trimmed(record.instance)
-        let rawHearing=trimmed(record.next_hearing)
-        var parts=[
-            number.isEmpty ? "Номер дела не указан" : "Номер дела: "+number,
-            court.isEmpty ? "Суд не указан" : "Суд: "+court
-        ]
-        if !instance.isEmpty { parts.append("Инстанция: "+instance) }
-        if rawHearing.isEmpty {
-            parts.append("Дата следующего заседания в снимке не указана")
-        } else if let hearing=PersonalHearingDate.parse(rawHearing) {
-            let prefix=PersonalAgenda.dayRelation(hearing.date,relativeTo:reference) == .past ?
-                "Прошедшая дата в снимке: " : "Дата заседания в снимке: "
-            parts.append(prefix+PersonalAgenda.dateText(hearing.date))
-            if hearing.hasKnownTime {
-                parts.append("Время: "+PersonalAgenda.timeText(hearing.date)+", время из снимка, часовой пояс не указан")
-            } else {
-                parts.append("Время не указано")
-            }
-        } else {
-            parts.append("Дата заседания в снимке не распознана")
-        }
-        return parts.joined(separator:". ")
-    }
-}
-
 @MainActor
 struct PersonalCaseList: View {
     @ObservedObject var reader:PersonalMobileReader
@@ -126,37 +92,7 @@ struct PersonalCaseList: View {
     }
 
     private func row(_ c:PersonalReaderCase,agenda:Bool,reference:Date) -> some View {
-        let number=c.number.trimmingCharacters(in:.whitespacesAndNewlines)
-        let court=c.court_name.trimmingCharacters(in:.whitespacesAndNewlines)
-        let instance=c.instance.trimmingCharacters(in:.whitespacesAndNewlines)
-        return VStack(alignment:.leading,spacing:5) {
-            Text("№ "+(number.isEmpty ? "не указан" : number)).font(.headline).foregroundStyle(CourtDesign.text)
-                .fixedSize(horizontal:false,vertical:true)
-            Text(court.isEmpty ? "Суд не указан" : court)
-                .font(.subheadline).foregroundStyle(CourtDesign.muted)
-                .fixedSize(horizontal:false,vertical:true)
-            if !instance.isEmpty {
-                Text(instance).font(.caption).foregroundStyle(CourtDesign.muted)
-                    .fixedSize(horizontal:false,vertical:true)
-            }
-            if let hearing=PersonalHearingDate.parse(c.next_hearing) {
-                let d=hearing.date
-                let known=hearing.hasKnownTime
-                let past=PersonalAgenda.dayRelation(d,relativeTo:reference) == .past
-                let label=PersonalAgenda.dateText(d)+(known ? " "+PersonalAgenda.timeText(d)+" · время из снимка, часовой пояс не указан" : " · время не указано")
-                if agenda {
-                    CourtStatusLabel(icon:"clock",title:known ? PersonalAgenda.timeText(d)+" · время из снимка, часовой пояс не указан" : "Время не указано",emphasis:known)
-                } else {
-                    CourtStatusLabel(icon:"calendar",title:(past ? "Прошедшая дата в снимке: " : "")+label,emphasis:!past)
-                }
-            } else {
-                CourtStatusLabel(icon:"calendar",title:c.next_hearing.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ?
-                    "Дата следующего заседания в снимке не указана" : "Дата заседания в снимке не распознана",emphasis:!c.next_hearing.isEmpty)
-            }
-        }.padding(.horizontal,16).padding(.vertical,12)
-            .frame(maxWidth:.infinity,alignment:.leading).background(CourtDesign.surface)
-            .accessibilityElement(children:.ignore)
-            .accessibilityLabel(Text(PersonalCaseSpokenSummary.text(c,reference:reference)))
+        PersonalCasePresentationRow(c:c,agenda:agenda,reference:reference)
     }
 
     private var periodPicker:some View {
