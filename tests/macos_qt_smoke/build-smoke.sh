@@ -145,18 +145,71 @@ for p in bundle.rglob("*"):
         target = p.resolve(strict=True)
         assert target.is_relative_to(bundle.resolve(strict=True))
 exe = bundle / "Contents/MacOS/QtPackagingSmoke"
+phase_names=("environment","qt_imported","application_created","widget_shown","timer_fired",
+             "predicate_failed","evidence_written")
+diagnostics = (
+    (b"no module named", "python_module_missing"),
+    (b"modulenotfounderror", "python_module_missing"),
+    (b"importerror", "python_import_error"),
+    (b"library not loaded", "dyld_library_missing"),
+    (b"symbol not found", "dyld_symbol_missing"),
+    (b"incompatible architecture", "dyld_arch_mismatch"),
+    (b"code signature", "codesign_runtime_error"),
+    (b"could not find the qt platform plugin", "qt_platform_plugin_missing"),
+    (b"could not load the qt platform plugin", "qt_platform_plugin_load_failed"),
+    (b"no qt platform plugin could be initialized", "qt_platform_init_failed"),
+    (b"traceback (most recent call last)", "python_exception"),
+    (b"failed to execute script", "bootloader_script_failed"),
+    (b"failed to start embedded python", "bootloader_python_failed"),
+    (b"qt.qpa.plugin", "qt_platform_message"),
+)
+def signal_label(code):
+    # Numeric process status, not any captured text.
+    if code is None:
+        return "timeout"
+    if code<0:
+        return "signal_"+str(-code)
+    if code<=255:
+        return "exit_"+str(code)
+    return "unexpected_status"
+def inspect_phase(mode, label):
+    path=scratch/"synthetic-markers"/(mode+"."+label+".stage")
+    if path.is_symlink() or not path.is_file():
+        return False
+    if path.stat().st_size != 2:
+        return False
+    return path.read_bytes()==b"1\n"
+def summarize(mode, code, stderr, marker):
+    bounded=(stderr or b"")[:65536].lower()
+    categories=sorted({label for pattern,label in diagnostics if pattern in bounded})
+    phases=[label for label in phase_names if inspect_phase(mode,label)]
+    marker_state="symlink" if marker.is_symlink() else "regular" if marker.is_file() else "absent"
+    print("SYNTHETIC_LAUNCH_DIAGNOSTIC mode="+mode+" status="+signal_label(code)+
+          " phases="+(",".join(phases) or "none")+" marker="+marker_state+
+          " stderr_class="+(",".join(categories) or "none"))
+for plugin in ("libqoffscreen.dylib","libqcocoa.dylib"):
+    p=bundle/"Contents/Frameworks/PySide6/Qt/plugins/platforms"/plugin
+    present=p.is_file() and p.resolve(strict=True).is_relative_to(bundle)
+    print("SYNTHETIC_EXPECTED_PLUGIN "+plugin+" present="+str(present).lower())
 for mode in ("offscreen", "cocoa"):
     env = {"PATH":"/usr/bin:/bin:/usr/sbin:/sbin","HOME":str(scratch/"home"),
            "TMPDIR":str(scratch/"tmp"),"LANG":"en_US.UTF-8","LC_ALL":"en_US.UTF-8",
            "QT_QPA_PLATFORM":mode,"CM_SMOKE_DIR":str(scratch/"synthetic-markers")}
+    marker = scratch/"synthetic-markers"/(mode+".json")
     try:
         proc = subprocess.run([str(exe)],cwd=scratch,env=env,capture_output=True,timeout=20)
-    except subprocess.TimeoutExpired:
-        raise SystemExit("HOLD: Qt "+mode+" timed out")
-    marker = scratch/"synthetic-markers"/(mode+".json")
+    except subprocess.TimeoutExpired as ex:
+        summarize(mode,None,ex.stderr,marker)
+        raise SystemExit("HOLD: Qt "+mode+" timed out") from None
+    summarize(mode,proc.returncode,proc.stderr,marker)
     if proc.returncode != 0 or not marker.is_file() or marker.is_symlink():
         raise SystemExit("HOLD: Qt "+mode+" launch evidence unavailable")
-    evidence = json.loads(marker.read_text())
+    if marker.stat().st_size>1024:
+        raise SystemExit("HOLD: Qt "+mode+" oversized evidence")
+    try:
+        evidence = json.loads(marker.read_text())
+    except (OSError,ValueError):
+        raise SystemExit("HOLD: Qt "+mode+" malformed evidence") from None
     assert evidence == {"frozen":True,"architecture":"arm64","qt":"6.8.1",
                         "platform":mode,"window_visible":True}
     print("SYNTHETIC_ARM64_QT_PACKAGING_PASS "+mode)
