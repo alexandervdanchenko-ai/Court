@@ -202,6 +202,16 @@
       "path": "patches/macos/standard-theme-test.py.txt",
       "bytes": 3987,
       "sha256": "2273efc5e5077b26b2a85e33fb0fd60543b6ba28f4f0f80b7f9f78af343eb8f8"
+    },
+    {
+      "path": "patches/server/desktop-payment-provider-visibility.patch",
+      "bytes": 1879,
+      "sha256": "23212ba6f3105670539838fccedfe4e5b77771f77905adc8201a7119eed7f458"
+    },
+    {
+      "path": "patches/server/test_desktop_payment_provider_visibility.py.txt",
+      "bytes": 9793,
+      "sha256": "c4c6eaeb8bba9ac1b21f43c1bd3a65fcb0decafd4140dfa7aa35dba0b36e36fe"
     }
   ],
   "checks": {
@@ -258,7 +268,8 @@
       "android_accessibility_headings": "Four heading annotations, static review only; native build/device/TalkBack acceptance separate.",
       "ios_search_scope_copy_r2": "Filtered-selection titles and messages; source-only review, no new native/device proof claimed.",
       "windows_client_directory_empty_state": "Synthetic test-only revised 7/7 local checks; no Qt, real client records, profile or actual commercial build.",
-      "windows_client_directory_edit_focus": "Seven exact synthetic tests independent pass; whole private source derivative not independently reconstructed, no Qt or commercial build/native proof. Test-only R2 real clear delta depends on empty-state patch."
+      "windows_client_directory_edit_focus": "Seven exact synthetic tests independent pass; whole private source derivative not independently reconstructed, no Qt or commercial build/native proof. Test-only R2 real clear delta depends on empty-state patch.",
+      "v2_payment_provider_visibility": "Synthetic Flask route regression: baseline 9/12, revised 12/12; six existing YooKassa selection/status checks and two ownership/final-lease guard checks preserved. No live provider, payment, license, real account or production deployment verified."
     }
   }
 }

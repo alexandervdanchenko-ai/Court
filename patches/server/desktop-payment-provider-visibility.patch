@@ -1,0 +1,28 @@
+--- a/server/admincenter/personal_checkout.py
++++ b/server/admincenter/personal_checkout.py
+@@ -219,15 +219,20 @@
+             return jsonify({"state": "replaced"}), 403
+         if not service._reserve("payment-check:desktop:" + str(owner["account_id"]), 12):
+             return jsonify({"error": "Слишком много попыток. Повторите позже."}), 429, {"Retry-After": "900"}
+-        # Prefer an unresolved manual order, even when it predates the most
+-        # recent history. No client-supplied firm/order/payment ID is accepted.
++        # Preserve the YooKassa selection exactly; recognize another owned
++        # manual order only when there is no YooKassa candidate. One read
++        # gives a consistent answer without dispatching another provider.
++        # No client-supplied firm/order/payment ID is accepted.
+         order = service.st.conn.execute(
+-            "SELECT * FROM payment_orders WHERE firm_id=? AND mode='manual' AND provider='yookassa' "
+-            "ORDER BY CASE WHEN credited_until IS NULL AND COALESCE(provider_status,'')!='canceled' "
++            "SELECT * FROM payment_orders WHERE firm_id=? AND mode='manual' "
++            "ORDER BY CASE WHEN provider='yookassa' THEN 0 ELSE 1 END, "
++            "CASE WHEN credited_until IS NULL AND COALESCE(provider_status,'')!='canceled' "
+             "AND refunded_amount='0.00' THEN 0 ELSE 1 END, created_at DESC, order_id DESC LIMIT 1",
+             (owner["firm_id"],)).fetchone()
+         payment_state = "none"
+-        if order:
++        if order and order["provider"] != "yookassa":
++            payment_state = "error"
++        elif order:
+             payment_state = order_view(order)["state"]
+             if payment_state == "pending" and order["provider_payment_id"]:
+                 # Share exactly the same per-account provider limit as web reconcile.

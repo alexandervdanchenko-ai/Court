@@ -1,0 +1,214 @@
+"""Synthetic regression for the desktop payment-status read path.
+
+No live orders, licenses, network, or provider credentials. The normal
+unittest mode registers the actual Flask routes and calls the real route with
+an inert authority/provider-observation seam and temporary in-memory rows.
+The AST mode is separately scoped: only the exact desktop function body,
+SQLite selection, and stubbed response/authority functions are executed.
+"""
+import ast
+import copy
+import sqlite3
+import sys
+import types
+import unittest
+from unittest import mock
+
+FIRM = 11
+TOKEN = "S" * 43
+INSTALL = "synthetic-install"
+APP_PATH = "/api/account/desktop/payment-check"
+
+DDL = """
+CREATE TABLE payment_orders (
+ order_id TEXT PRIMARY KEY, firm_id INTEGER NOT NULL, provider TEXT NOT NULL,
+ shop_id TEXT NOT NULL DEFAULT 'synthetic', amount TEXT NOT NULL DEFAULT '2000.00',
+ currency TEXT NOT NULL DEFAULT 'RUB', period_days INTEGER NOT NULL DEFAULT 30,
+ mode TEXT NOT NULL, save_method INTEGER NOT NULL DEFAULT 0,
+ method_fingerprint TEXT NOT NULL DEFAULT '', provider_payment_id TEXT,
+ credited_until TEXT, provider_status TEXT,
+ refunded_amount TEXT NOT NULL DEFAULT '0.00', observed_at TEXT,
+ reconcile_attempt_at TEXT, created_at TEXT NOT NULL,
+ UNIQUE(provider,provider_payment_id));
+CREATE TABLE payment_order_tariff_snapshots (order_id TEXT PRIMARY KEY);
+"""
+
+
+def row(order_id, provider, *, firm=FIRM, mode="manual", payment=None,
+        credit=None, status=None, refund="0.00", stamp="2026-01-01"):
+    return (order_id, firm, provider, mode, payment, credit, status, refund, stamp)
+
+
+class Harness:
+    def __init__(self, rows):
+        conn = sqlite3.connect(":memory:")
+        conn.row_factory = sqlite3.Row
+        conn.executescript(DDL)
+        conn.executemany("INSERT INTO payment_orders VALUES "
+            "(?,?,?,'synthetic','2000.00','RUB',30,?,0,'',?,?,?,?,NULL,NULL,?)", rows)
+        self.st = types.SimpleNamespace(conn=conn)
+        self.calls = []
+        self.leasing = "active"
+        self.owner_enabled = True
+
+    def close(self):
+        self.st.conn.close()
+
+    def desktop_payment_owner(self, raw, install_id):
+        self.calls.append(("owner", raw == TOKEN, install_id == INSTALL))
+        if self.owner_enabled and raw == TOKEN and install_id == INSTALL:
+            return {"firm_id": FIRM, "account_id": 21}
+        return None
+
+    def _reserve(self, scope, limit):
+        self.calls.append(("reserve", scope.split(":")[0], limit))
+        return True
+
+    def desktop_lease(self, raw, install_id):
+        self.calls.append(("lease", raw == TOKEN, install_id == INSTALL))
+        return {"state": self.leasing}
+
+    def observe(self, _store, order, fetch):
+        # This is an inert dispatch marker, not a provider GET.
+        assert order["provider"] == "yookassa"
+        assert not callable(fetch) or fetch is unexpected_provider
+        self.calls.append(("observe", order["order_id"]))
+        return order
+
+
+def unexpected_provider(*_args, **_kwargs):
+    raise AssertionError("Provider I/O must not occur in this test")
+
+
+def _stub_order_view(order):
+    # AST mode only. Real Flask path uses production order_view unchanged.
+    return {"state": ("refunded" if order["refunded_amount"] != "0.00" else
+            "credited" if order["credited_until"] else
+            "canceled" if order["provider_status"] == "canceled" else "pending")}
+
+
+SCENARIOS = [
+    ("empty", [], "none", []),
+    ("foreign_firm", [row("f","other",firm=99,payment="one")], "none", []),
+    ("nonmanual", [row("a","other",mode="auto",payment="one")], "none", []),
+    ("other_pending", [row("r","other",payment="one")], "error", []),
+    ("other_fake_credit", [row("r","other",payment="one",credit="2026-02-01")], "error", []),
+    ("other_canceled", [row("r","other",status="canceled")], "error", []),
+    ("yk_known_credit", [row("y","yookassa",credit="2026-02-01"),row("r","other",stamp="2026-03-01")], "credited", []),
+    ("yk_no_provider_id", [row("y","yookassa"),row("r","other",payment="one",stamp="2026-03-01")], "pending", []),
+    ("yk_unresolved_first", [row("y","yookassa",payment="one"),row("z","yookassa",credit="2026-02-01",stamp="2026-03-01"),row("r","other",payment="two",stamp="2026-04-01")], "pending", ["y"]),
+    ("yk_tie_order", [row("a","yookassa",payment="one"),row("z","yookassa",payment="two"),row("r","other",stamp="2026-04-01")], "pending", ["z"]),
+    ("yk_refunded_precedence", [row("y","yookassa",credit="2026-02-01",refund="100.00"),row("r","other",stamp="2026-04-01")], "refunded", []),
+    ("yk_canceled_precedence", [row("y","yookassa",status="canceled"),row("r","other",stamp="2026-04-01")], "canceled", []),
+]
+
+
+def ast_route(source, h, raw=TOKEN, install=INSTALL):
+    tree = ast.parse(source)
+    matches = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)
+               and node.name == "desktop_payment_check"]
+    assert len(matches) == 1
+    fn = copy.deepcopy(matches[0])
+    fn.decorator_list.clear()
+    local = dict(
+        request=types.SimpleNamespace(get_json=lambda silent: {"install_id":install}),
+        service=h, bearer_token=lambda: raw, jsonify=lambda value: value,
+        fail=lambda message, code: ({"error":message}, code),
+        order_view=_stub_order_view, reconcile_known_order=h.observe,
+        app=types.SimpleNamespace(config={"YOOKASSA_FETCH":unexpected_provider}),
+        AuthError=type("AuthError",(Exception,),{}),
+        YooKassaFetchError=type("YooKassaFetchError",(Exception,),{}),
+        requests=types.SimpleNamespace(RequestException=type("RequestException",(Exception,),{})),
+    )
+    exec(compile(ast.fix_missing_locations(ast.Module(body=[fn],type_ignores=[])),
+                 "<exact-desktop-route-body>","exec"), local)
+    out = local["desktop_payment_check"]()
+    return out if isinstance(out,tuple) else (out,200)
+
+
+def assert_scenario(name, result, h, expected, observed):
+    response, code = result
+    assert code == 200 and response == {"state":"active","payment_state":expected}, name
+    assert h.calls[0] == ("owner",True,True) and h.calls[-1] == ("lease",True,True), name
+    assert [c[1] for c in h.calls if c[0] == "observe"] == observed, name
+    assert h.st.conn.total_changes == h.seed_changes, name
+
+
+class DesktopPaymentProviderVisibility(unittest.TestCase):
+    def invoke(self, harness, *, raw=TOKEN, install=INSTALL):
+        from flask import Flask
+        from server.admincenter import personal_checkout, synthetic_tariff_cabinet
+        app = Flask(__name__)
+        app.config.update(TESTING=True, PUBLIC_BASE_URL="https://fixture.invalid",
+                          YOOKASSA_FETCH=unexpected_provider)
+        with mock.patch.object(synthetic_tariff_cabinet,"enabled",return_value=False), mock.patch.object(
+                personal_checkout,"reconcile_known_order",harness.observe):
+            personal_checkout.register_personal_checkout(app,harness,unexpected_provider)
+            with app.test_client() as client:
+                result = client.post(APP_PATH, json={"install_id":install},
+                                      headers={"Authorization":"Bearer "+raw})
+        return result.get_json(), result.status_code
+
+    def test_existing_status_and_selection(self):
+        for name, rows, expected, observed in SCENARIOS:
+            with self.subTest(name=name):
+                h=Harness(rows)
+                h.seed_changes=h.st.conn.total_changes
+                try:
+                    assert_scenario(name,self.invoke(h),h,expected,observed)
+                finally:
+                    h.close()
+
+    def test_ownership_denial_and_final_lease_recheck(self):
+        h=Harness([row("r","other",payment="one")])
+        try:
+            self.assertEqual(self.invoke(h,install="different"),({"state":"replaced"},403))
+            self.assertEqual(h.calls,[("owner",True,False)])
+            h.calls.clear()
+            h.leasing="replaced"
+            self.assertEqual(self.invoke(h),({"state":"replaced"},403))
+            self.assertEqual(h.calls[-1],("lease",True,True))
+            self.assertFalse(any(c[0]=="observe" for c in h.calls))
+        finally:
+            h.close()
+
+
+def paired_ast(pre, post):
+    red=[]
+    for source, baseline in ((pre,True),(post,False)):
+        for name,rows,expected,observed in SCENARIOS:
+            h=Harness(rows)
+            h.seed_changes=h.st.conn.total_changes
+            try:
+                result=ast_route(source,h)
+                if baseline and name.startswith("other_"):
+                    assert result==({"state":"active","payment_state":"none"},200)
+                    red.append(name)
+                    assert_scenario(name,result,h,"none",observed)
+                else:
+                    assert_scenario(name,result,h,expected,observed)
+            finally:
+                h.close()
+        h=Harness([row("r","other",payment="one")])
+        try:
+            assert ast_route(source,h,install="different")==({"state":"replaced"},403)
+            assert h.calls==[("owner",True,False)]
+            h.calls.clear()
+            h.leasing="replaced"
+            assert ast_route(source,h)==({"state":"replaced"},403)
+            assert h.calls[-1]==("lease",True,True)
+            assert not any(c[0]=="observe" for c in h.calls)
+        finally:
+            h.close()
+    assert red==["other_pending","other_fake_credit","other_canceled"]
+    return len(SCENARIOS), len(red)
+
+
+if __name__=="__main__":
+    if len(sys.argv)==4 and sys.argv[1]=="--ast-check":
+        with open(sys.argv[2],"rb") as f: pre=f.read()
+        with open(sys.argv[3],"rb") as f: post=f.read()
+        n,red=paired_ast(pre,post)
+        print(f"AST_SQLITE_PAIRED_PASS {n}/{n}; BASELINE_RED {red}; AUTH_AND_LEASE_GUARDS 2/2; FLASK_NOT_RUN")
+    else:
+        unittest.main()
