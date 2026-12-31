@@ -1,0 +1,192 @@
+name: Android isolated hearing label JVM tests (review only)
+
+'on':
+  push:
+    branches:
+      - 'review/android-hearing-label-isolated-junit-20261231'
+
+permissions:
+  contents: read
+
+jobs:
+  hearing-label-isolated-junit:
+    if: >-
+      github.event_name == 'push' &&
+      github.repository == 'alexandervdanchenko-ai/Court' &&
+      github.ref == 'refs/heads/review/android-hearing-label-isolated-junit-20261231' &&
+      github.event.created == false &&
+      github.event.deleted == false &&
+      github.event.forced == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      SOURCE_COMMIT: '1518a3f4953956860195d3f051f7c2ed8d035aa7'
+    steps:
+      - name: Checkout the event commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify the reviewed source snapshot
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import hashlib, json, os, re, subprocess, sys
+          from pathlib import Path
+
+          def require(value):
+              if not value:
+                  raise ValueError('gate')
+
+          def git(*args):
+              return subprocess.check_output(['git', *args], stderr=subprocess.DEVNULL)
+
+          def verify():
+              safe_root = 'edaac761ab9155cc6e4d33ee49d4e087703fe1dc'
+              source = os.environ['SOURCE_COMMIT']
+              source_tree = '6bdc77fe7ba5db21a53a2412d7732786a56031e7'
+              android_tree = 'f34eac15a9948f4eb86b36ea4c805cc71460e880'
+              fileset = 'aa931520e7a83f7b72252b2a43f27d9914de8e266497c61f73a3bd2d9fe3b3aa'
+              workflow = '.github/workflows/android-hearing-label-isolated-junit.yml'
+              require(re.fullmatch(r'[0-9a-f]{40}', source))
+              require(os.environ['GITHUB_EVENT_NAME'] == 'push')
+              require(os.environ['GITHUB_REF'] == 'refs/heads/review/android-hearing-label-isolated-junit-20261231')
+              require(os.environ['GITHUB_REPOSITORY'] == 'alexandervdanchenko-ai/Court')
+              event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_bytes())
+              require(event['created'] is False and event['deleted'] is False and event['forced'] is False)
+              require(event['ref'] == os.environ['GITHUB_REF'])
+              require(event['before'] == source and event['after'] == os.environ['GITHUB_SHA'])
+              require(git('rev-parse', 'HEAD').decode().strip() == os.environ['GITHUB_SHA'])
+              require(git('show', '-s', '--format=%P', 'HEAD').decode().strip() == source)
+              require(git('show', '-s', '--format=%P', source).decode().strip() == safe_root)
+              require(git('show', '-s', '--format=%P', safe_root).decode().strip() == '')
+              require(git('rev-parse', safe_root + '^{tree}').decode().strip() == '7c1be4ca49ffc3511f6ab436260fc399a5c1cc66')
+              require(git('rev-parse', source + '^{tree}').decode().strip() == source_tree)
+              require(git('rev-parse', 'HEAD:android').decode().strip() == android_tree)
+              expected_change = b'A\0' + workflow.encode('ascii') + b'\0'
+              require(git('diff-tree', '--no-commit-id', '--name-status', '--no-renames', '-r', '-z', source, 'HEAD') == expected_change)
+              require(not git('status', '--porcelain', '--untracked-files=all'))
+              require(not git('clean', '-ndx'))  # preview only, includes ignored leftovers
+              rows = {}
+              workflow_seen = False
+              for record in git('ls-tree', '-r', '-z', '--full-tree', 'HEAD').split(b'\0'):
+                  if not record:
+                      continue
+                  meta, raw_path = record.split(b'\t', 1)
+                  mode, kind, oid = meta.decode('ascii').split(' ')
+                  path = raw_path.decode('utf-8', 'strict')
+                  require(re.fullmatch(r'[A-Za-z0-9._/-]+', path))
+                  require(all(p not in ('', '.', '..', '.git') for p in path.split('/')))
+                  require(kind == 'blob' and mode in ('100644', '100755'))
+                  require(re.fullmatch(r'[0-9a-f]{40}', oid))
+                  file = Path(path)
+                  require(file.is_file() and not file.is_symlink())
+                  raw = file.read_bytes()
+                  require(len(raw) == int(git('cat-file', '-s', oid)))
+                  require(raw == git('cat-file', 'blob', oid))
+                  require(git('hash-object', '--no-filters', '--', path).decode().strip() == oid)
+                  if path == workflow:
+                      require(not workflow_seen and mode == '100644')
+                      workflow_seen = True
+                  else:
+                      require(path.startswith('android/') and path not in rows)
+                      rows[path] = f'{mode} {len(raw)} {hashlib.sha256(raw).hexdigest()}  {path}\n'
+              require(workflow_seen and len(rows) == 9)
+              canonical = ''.join(rows[p] for p in sorted(rows)).encode('utf-8')
+              require(hashlib.sha256(canonical).hexdigest() == fileset)
+
+          try:
+              verify()
+          except Exception:
+              print('Source provenance gate failed.', file=sys.stderr)
+              sys.exit(1)
+          print('Reviewed source provenance gate passed.')
+          PY
+
+      - name: Verify the installed JDK and Gradle wrapper
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -x "${JAVA_HOME_17_X64:?}/bin/java"
+          "${JAVA_HOME_17_X64}/bin/java" -version 2>&1 | grep -Eq '(openjdk|java) version "17\.'
+          test -x "${JAVA_HOME_17_X64}/bin/javac"
+          printf '%s  %s\n' '81a82aaea5abcc8ff68b3dfcb58b3c3c429378efd98e7433460610fecd7ae45f' 'android/gradle/wrapper/gradle-wrapper.jar' | sha256sum --check --status
+          grep -Fqx 'distributionUrl=https\://services.gradle.org/distributions/gradle-8.13-bin.zip' android/gradle/wrapper/gradle-wrapper.properties
+          grep -Fqx 'distributionSha256Sum=20f1b1176237254a6fc204d8434196fa11a4cfb387567519c61556e8710aed78' android/gradle/wrapper/gradle-wrapper.properties
+      - name: Compile and run isolated exact six hearing label tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          java_home="${JAVA_HOME_17_X64:?}"
+          scratch="$(mktemp -d "$RUNNER_TEMP/courtmonitor-hearing-isolated.XXXXXX")"
+          cleanup() { rm -rf -- "$scratch"; }
+          trap cleanup EXIT
+          mkdir -p "$scratch/source" "$scratch/home" "$scratch/gradle"
+          git archive "$SOURCE_COMMIT" | tar -x -C "$scratch/source"
+          export SOURCE_DIR="$scratch/source"
+          verify_snapshot() {
+            python3 -I - <<'PY'
+          import hashlib, os, pathlib, sys
+          try:
+              root=pathlib.Path(os.environ['SOURCE_DIR'])
+              expected = (
+                  ("android/build.gradle.kts", 587, '90f93b7f3461b4db7ba56474f49c0e4f7208c1525d083d24a3a59dfda7c22ff7'),
+                  ("android/core/src/main/kotlin/ru/danchenko/courtmonitor/core/CommercialPublicAgenda.kt", 8535, '6a4441d1ca2bbe0e6323e89efa7f4f31b6ce7529f9f9a98dcfc2b22879b1e143'),
+                  ("android/core/src/test/kotlin/ru/danchenko/courtmonitor/core/CommercialHearingLabelTest.kt", 3316, '5b05aa579f139457ed186c49ffd6a1c86689a4976577abe7d4b0578fa38a8b90'),
+                  ("android/gradle/wrapper/LICENSE.gradle", 23622, '9536d88ea948603d18e232a13f5958d67807cd80828036b082bff171d2cf0703'),
+                  ("android/gradle/wrapper/NOTICE.gradle", 868, 'c2de5fd9adc7ccc4e1382a0e1f38ec6e14f8ca6e28d3c20289fe80353b019aa1'),
+                  ("android/gradle/wrapper/gradle-wrapper.jar", 43705, '81a82aaea5abcc8ff68b3dfcb58b3c3c429378efd98e7433460610fecd7ae45f'),
+                  ("android/gradle/wrapper/gradle-wrapper.properties", 338, '3b6b8df392b92f86332d907707f3d952a32c8d6e1fedabafe2b5ec3d933a78c4'),
+                  ("android/settings.gradle.kts", 287, 'f8e1d4b411558e78fc4434eff305f25723a188f04a0f37dc234b2fd8547ba8e2'),
+                  ("android/test-support/src/main/kotlin/ru/danchenko/courtmonitor/core/CalendarModelExcerpts.kt", 2322, '59b61ef7c98916745a36ee7782413c76636bb67c50714adca2bb947ee983ee7d'),
+              )
+              for name, size, digest in expected:
+                  file=root/name
+                  assert file.is_file() and not file.is_symlink()
+                  assert file.resolve()==file.absolute()
+                  raw=file.read_bytes()
+                  assert len(raw)==size and hashlib.sha256(raw).hexdigest()==digest
+          except Exception:
+              print('HOLD_ISOLATED_SOURCE',file=sys.stderr)
+              sys.exit(1)
+          PY
+          }
+          verify_snapshot
+          if ! (
+            cd "$scratch/source/android"
+            env -i HOME="$scratch/home" GRADLE_USER_HOME="$scratch/gradle" JAVA_HOME="$java_home" PATH="$java_home/bin:/usr/bin:/bin" LC_ALL=C.UTF-8 "$java_home/bin/java" -classpath gradle/wrapper/gradle-wrapper.jar org.gradle.wrapper.GradleWrapperMain --no-daemon --no-build-cache --no-configuration-cache --console=plain -Porg.gradle.java.installations.auto-download=false test
+          ) > "$scratch/gradle.log" 2>&1; then
+            echo 'HOLD_ISOLATED_HEARING_EXECUTION'
+            exit 1
+          fi
+          verify_snapshot
+          python3 -I - <<'PY'
+          import os, pathlib, sys, xml.etree.ElementTree as ET
+          try:
+              root=pathlib.Path(os.environ['SOURCE_DIR'])/'android/build/test-results/test'
+              assert root.is_dir() and not root.is_symlink() and root.resolve()==root.absolute()
+              reports=list(root.glob('TEST-*.xml'))
+              assert len(reports)==1
+              report=reports[0]
+              assert report.name=='TEST-ru.danchenko.courtmonitor.core.CommercialHearingLabelTest.xml'
+              assert report.is_file() and not report.is_symlink() and 0<report.stat().st_size<=65536
+              raw=report.read_bytes()
+              assert 0<len(raw)<=65536 and b'<!DOCTYPE' not in raw and b'<!ENTITY' not in raw
+              suite=ET.fromstring(raw)
+              assert suite.tag=='testsuite'
+              assert suite.attrib['name']=='ru.danchenko.courtmonitor.core.CommercialHearingLabelTest'
+              assert all(int(suite.attrib[x])==v for x,v in [('tests',6),('failures',0),('errors',0),('skipped',0)])
+              cases=suite.findall('testcase')
+              expected=['explicitMidnightRemainsKnownAndTimezoneIsNotInferred','existingDotDateAndOneDigitHourRetainCivilClock','dateOnlyDoesNotBecomeMidnightOrKnownClock','malformedClockKeepsKnownDateButDoesNotGuessTime','missingAndUnrecognizedDatesRemainDistinct','explicitOffsetIsNeverConvertedOrEchoedAsConfirmedTime']
+              assert len(cases)==len(expected) and sorted(c.attrib['name'] for c in cases)==sorted(expected)
+              assert all(c.attrib['classname']=='ru.danchenko.courtmonitor.core.CommercialHearingLabelTest' and not list(c) for c in cases)
+          except Exception:
+              print('HOLD_ISOLATED_HEARING_REPORT',file=sys.stderr)
+              sys.exit(1)
+          print('HEARING_LABEL_ISOLATED_JUNIT: 6 exact synthetic JVM tests passed; 0 failed/errors/skipped; NOT_FULL_SOURCE_UI_APK_OR_PROVIDER_ACCEPTANCE')
+          PY
