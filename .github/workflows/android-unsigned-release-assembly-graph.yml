@@ -1,0 +1,442 @@
+name: Android unsigned release assembly graph dry-run only (review only)
+
+'on':
+  push:
+    branches:
+      - 'review/android-unsigned-release-assembly-graph-20261231'
+
+permissions:
+  contents: read
+
+jobs:
+  unsigned-release-assembly-graph:
+    if: >-
+      github.event_name == 'push' &&
+      github.repository == 'alexandervdanchenko-ai/Court' &&
+      github.ref == 'refs/heads/review/android-unsigned-release-assembly-graph-20261231' &&
+      github.event.created == false &&
+      github.event.deleted == false &&
+      github.event.forced == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      SOURCE_COMMIT: 'ee3a4af94a23f4dcd0ff31222a397c36a095e640'
+    steps:
+      - name: Checkout the event commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 4
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify the reviewed source snapshot
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import hashlib, json, os, re, subprocess, sys
+          from pathlib import Path
+
+          def require(value):
+              if not value:
+                  raise ValueError('gate')
+
+          def git(*args):
+              return subprocess.check_output(['git', *args], stderr=subprocess.DEVNULL)
+
+          def verify():
+              safe_root = 'edaac761ab9155cc6e4d33ee49d4e087703fe1dc'
+              source = os.environ['SOURCE_COMMIT']
+              old_source = '435f2cb61d75e440612c1a5d35dbe82f18e80d6c'
+              old_tree = '75d5f7fa1783c872085e0a6baec85141989c1612'
+              old_android = '0ecad1b9009b9079ac6169f0629dacd930e827e1'
+              source_tree = '859f6ad308042f41bb0aa4549b0195832ef469d0'
+              android_tree = 'daa15a0f8bb987f4d232d67640e8e122e72c7c8c'
+              fileset = 'f75027054b75835e5d2668a9521505294d3f774a92397347b8890c8c63a6559a'
+              workflow = '.github/workflows/android-unsigned-release-assembly-graph.yml'
+              require(re.fullmatch(r'[0-9a-f]{40}', source))
+              require(os.environ['GITHUB_EVENT_NAME'] == 'push')
+              require(os.environ['GITHUB_REF'] == 'refs/heads/review/android-unsigned-release-assembly-graph-20261231')
+              require(os.environ['GITHUB_REPOSITORY'] == 'alexandervdanchenko-ai/Court')
+              event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_bytes())
+              require(event['created'] is False and event['deleted'] is False and event['forced'] is False)
+              require(event['ref'] == os.environ['GITHUB_REF'])
+              require(event['before'] == source and event['after'] == os.environ['GITHUB_SHA'])
+              require(git('rev-parse', 'HEAD').decode().strip() == os.environ['GITHUB_SHA'])
+              require(git('show', '-s', '--format=%P', 'HEAD').decode().strip() == source)
+              require(git('show', '-s', '--format=%P', source).decode().strip() == old_source)
+              require(git('show', '-s', '--format=%P', old_source).decode().strip() == safe_root)
+              require(git('show', '-s', '--format=%P', safe_root).decode().strip() == '')
+              require(git('rev-parse', safe_root + '^{tree}').decode().strip() == '7c1be4ca49ffc3511f6ab436260fc399a5c1cc66')
+              require(git('rev-parse', old_source + '^{tree}').decode().strip() == old_tree)
+              require(git('rev-parse', old_source + ':android').decode().strip() == old_android)
+              require(git('rev-parse', source + '^{tree}').decode().strip() == source_tree)
+              require(git('rev-parse', 'HEAD:android').decode().strip() == android_tree)
+              activity = 'android/app/src/main/java/ru/danchenko/courtmonitor/CommercialReaderActivity.kt'
+              core = 'android/core/src/main/kotlin/ru/danchenko/courtmonitor/core/CommercialPublicAgenda.kt'
+              test = 'android/core/src/test/kotlin/ru/danchenko/courtmonitor/core/CommercialHearingLabelTest.kt'
+              changed = git('diff-tree', '--no-commit-id', '--name-status', '--no-renames', '-r', '-z', old_source, source)
+              require(changed == b'M\0' + activity.encode('ascii') + b'\0M\0' + core.encode('ascii') + b'\0A\0' + test.encode('ascii') + b'\0')
+              require(git('rev-parse', old_source + ':' + activity).decode().strip() == '9a38a2cba55d3b8629483c813a42156bf13b5a7f')
+              require(git('rev-parse', source + ':' + activity).decode().strip() == 'f1bffa311c159f12f6fbb10fa3fdbfe9b49532a5')
+              require(git('rev-parse', old_source + ':' + core).decode().strip() == 'd8028624525dc0c28da81be471eac5072fb970ec')
+              require(git('rev-parse', source + ':' + core).decode().strip() == 'cb8050a0f4817a632f8e4f7368281ea7b5d06615')
+              require(git('rev-parse', source + ':' + test).decode().strip() == 'c664a9421b507fa78177332188b567ef45d9bbd5')
+              expected_change = b'A\0' + workflow.encode('ascii') + b'\0'
+              require(git('diff-tree', '--no-commit-id', '--name-status', '--no-renames', '-r', '-z', source, 'HEAD') == expected_change)
+              require(not git('status', '--porcelain', '--untracked-files=all'))
+              require(not git('clean', '-ndx'))  # preview only, includes ignored leftovers
+              rows = {}
+              workflow_seen = False
+              for record in git('ls-tree', '-r', '-z', '--full-tree', 'HEAD').split(b'\0'):
+                  if not record:
+                      continue
+                  meta, raw_path = record.split(b'\t', 1)
+                  mode, kind, oid = meta.decode('ascii').split(' ')
+                  path = raw_path.decode('utf-8', 'strict')
+                  require(re.fullmatch(r'[A-Za-z0-9._/-]+', path))
+                  require(all(p not in ('', '.', '..', '.git') for p in path.split('/')))
+                  require(kind == 'blob' and mode in ('100644', '100755'))
+                  require(re.fullmatch(r'[0-9a-f]{40}', oid))
+                  file = Path(path)
+                  require(file.is_file() and not file.is_symlink())
+                  raw = file.read_bytes()
+                  require(len(raw) == int(git('cat-file', '-s', oid)))
+                  require(raw == git('cat-file', 'blob', oid))
+                  require(git('hash-object', '--no-filters', '--', path).decode().strip() == oid)
+                  if path == workflow:
+                      require(not workflow_seen and mode == '100644')
+                      workflow_seen = True
+                  else:
+                      require(path.startswith('android/') and path not in rows)
+                      rows[path] = f'{mode} {len(raw)} {hashlib.sha256(raw).hexdigest()}  {path}\n'
+              require(workflow_seen and len(rows) == 91)
+              canonical = ''.join(rows[p] for p in sorted(rows)).encode('utf-8')
+              require(hashlib.sha256(canonical).hexdigest() == fileset)
+
+          try:
+              verify()
+          except Exception:
+              print('Source provenance gate failed.', file=sys.stderr)
+              sys.exit(1)
+          print('Reviewed source provenance gate passed.')
+          PY
+
+      - name: Verify the installed toolchain and Gradle wrapper
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -x "${JAVA_HOME_17_X64:?}/bin/java"
+          "${JAVA_HOME_17_X64}/bin/java" -version 2>&1 | grep -Eq '(openjdk|java) version "17\.'
+          test -x "${JAVA_HOME_17_X64}/bin/javac"
+          test "${ANDROID_HOME:?}" = '/usr/local/lib/android/sdk'
+          test "${ANDROID_SDK_ROOT:?}" = "$ANDROID_HOME"
+          test -r "$ANDROID_HOME/platforms/android-36/android.jar"
+          test -x "$ANDROID_HOME/build-tools/36.0.0/aapt2"
+          printf '%s  %s\n' '81a82aaea5abcc8ff68b3dfcb58b3c3c429378efd98e7433460610fecd7ae45f' 'android/gradle/wrapper/gradle-wrapper.jar' | sha256sum --check --status
+          grep -Fqx 'distributionUrl=https\://services.gradle.org/distributions/gradle-8.13-bin.zip' android/gradle/wrapper/gradle-wrapper.properties
+          grep -Fqx 'distributionSha256Sum=20f1b1176237254a6fc204d8434196fa11a4cfb387567519c61556e8710aed78' android/gradle/wrapper/gradle-wrapper.properties
+          printf '%s\n' 'Pinned toolchain and wrapper checks passed.'
+
+      - name: Inspect sole unsigned release assembly task graph without task actions
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          if ! scratch="$(mktemp -d "${RUNNER_TEMP:?}/courtmonitor-assembly-graph.XXXXXX" 2>/dev/null)"; then
+              echo HOLD_ASSEMBLY_GRAPH_SOURCE
+              exit 1
+          fi
+          trap 'rm -rf -- "$scratch" 2>/dev/null || true' EXIT
+          if ! mkdir -p "$scratch/source" "$scratch/home" "$scratch/gradle" 2>/dev/null ||
+             ! git archive --format=tar "$SOURCE_COMMIT" 2>/dev/null | /usr/bin/tar -xf - -C "$scratch/source" 2>/dev/null; then
+              echo HOLD_ASSEMBLY_GRAPH_SOURCE
+              exit 1
+          fi
+          verify_snapshot() {
+              python3 -I - "$scratch/source" "$SOURCE_COMMIT" "$1" <<'PY'
+          import hashlib, pathlib, re, subprocess, sys
+          try:
+              root=pathlib.Path(sys.argv[1]).resolve(strict=True)
+              commit=sys.argv[2]
+              phase=sys.argv[3]
+              assert commit=='ee3a4af94a23f4dcd0ff31222a397c36a095e640' and phase in ('before','after')
+              raw=subprocess.check_output(['git','ls-tree','-r','-z','--full-tree',commit],stderr=subprocess.DEVNULL)
+              rows={}
+              for record in raw.split(b'\0'):
+                  if not record: continue
+                  meta,p=record.split(b'\t',1)
+                  mode,kind,oid=meta.decode('ascii').split(' ')
+                  name=p.decode('ascii')
+                  assert name.startswith('android/') and re.fullmatch(r'[A-Za-z0-9._/-]+',name)
+                  assert all(x not in ('','.','..','.git') for x in name.split('/'))
+                  assert kind=='blob' and mode=='100644' and name not in rows
+                  f=root/name
+                  assert f.is_file() and not f.is_symlink() and f.resolve()==f.absolute()
+                  b=f.read_bytes()
+                  assert b==subprocess.check_output(['git','cat-file','blob',oid],stderr=subprocess.DEVNULL)
+                  rows[name]=f'{mode} {len(b)} {hashlib.sha256(b).hexdigest()}  {name}\n'
+              assert len(rows)==91 and hashlib.sha256(''.join(rows[k] for k in sorted(rows)).encode()).hexdigest()=='f75027054b75835e5d2668a9521505294d3f774a92397347b8890c8c63a6559a'
+              if phase=='before':
+                  assert {str(f.relative_to(root)) for f in root.rglob('*') if f.is_file()}==set(rows)
+                  assert not (root/'android/app/build').exists() and not (root/'android/core/build').exists()
+              for p in ('tests/fixtures/mobile_relay','ios/CourtCore/Tests/CourtCoreTests/Fixtures','android/app/src/androidTest/assets/test_tls','tests/fixtures/signed_access'):
+                  # Never fabricate fixture dirs; any real tracked files remain as admitted source.
+                  assert not (root/p).exists()
+          except Exception:
+              print('HOLD_ASSEMBLY_GRAPH_SOURCE',file=sys.stderr)
+              sys.exit(1)
+          PY
+          }
+          verify_snapshot before
+          cat > "$scratch/graph-only.gradle" <<'GROOVY'
+          import org.gradle.api.GradleException
+          import org.gradle.api.Action
+          import org.gradle.api.artifacts.ProjectDependency
+          import org.gradle.api.artifacts.ExternalModuleDependency
+          import org.gradle.api.artifacts.FileCollectionDependency
+          import org.gradle.util.GradleVersion
+          import groovy.json.JsonOutput
+          import java.security.MessageDigest
+          import java.nio.file.Files
+          import java.nio.file.LinkOption
+          import java.nio.file.StandardOpenOption
+          import java.nio.charset.StandardCharsets
+
+          def fixedTarget=':app:assembleRelease'
+          def scope=new File(System.getenv('ASSEMBLY_SCOPE')).canonicalFile
+          def receipt=new File(scope,'graph-only.json')
+          def appBuild=new File(scope,'source/android/app/build').absoluteFile.toPath()
+          def coreBuild=new File(scope,'source/android/core/build').absoluteFile.toPath()
+          def apkDir=appBuild.resolve('outputs/apk/release')
+          def apk=apkDir.resolve('app-release-unsigned.apk')
+          def safePath={ path -> path instanceof String && path==~ /:(app|core):[A-Za-z][A-Za-z0-9]{0,80}/ }
+          def safeClass={ name -> name instanceof String && name.length()<=240 && name==~ /(?:com[.]android[.]build[.]gradle|org[.]gradle|org[.]jetbrains[.]kotlin[.]gradle)(?:[.][A-Za-z_$][A-Za-z0-9_$]{0,100})+/ }
+          def guard={ ok -> if (!ok) throw new GradleException('HOLD_ASSEMBLY_GRAPH_METADATA') }
+          def hash={ String value -> MessageDigest.getInstance('SHA-256').digest(value.getBytes(StandardCharsets.US_ASCII)).encodeHex().toString() }
+          def inventory={ List<String> rows ->
+              guard(rows.size()<=3000 && rows.toSet().size()==rows.size())
+              [count:rows.size(),sha256:hash(rows.sort().join('\n')+(rows.isEmpty()?'':'\n'))]
+          }
+          def compileConfigurations=[]
+          def runtimeConfigurations=[]
+          gradle.beforeProject { project ->
+              if (project.path==':app') {
+                  project.pluginManager.withPlugin('com.android.application') {
+                      def components=project.extensions.getByName('androidComponents')
+                      guard(components.pluginVersion.version=='8.13.2')
+                      components.onVariants(components.selector().withName('release'), { variant ->
+                          guard(variant.name=='release' && variant.buildType=='release')
+                          compileConfigurations.add(variant.compileConfiguration)
+                          runtimeConfigurations.add(variant.runtimeConfiguration)
+                          guard(compileConfigurations.size()==1 && runtimeConfigurations.size()==1)
+                      } as Action)
+                  }
+              }
+          }
+          // Dry-run must not enter any task action callback.
+          gradle.taskGraph.beforeTask { task -> throw new GradleException('HOLD_ASSEMBLY_GRAPH_UNEXPECTED_ACTION') }
+          gradle.taskGraph.afterTask { task,state -> throw new GradleException('HOLD_ASSEMBLY_GRAPH_UNEXPECTED_ACTION') }
+          gradle.taskGraph.whenReady { graph ->
+              try {
+                  guard(GradleVersion.current().version=='8.13' && gradle.startParameter.dryRun && gradle.startParameter.rerunTasks && !gradle.startParameter.offline)
+                  guard(gradle.startParameter.taskNames == [fixedTarget])
+                  guard(gradle.startParameter.excludedTaskNames.isEmpty() && !gradle.startParameter.parallelProjectExecutionEnabled && gradle.startParameter.maxWorkerCount==1)
+                  guard(!gradle.startParameter.configurationCacheRequested && gradle.includedBuilds.isEmpty())
+                  guard(gradle.rootProject.rootDir.canonicalFile == new File(scope,'source/android').canonicalFile)
+                  guard(gradle.rootProject.allprojects*.path.toSet() == [':',':app',':core'].toSet())
+                  def app=gradle.rootProject.project(':app')
+                  guard(app.extensions.getByName('androidComponents').pluginVersion.version == '8.13.2')
+                  // Test null only, never inspect signing material or credentials.
+                  guard(app.extensions.getByName('android').buildTypes.getByName('release').signingConfig==null)
+                  def cfg=app.configurations.getByName('releaseCompileClasspath')
+                  def runtime=app.configurations.getByName('releaseRuntimeClasspath')
+                  guard(compileConfigurations.size()==1 && compileConfigurations[0].is(cfg) && cfg.canBeResolved && !cfg.canBeConsumed)
+                  guard(runtimeConfigurations.size()==1 && runtimeConfigurations[0].is(runtime) && runtime.canBeResolved && !runtime.canBeConsumed)
+                  def declared=app.configurations.getByName('implementation').dependencies.withType(ProjectDependency)
+                  guard(declared.size()==1 && declared.iterator().next().getPath()==':core')
+                  def inherited=cfg.allDependencies.withType(ProjectDependency)
+                  guard(inherited.size()==1 && inherited.iterator().next().getPath()==':core')
+                  def tasks=graph.allTasks
+                  guard(tasks.size()>0 && tasks.size()<=128)
+                  def names=tasks*.path
+                  guard(names.every{safePath(it)} && names.toSet().size()==names.size())
+                  def target=tasks.find{it.path==fixedTarget}
+                  def jar=tasks.find{it.path==':core:jar'}
+                  guard(target!=null && jar!=null && jar instanceof org.gradle.api.tasks.bundling.Jar)
+                  def closure={ seed ->
+                      def reached=[] as Set
+                      def pending=[seed]
+                      while(!pending.isEmpty()) {
+                          def task=pending.remove(pending.size()-1)
+                          guard(task in tasks)
+                          if(reached.add(task)) {
+                              guard(reached.size()<=128)
+                              pending.addAll(graph.getDependencies(task))
+                          }
+                      }
+                      reached
+                  }
+                  def direct=closure(target)
+                  // Exact previously commissioned public project artifact producer root; metadata only.
+                  def roots=cfg.getBuildDependencies().getDependencies(null)
+                  guard(roots.size()==1 && roots.contains(jar))
+                  def producer=closure(jar)
+                  guard(producer*.path.toSet()==[':core:checkKotlinGradlePluginConfigurationErrors',':core:classes',':core:compileJava',':core:compileKotlin',':core:jar',':core:processResources'].toSet())
+                  def finalizers=[]; def edges=[]; def rows=[]
+                  for (task in tasks) {
+                      def finals=task.getFinalizedBy().getDependencies(task)
+                      guard(finals.size()<=128)
+                      finals.each { dep -> guard(dep in tasks && safePath(dep.path));finalizers.add(task.path+'\t'+dep.path) }
+                      graph.getDependencies(task).each { dep -> guard(dep in tasks && safePath(dep.path));edges.add(task.path+'\t'+dep.path) }
+                      guard(finalizers.size()<=128 && edges.size()<=1024)
+                      // Public task metadata only. Strip solely Gradle generated Decorated subclass label.
+                      Class taskType=task.getClass()
+                      if(taskType.name.endsWith('_Decorated')) taskType=taskType.superclass
+                      guard(taskType!=null && safeClass(taskType.name))
+                      def outputs=task.outputs.files.files
+                      guard(outputs.size()<=128)
+                      int appCount=0;int coreCount=0;int apkCount=0
+                      for (output in outputs) {
+                          def path=output.absoluteFile.toPath()
+                          guard(path.isAbsolute() && path.normalize()==path)
+                          guard(path.startsWith(appBuild) || path.startsWith(coreBuild))
+                          // Only owned known roots; no enumeration or file content reads.
+                          guard(output.canonicalFile.toPath()==path)
+                          def lower=output.name.toLowerCase(java.util.Locale.ROOT)
+                          guard(!(lower==~ /.*[.](aab|aar|apks|idsig)/))
+                          guard(!path.startsWith(appBuild.resolve('outputs/bundle')))
+                          if(path.startsWith(appBuild.resolve('outputs/apk'))) {
+                              guard(path.startsWith(apkDir))
+                              if(lower.endsWith('.apk')) guard(path==apk)
+                              apkCount++
+                          } else {
+                              guard(!lower.endsWith('.apk'))
+                              if(path.startsWith(appBuild)) appCount++ else coreCount++
+                          }
+                      }
+                      def coverage=(task in direct?'D':'-')+(task in producer?'P':'-')
+                      rows.add([task.path,taskType.name,appCount,coreCount,apkCount,coverage])
+                  }
+                  guard(rows.size()==tasks.size() && edges.toSet().size()==edges.size() && finalizers.toSet().size()==finalizers.size())
+                  // Same previously commissioned task registry and declared external buildscript classpath pins.
+                  def registry=[]; def classpath=[]
+                  gradle.rootProject.allprojects.sort{it.path}.each { p ->
+                      def registered=p.tasks.getNames().toList()
+                      guard(registered.size()>0 && registered.size()<=1000 && registered.size()==registered.toSet().size())
+                      guard(registered.every{it==~ /[A-Za-z_][A-Za-z0-9_.-]{0,127}/})
+                      registered.each{registry.add(p.path+'\t'+it)}
+                      def cp=p.buildscript.configurations.getByName('classpath')
+                      def recordDeps={ depSet,label ->
+                          def deps=depSet.toList()
+                          guard(deps.size()<=100 && deps.every{it instanceof ExternalModuleDependency && !(it instanceof FileCollectionDependency)})
+                          deps.each { d ->
+                              guard([d.group,d.name,d.version].every{it instanceof String && it==~ /[A-Za-z0-9][A-Za-z0-9._-]{0,127}/})
+                              guard(!d.version.toUpperCase(Locale.ROOT).endsWith('SNAPSHOT'))
+                              def vc=d.versionConstraint
+                              guard(vc.requiredVersion==d.version && vc.preferredVersion=='' && vc.strictVersion=='' && vc.rejectedVersions.isEmpty() && vc.branch==null)
+                              guard(d.artifacts.isEmpty() && d.excludeRules.isEmpty() && d.targetConfiguration==null)
+                              classpath.add(p.path+'\t'+label+'\t'+d.group+':'+d.name+':'+d.version+'\t'+d.transitive+'\t'+d.changing+'\t'+d.endorsingStrictVersions)
+                          }
+                      }
+                      recordDeps(cp.dependencies,'direct');recordDeps(cp.allDependencies,'all')
+                  }
+                  def registryPin=inventory(registry);def classpathPin=inventory(classpath)
+                  guard(registryPin==[count:470,sha256:'f78068ea367948092ba4fcfc4562b5f89a95d6be5b752d1af8c88d4f0ea0b76e'])
+                  guard(classpathPin==[count:8,sha256:'faa22de5432b7d461d2d2b12a623ab0633b1ffc85b1a13147c6f9c96266289a1'])
+                  // Discovery only; no actual task approval or APK. Fixed safe graph data, no output paths.
+                  def data=[tasks:rows.sort{it[0]},edges:edges.sort(),finalizers:finalizers.sort(),registry:registryPin,classpath:classpathPin,
+                      direct:direct*.path.toList().sort(),producer:producer*.path.toList().sort()]
+                  guard(!receipt.exists() && !Files.isSymbolicLink(receipt.toPath()))
+                  def encoded=JsonOutput.toJson(data)+'\n'
+                  guard(encoded.length()>0 && encoded.length()<=131072)
+                  Files.writeString(receipt.toPath(),encoded,StandardCharsets.US_ASCII,StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE,LinkOption.NOFOLLOW_LINKS)
+              } catch(Exception ignored) {
+                  throw new GradleException('HOLD_ASSEMBLY_GRAPH_METADATA')
+              }
+          }
+          GROOVY
+          # Gradle --dry-run disables task actions in the root build. The exact
+          # reviewed source configures only :app and :core; no composite builds,
+          # buildSrc, arbitrary init scripts, or user profile.
+          if ! (
+              cd "$scratch/source/android"
+              java_home="${JAVA_HOME_17_X64:?}"
+              timeout 600 env -i HOME="$scratch/home" GRADLE_USER_HOME="$scratch/gradle" JAVA_HOME="$java_home" PATH="$java_home/bin:/usr/bin:/bin" ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" ASSEMBLY_SCOPE="$scratch" LC_ALL=C.UTF-8 "$java_home/bin/java" -classpath gradle/wrapper/gradle-wrapper.jar org.gradle.wrapper.GradleWrapperMain --dry-run --rerun-tasks --no-daemon --no-build-cache --no-configuration-cache --no-parallel --max-workers=1 --console=plain --quiet --warning-mode=none -Pandroid.builder.sdkDownload=false -Porg.gradle.java.installations.auto-download=false --init-script "$scratch/graph-only.gradle" :app:assembleRelease
+          ) >/dev/null 2>&1; then
+              echo HOLD_ASSEMBLY_GRAPH_DRY_RUN
+              exit 1
+          fi
+          verify_snapshot after
+          python3 -I - "$scratch" <<'PY'
+          import hashlib,json,os,pathlib,re,stat,sys
+          def require(x):
+              if not x: raise ValueError()
+          def unique(pairs):
+              d={}
+              for k,v in pairs:require(k not in d);d[k]=v
+              return d
+          def pin(rows):
+              require(rows==sorted(set(rows)))
+              b=('\n'.join(rows)+('\n' if rows else '')).encode('ascii')
+              return len(rows),hashlib.sha256(b).hexdigest()
+          try:
+              root=pathlib.Path(sys.argv[1]).resolve(strict=True)
+              receipt=root/'graph-only.json';m=receipt.lstat()
+              require(stat.S_ISREG(m.st_mode) and m.st_nlink==1 and receipt.resolve(strict=True)==receipt.absolute() and 0<m.st_size<=131072)
+              stamp=lambda x:(x.st_dev,x.st_ino,x.st_size,x.st_mtime_ns,x.st_nlink)
+              with os.fdopen(os.open(receipt,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as f:
+                  require(stamp(os.fstat(f.fileno()))==stamp(m));raw=f.read(131073);require(len(raw)==m.st_size and stamp(os.fstat(f.fileno()))==stamp(m))
+              require(stamp(receipt.lstat())==stamp(m))
+              obj=json.loads(raw.decode('ascii'),object_pairs_hook=unique)
+              require(type(obj) is dict and set(obj)=={'tasks','edges','finalizers','registry','classpath','direct','producer'})
+              require(obj['registry']=={'count':470,'sha256':'f78068ea367948092ba4fcfc4562b5f89a95d6be5b752d1af8c88d4f0ea0b76e'})
+              require(obj['classpath']=={'count':8,'sha256':'faa22de5432b7d461d2d2b12a623ab0633b1ffc85b1a13147c6f9c96266289a1'})
+              safe=lambda x:type(x) is str and re.fullmatch(r':(?:app|core):[A-Za-z][A-Za-z0-9]{0,80}',x)
+              safe_type=lambda x:type(x) is str and len(x)<=240 and re.fullmatch(r'(?:com\.android\.build\.gradle|org\.gradle|org\.jetbrains\.kotlin\.gradle)(?:\.[A-Za-z_$][A-Za-z0-9_$]{0,100})+',x)
+              tasks=obj['tasks'];edges=obj['edges'];finalizers=obj['finalizers'];direct=obj['direct'];producer=obj['producer']
+              require(type(tasks) is list and 1<=len(tasks)<=128)
+              require(all(type(row) is list and len(row)==6 and safe(row[0]) and safe_type(row[1]) and all(type(n) is int and 0<=n<=128 for n in row[2:5]) and sum(row[2:5])<=128 and row[5] in {'D-','-P','DP','--'} for row in tasks))
+              names=[r[0] for r in tasks];require(names==sorted(set(names)) and ':app:assembleRelease' in names and ':core:jar' in names)
+              require(type(direct) is list and direct==sorted(set(direct)) and ':app:assembleRelease' in direct and all(x in names for x in direct))
+              known_core={':core:checkKotlinGradlePluginConfigurationErrors',':core:classes',':core:compileJava',':core:compileKotlin',':core:jar',':core:processResources'}
+              require(type(producer) is list and producer==sorted(known_core) and all(x in names for x in producer))
+              require(all(row[5]==('D' if row[0] in direct else '-')+('P' if row[0] in producer else '-') for row in tasks))
+              def check_pairs(rows,cap):
+                  require(type(rows) is list and len(rows)<=cap and rows==sorted(set(rows)))
+                  require(all(type(x) is str and x.count('\t')==1 and all(y in names for y in x.split('\t')) for x in rows))
+              check_pairs(edges,1024);check_pairs(finalizers,128)
+              def closure(seed):
+                  reached=set();pending=[seed]
+                  while pending:
+                      x=pending.pop();require(x in names)
+                      if x not in reached:
+                          reached.add(x);require(len(reached)<=128)
+                          pending.extend(e.split('\t')[1] for e in edges if e.split('\t')[0]==x)
+                  return reached
+              require(closure(':app:assembleRelease')==set(direct) and closure(':core:jar')==set(producer))
+              # No actual task build output files after graph-only run.
+              count=0
+              for module in ('','app','core'):
+                  build=root/'source/android'/module/'build'
+                  if not build.exists():require(not build.is_symlink());continue
+                  require(build.is_dir() and not build.is_symlink() and build.resolve()==build.absolute())
+                  for current,dirs,files in os.walk(build,followlinks=False):
+                      d=pathlib.Path(current);count+=len(dirs)+len(files)
+                      require(count<=2048 and len(d.relative_to(build).parts)<=16 and not files and all(not (d/n).is_symlink() for n in dirs))
+              rows=['\t'.join(map(str,row)) for row in tasks]
+              task_count,task_sha=pin(rows);edge_count,edge_sha=pin(edges);final_count,final_sha=pin(finalizers)
+              lines=['ASSEMBLY_GRAPH_TASK_INVENTORY '+str(task_count)+' '+task_sha,
+                     'ASSEMBLY_GRAPH_EDGE_INVENTORY '+str(edge_count)+' '+edge_sha,
+                     'ASSEMBLY_GRAPH_FINALIZER_INVENTORY '+str(final_count)+' '+final_sha,
+                     'ASSEMBLY_GRAPH_CLOSURE '+str(len(direct))+' '+str(len(producer))+' '+str(len(set(names)-set(direct)-set(producer)))]
+              lines.extend('ASSEMBLY_GRAPH_TASK '+r.replace('\t',' ') for r in rows)
+              lines.extend('ASSEMBLY_GRAPH_EDGE '+e.replace('\t',' ') for e in edges)
+              lines.extend('ASSEMBLY_GRAPH_FINALIZER '+e.replace('\t',' ') for e in finalizers)
+              lines.append('ASSEMBLY_GRAPH_DRY_RUN_METADATA_ONLY_NO_TASK_ACTIONS_NO_APK')
+              result='\n'.join(lines)+'\n';require(len(result.encode('ascii'))<=131072)
+          except Exception:
+              print('HOLD_ASSEMBLY_GRAPH_METADATA',file=sys.stderr);sys.exit(1)
+          print(result,end='')
+          PY
