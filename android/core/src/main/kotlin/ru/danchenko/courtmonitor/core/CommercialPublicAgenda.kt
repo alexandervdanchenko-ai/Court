@@ -66,6 +66,7 @@ class CommercialPublicAgenda private constructor(private val cases: List<Commerc
         private val timePattern = Regex("^([01]?[0-9]|2[0-3]):([0-5][0-9])$")
         private val dotDate = DateTimeFormatter.ofPattern("dd.MM.uuuu",Locale.ROOT)
             .withResolverStyle(ResolverStyle.STRICT)
+        private val clockFormat = DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)
         private val referenceZone = ZoneId.of("Europe/Moscow")
         fun referenceDate(now: Instant): LocalDate = now.atZone(referenceZone).toLocalDate()
 
@@ -88,6 +89,20 @@ class CommercialPublicAgenda private constructor(private val cases: List<Commerc
                 CommercialAgendaPeriod.MONTH -> first.format(DateTimeFormatter.ofPattern("MM.uuuu", Locale.ROOT))
             }
             return "$label (период МСК)"
+        }
+
+        /** Render civil source fields without inferring or converting the court time zone. */
+        fun hearingLabel(row: CommercialPublicCaseRow): String {
+            val date = row.hearingDate ?: return if (row.dateUnrecognized)
+                "дата заседания в снимке не распознана" else "дата заседания в снимке не указана"
+            val clock = when (row.clock) {
+                CommercialAgendaClock.PROVIDED -> row.hearingTime?.let {
+                    "${it.format(clockFormat)} · время из снимка, часовой пояс не указан"
+                } ?: "время не подтверждено"
+                CommercialAgendaClock.NOT_PROVIDED -> "время не указано"
+                else -> "время не подтверждено"
+            }
+            return "${date.format(dotDate)}, $clock"
         }
 
         fun shift(period: CommercialAgendaPeriod, anchor: LocalDate, delta: Long): LocalDate =

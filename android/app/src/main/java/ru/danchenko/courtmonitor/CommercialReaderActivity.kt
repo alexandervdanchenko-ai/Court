@@ -24,13 +24,10 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import java.time.Instant
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicLong
 import ru.danchenko.courtmonitor.core.CommercialAgendaAnchor
-import ru.danchenko.courtmonitor.core.CommercialAgendaClock
 import ru.danchenko.courtmonitor.core.CommercialAgendaPeriod
 import ru.danchenko.courtmonitor.core.CommercialPublicAgenda
 import ru.danchenko.courtmonitor.core.CommercialPublicCaseRow
@@ -319,14 +316,7 @@ class CommercialReaderActivity : Activity() {
 
     private fun caseText(case: CommercialPublicCaseRow): String {
         val unspecified = getString(R.string.commercial_reader_unknown)
-        val whenText = case.hearingDate?.let { date ->
-            val clock = when (case.clock) {
-                CommercialAgendaClock.PROVIDED -> case.hearingTime?.format(DateTimeFormatter.ofPattern("HH:mm", Locale.ROOT)) ?: unspecified
-                CommercialAgendaClock.NOT_PROVIDED -> "время не указано"
-                else -> "время не подтверждено"
-            }
-            "${date.format(DateTimeFormatter.ofPattern("dd.MM.uuuu", Locale.ROOT))}, $clock"
-        } ?: unspecified
+        val whenText = CommercialPublicAgenda.hearingLabel(case)
         return getString(R.string.commercial_reader_case_row,
             case.number.ifBlank { unspecified }, case.court.ifBlank { unspecified },
             case.instance.ifBlank { unspecified }, whenText)
