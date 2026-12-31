@@ -1,0 +1,200 @@
+name: Typed AGP accessor toolchain diagnostic only
+
+'on':
+  push:
+    branches:
+      - 'review/android-typed-accessor-toolchain-diagnostic-20261231'
+
+permissions:
+  contents: read
+
+jobs:
+  standalone-accessor-toolchain-diagnostic:
+    if: >-
+      github.event_name == 'push' &&
+      github.repository == 'alexandervdanchenko-ai/Court' &&
+      github.ref == 'refs/heads/review/android-typed-accessor-toolchain-diagnostic-20261231' &&
+      github.event.created == false &&
+      github.event.deleted == false &&
+      github.event.forced == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      SOURCE_COMMIT: 'ba690b7cd19b468cf98854096db23f36ec019a6b'
+    steps:
+      - name: Checkout the event commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify the exact standalone source and event
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import hashlib, json, os, re, subprocess, sys
+          from pathlib import Path
+          def git(*args):
+              return subprocess.check_output(['git', *args], stderr=subprocess.DEVNULL)
+          def verify():
+              source=os.environ['SOURCE_COMMIT']
+              safe='edaac761ab9155cc6e4d33ee49d4e087703fe1dc'
+              workflow='.github/workflows/android-typed-accessor-toolchain-diagnostic.yml'
+              assert re.fullmatch(r'[0-9a-f]{40}', source)
+              assert os.environ['GITHUB_EVENT_NAME']=='push'
+              assert os.environ['GITHUB_REPOSITORY']=='alexandervdanchenko-ai/Court'
+              assert os.environ['GITHUB_REF']=='refs/heads/review/android-typed-accessor-toolchain-diagnostic-20261231'
+              event=json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_bytes())
+              assert event['created'] is event['deleted'] is event['forced'] is False
+              assert event['ref']==os.environ['GITHUB_REF'] and event['before']==source and event['after']==os.environ['GITHUB_SHA']
+              assert git('rev-parse','HEAD').decode().strip()==os.environ['GITHUB_SHA']
+              assert git('show','-s','--format=%P','HEAD').decode().strip()==source
+              assert git('show','-s','--format=%P',source).decode().strip()==safe
+              assert git('show','-s','--format=%P',safe).decode().strip()==''
+              assert git('rev-parse',safe+'^{tree}').decode().strip()=='7c1be4ca49ffc3511f6ab436260fc399a5c1cc66'
+              assert git('rev-parse',source+'^{tree}').decode().strip()=='d669eccdcf351cca3d71d989f760bb63e1635449'
+              assert git('diff-tree','--no-commit-id','--name-status','--no-renames','-r','-z',source,'HEAD')==b'A\0'+workflow.encode()+b'\0'
+              assert not git('status','--porcelain','--untracked-files=all') and not git('clean','-ndx')
+              rows={}
+              expected={
+                  'build.gradle':(630,'d1fe1e25f954a73c012bd5a182a2f330bcfc7c27664439c0ac0ecc791719f1f7','cfd9e4772888de6d6409b9768c0be0be098cac89'),
+                  'settings.gradle':(59,'172e43709a8e60c3e365a7233a1149a1e4cecdf10ce461d6aebaf9f7e1ccabcb','c2c0f18fdaaf65757d44d6d2b4bfe9444008ba0e'),
+                  'src/main/java/ru/danchenko/courtmonitor/review/MergedManifestAccessorPlugin.java':(1955,'28a51dc54f2857802e5a588a7aa908a25ffb3ce6f51cbe0d9607b0872d8e4439','fdbe48fac84491a1ca115e0c0724ae7249a3ee89')}
+              seen=set()
+              for rec in git('ls-tree','-r','-z','--full-tree','HEAD').split(b'\0'):
+                  if not rec: continue
+                  meta,p=rec.split(b'\t',1)
+                  mode,kind,oid=meta.decode('ascii').split(' ')
+                  name=p.decode('ascii')
+                  assert mode=='100644' and kind=='blob' and name not in seen and name in (set(expected)|{workflow})
+                  seen.add(name)
+                  f=Path(name)
+                  assert f.is_file() and not f.is_symlink() and f.resolve()==f.absolute()
+                  b=f.read_bytes()
+                  assert b==git('cat-file','blob',oid) and git('hash-object','--no-filters','--',name).decode().strip()==oid
+                  if name!=workflow:
+                      assert (len(b),hashlib.sha256(b).hexdigest(),oid)==expected[name]
+                      rows[name]=f'100644 {len(b)} {hashlib.sha256(b).hexdigest()}  {name}\n'
+              assert seen==set(expected)|{workflow}
+              assert hashlib.sha256(''.join(rows[k] for k in sorted(rows)).encode()).hexdigest()=='09db7cf6f51f46f1e0497093369edacc5b873ed8cb488f157f942d146681a92a'
+          try:
+              verify()
+          except Exception:
+              print('HOLD_ACCESSOR_BUILD_SOURCE',file=sys.stderr)
+              sys.exit(1)
+          print('STANDALONE_ACCESSOR_SOURCE_VERIFIED')
+          PY
+      - name: Diagnose the exact JDK and Gradle ZIP only
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          hold() {
+              printf '%s\n' "$1"
+              exit 1
+          }
+          [ -n "${RUNNER_TEMP:-}" ] && [ -d "$RUNNER_TEMP" ] || hold HOLD_ACCESSOR_TOOLCHAIN_SETUP
+          scratch="$(mktemp -d "$RUNNER_TEMP/courtmonitor-accessor-toolchain.XXXXXX" 2>/dev/null)" || hold HOLD_ACCESSOR_TOOLCHAIN_SETUP
+          trap 'rm -rf -- "$scratch" 2>/dev/null || true' EXIT
+
+          # Same hosted JDK contract; classify only, do not compile.
+          if [ -z "${JAVA_HOME_17_X64:-}" ] ||
+             [ ! -x "$JAVA_HOME_17_X64/bin/java" ] ||
+             [ ! -x "$JAVA_HOME_17_X64/bin/javac" ] ||
+             [ ! -x "$JAVA_HOME_17_X64/bin/javap" ]; then
+              hold HOLD_ACCESSOR_TOOLCHAIN_JDK_AVAILABILITY
+          fi
+          java_version="$("$JAVA_HOME_17_X64/bin/java" -version 2>&1)" || hold HOLD_ACCESSOR_TOOLCHAIN_JDK_VERSION
+          javac_version="$("$JAVA_HOME_17_X64/bin/javac" -version 2>&1)" || hold HOLD_ACCESSOR_TOOLCHAIN_JDK_VERSION
+          if ! grep -Eq '(openjdk|java) version "17\.' <<<"$java_version" ||
+             ! grep -Eq '^javac 17\.' <<<"$javac_version"; then
+              hold HOLD_ACCESSOR_TOOLCHAIN_JDK_VERSION
+          fi
+          unset java_version javac_version
+
+          # Exactly the existing official URL, HTTPS only, no redirect follow,
+          # and the same bounded download budget. Never print HTTP values/headers.
+          cv="$(curl --disable --version 2>/dev/null)" || hold HOLD_ACCESSOR_TOOLCHAIN_CURL_BOUND
+          if [[ ! "$cv" =~ ^curl[[:space:]]+([0-9]+)\.([0-9]+)\.([0-9]+) ]]; then
+              hold HOLD_ACCESSOR_TOOLCHAIN_CURL_BOUND
+          fi
+          if (( 10#${BASH_REMATCH[1]} < 8 || (10#${BASH_REMATCH[1]} == 8 && 10#${BASH_REMATCH[2]} < 4) )); then
+              hold HOLD_ACCESSOR_TOOLCHAIN_CURL_BOUND
+          fi
+          unset cv
+          status=0
+          http="$(curl --disable --max-redirs 0 --fail --silent --show-error --proto '=https' --tlsv1.2 --connect-timeout 20 --max-time 180 --max-filesize 150000000 \
+              --write-out '%{http_code}' --output "$scratch/gradle.zip" \
+              'https://downloads.gradle.org/distributions/gradle-8.13-bin.zip' 2>/dev/null)" || status=$?
+          case "$http" in
+              3[0-9][0-9]) hold HOLD_ACCESSOR_TOOLCHAIN_HTTP_REDIRECT ;;
+              4[0-9][0-9]) hold HOLD_ACCESSOR_TOOLCHAIN_HTTP_CLIENT ;;
+              5[0-9][0-9]) hold HOLD_ACCESSOR_TOOLCHAIN_HTTP_SERVER ;;
+              200|000|'') ;;
+              *) hold HOLD_ACCESSOR_TOOLCHAIN_HTTP_OTHER ;;
+          esac
+          if [ "$status" -eq 63 ] || [ "$status" -eq 18 ]; then
+              hold HOLD_ACCESSOR_TOOLCHAIN_TRANSFER_SIZE
+          fi
+          if [ "$status" -ne 0 ] || [ "$http" != 200 ]; then
+              hold HOLD_ACCESSOR_TOOLCHAIN_TRANSPORT
+          fi
+          if [ ! -f "$scratch/gradle.zip" ] || [ -L "$scratch/gradle.zip" ]; then
+              hold HOLD_ACCESSOR_TOOLCHAIN_TRANSFER_SIZE
+          fi
+          size="$(wc -c <"$scratch/gradle.zip" 2>/dev/null)" || hold HOLD_ACCESSOR_TOOLCHAIN_TRANSFER_SIZE
+          if [ "$size" -le 0 ] || [ "$size" -gt 150000000 ]; then
+              hold HOLD_ACCESSOR_TOOLCHAIN_TRANSFER_SIZE
+          fi
+          if ! printf '%s  %s\n' '20f1b1176237254a6fc204d8434196fa11a4cfb387567519c61556e8710aed78' "$scratch/gradle.zip" | sha256sum --check --status 2>/dev/null; then
+              hold HOLD_ACCESSOR_TOOLCHAIN_SHA
+          fi
+
+          # Only after the exact official hash succeeds, validate bounded ZIP
+          # member metadata and then unzip into fresh scratch. No execution.
+          if ! python3 -I - "$scratch/gradle.zip" <<'PY' >/dev/null 2>&1
+          import pathlib, re, stat, sys, zipfile
+          p=pathlib.Path(sys.argv[1])
+          assert p.is_file() and not p.is_symlink() and p.resolve()==p.absolute()
+          with zipfile.ZipFile(p) as z:
+              members=z.infolist()
+              assert 1 <= len(members) <= 3000
+              names=set()
+              size=0
+              target=0
+              for i in members:
+                  name=i.filename
+                  base=name[:-1] if i.is_dir() else name
+                  assert re.fullmatch(r'gradle-8\.13(?:/[A-Za-z0-9_.+~-]+)*',base)
+                  assert all(x not in ('','.','..') for x in base.split('/'))
+                  assert base not in names and not (i.flag_bits & 1)
+                  names.add(base)
+                  mode=(i.external_attr>>16)&0xffff
+                  assert not stat.S_ISLNK(mode)
+                  assert stat.S_IFMT(mode) in (0,stat.S_IFDIR if i.is_dir() else stat.S_IFREG)
+                  assert 0<=i.file_size<=200000000
+                  size+=i.file_size
+                  if name=='gradle-8.13/bin/gradle':
+                      assert not i.is_dir() and mode&0o111 and 0<i.file_size<=65536
+                      target+=1
+              assert size<=500000000 and target==1
+          PY
+          then
+              hold HOLD_ACCESSOR_TOOLCHAIN_ZIP_STRUCTURE
+          fi
+          if ! /usr/bin/unzip -q "$scratch/gradle.zip" -d "$scratch/distribution" >/dev/null 2>&1; then
+              hold HOLD_ACCESSOR_TOOLCHAIN_UNZIP
+          fi
+          if ! python3 -I - "$scratch/distribution/gradle-8.13/bin/gradle" <<'PY' >/dev/null 2>&1
+          import os, pathlib, sys
+          f=pathlib.Path(sys.argv[1])
+          assert f.is_file() and not f.is_symlink() and f.resolve()==f.absolute()
+          assert os.access(f,os.X_OK)
+          PY
+          then
+              hold HOLD_ACCESSOR_TOOLCHAIN_EXECUTABLE
+          fi
+          printf '%s\n' 'ACCESSOR_TOOLCHAIN_JDK17_AND_PINNED_GRADLE_ZIP_VERIFIED_NO_EXECUTION'
