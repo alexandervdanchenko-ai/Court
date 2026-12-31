@@ -1,0 +1,145 @@
+name: Android calendar synthetic JVM tests (review only)
+
+'on':
+  push:
+    branches:
+      - 'review/android-calendar-junit-20261231'
+
+permissions:
+  contents: read
+
+jobs:
+  calendar-junit:
+    if: >-
+      github.event_name == 'push' &&
+      github.repository == 'alexandervdanchenko-ai/Court' &&
+      github.ref == 'refs/heads/review/android-calendar-junit-20261231' &&
+      github.event.created == false &&
+      github.event.deleted == false &&
+      github.event.forced == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      SOURCE_COMMIT: '66640c022de09357b3f9af4d7dcf40550cf2a20f'
+    steps:
+      - name: Checkout the event commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify the reviewed source snapshot
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import hashlib, json, os, re, subprocess, sys
+          from pathlib import Path
+
+          def require(value):
+              if not value:
+                  raise ValueError('gate')
+
+          def git(*args):
+              return subprocess.check_output(['git', *args], stderr=subprocess.DEVNULL)
+
+          def verify():
+              safe_root = 'edaac761ab9155cc6e4d33ee49d4e087703fe1dc'
+              source = os.environ['SOURCE_COMMIT']
+              source_tree = '22379781d4e9fc5257277b70987e0f653cab9cab'
+              android_tree = '83babd61bb27cf3052087efc99243c2d6b995d8b'
+              fileset = '75e87ad03b71c91f1d15753ad3f6c4eef22daad589919990f6f782f23209587a'
+              workflow = '.github/workflows/android-calendar-junit.yml'
+              require(re.fullmatch(r'[0-9a-f]{40}', source))
+              require(os.environ['GITHUB_EVENT_NAME'] == 'push')
+              require(os.environ['GITHUB_REF'] == 'refs/heads/review/android-calendar-junit-20261231')
+              require(os.environ['GITHUB_REPOSITORY'] == 'alexandervdanchenko-ai/Court')
+              event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_bytes())
+              require(event['created'] is False and event['deleted'] is False and event['forced'] is False)
+              require(event['ref'] == os.environ['GITHUB_REF'])
+              require(event['before'] == source and event['after'] == os.environ['GITHUB_SHA'])
+              require(git('rev-parse', 'HEAD').decode().strip() == os.environ['GITHUB_SHA'])
+              require(git('show', '-s', '--format=%P', 'HEAD').decode().strip() == source)
+              require(git('show', '-s', '--format=%P', source).decode().strip() == safe_root)
+              require(git('show', '-s', '--format=%P', safe_root).decode().strip() == '')
+              require(git('rev-parse', safe_root + '^{tree}').decode().strip() == '7c1be4ca49ffc3511f6ab436260fc399a5c1cc66')
+              require(git('rev-parse', source + '^{tree}').decode().strip() == source_tree)
+              require(git('rev-parse', 'HEAD:android').decode().strip() == android_tree)
+              expected_change = b'A\0' + workflow.encode('ascii') + b'\0'
+              require(git('diff-tree', '--no-commit-id', '--name-status', '--no-renames', '-r', '-z', source, 'HEAD') == expected_change)
+              require(not git('status', '--porcelain', '--untracked-files=all'))
+              require(not git('clean', '-ndx'))  # preview only, includes ignored leftovers
+              rows = {}
+              workflow_seen = False
+              for record in git('ls-tree', '-r', '-z', '--full-tree', 'HEAD').split(b'\0'):
+                  if not record:
+                      continue
+                  meta, raw_path = record.split(b'\t', 1)
+                  mode, kind, oid = meta.decode('ascii').split(' ')
+                  path = raw_path.decode('utf-8', 'strict')
+                  require(re.fullmatch(r'[A-Za-z0-9._/-]+', path))
+                  require(all(p not in ('', '.', '..', '.git') for p in path.split('/')))
+                  require(kind == 'blob' and mode in ('100644', '100755'))
+                  require(re.fullmatch(r'[0-9a-f]{40}', oid))
+                  file = Path(path)
+                  require(file.is_file() and not file.is_symlink())
+                  raw = file.read_bytes()
+                  require(len(raw) == int(git('cat-file', '-s', oid)))
+                  require(raw == git('cat-file', 'blob', oid))
+                  require(git('hash-object', '--no-filters', '--', path).decode().strip() == oid)
+                  if path == workflow:
+                      require(not workflow_seen and mode == '100644')
+                      workflow_seen = True
+                  else:
+                      require(path.startswith('android/') and path not in rows)
+                      rows[path] = f'{mode} {len(raw)} {hashlib.sha256(raw).hexdigest()}  {path}\n'
+              require(workflow_seen and len(rows) == 9)
+              canonical = ''.join(rows[p] for p in sorted(rows)).encode('utf-8')
+              require(hashlib.sha256(canonical).hexdigest() == fileset)
+
+          try:
+              verify()
+          except Exception:
+              print('Source provenance gate failed.', file=sys.stderr)
+              sys.exit(1)
+          print('Reviewed source provenance gate passed.')
+          PY
+
+      - name: Verify the installed JDK and Gradle wrapper
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -x "${JAVA_HOME_17_X64:?}/bin/java"
+          "${JAVA_HOME_17_X64}/bin/java" -version 2>&1 | grep -Eq '(openjdk|java) version "17\.'
+          test -x "${JAVA_HOME_17_X64}/bin/javac"
+          printf '%s  %s\n' '81a82aaea5abcc8ff68b3dfcb58b3c3c429378efd98e7433460610fecd7ae45f' 'android/gradle/wrapper/gradle-wrapper.jar' | sha256sum --check --status
+          grep -Fqx 'distributionUrl=https\://services.gradle.org/distributions/gradle-8.13-bin.zip' android/gradle/wrapper/gradle-wrapper.properties
+          grep -Fqx 'distributionSha256Sum=20f1b1176237254a6fc204d8434196fa11a4cfb387567519c61556e8710aed78' android/gradle/wrapper/gradle-wrapper.properties
+      - name: Compile and run pure JVM synthetic calendar tests
+        working-directory: android
+        shell: bash
+        run: |
+          set -euo pipefail
+          java_home="${JAVA_HOME_17_X64:?}"
+          isolated_home="$(mktemp -d "$RUNNER_TEMP/courtmonitor-calendar-home.XXXXXX")"
+          gradle_home="$(mktemp -d "$RUNNER_TEMP/courtmonitor-calendar-gradle.XXXXXX")"
+          env -i HOME="$isolated_home" GRADLE_USER_HOME="$gradle_home" JAVA_HOME="$java_home" PATH="$java_home/bin:/usr/bin:/bin" LC_ALL=C.UTF-8 "$java_home/bin/java" -classpath gradle/wrapper/gradle-wrapper.jar org.gradle.wrapper.GradleWrapperMain --no-daemon --no-build-cache --no-configuration-cache --console=plain -Porg.gradle.java.installations.auto-download=false test
+      - name: Verify exactly seven synthetic tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import pathlib, xml.etree.ElementTree as ET
+          reports=list(pathlib.Path('android/build/test-results/test').glob('TEST-*.xml'))
+          assert len(reports)==1
+          suite=ET.parse(reports[0]).getroot()
+          assert suite.tag=='testsuite'
+          assert all(int(suite.attrib[x])==v for x,v in [('tests',7),('failures',0),('errors',0),('skipped',0)])
+          cases=suite.findall('testcase')
+          expected=['v3OnlyAndRedacted', 'preservesCivilClockDoesNotInventMidnightOrTimezone', 'canonicalClockOrderKnownBeforeUnknownOnSameDay', 'defaultDateFollowsMoscowMidnightWithoutInventingCourtTimezone', 'explicitNavigationRemainsFixedAcrossMidnightAndShiftUsesFreshDefault', 'yearBoundaryLabelAndFilterShareExactRange', 'dayWeekMonthAndUnknownDatesDoNotInventEventsOrDedup']
+          assert len(cases)==len(expected) and sorted(c.attrib['name'] for c in cases)==sorted(expected)
+          assert all(c.attrib['classname']=='ru.danchenko.courtmonitor.core.CommercialPublicAgendaTest' and not list(c) for c in cases)
+          print('CALENDAR_JUNIT: 7 passed; 0 failed/errors/skipped (synthetic JVM only)')
+          PY
