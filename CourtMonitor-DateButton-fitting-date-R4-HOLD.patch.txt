@@ -1,0 +1,34 @@
+diff --git a/courtmon/ui_calendar_visual.py b/courtmon/ui_calendar_visual.py
+--- a/courtmon/ui_calendar_visual.py
++++ b/courtmon/ui_calendar_visual.py
+@@ -43,14 +43,19 @@
+     p.drawRoundedRect(r, radius, radius)
+ 
+ 
+-def label(p, r, text, px=15, color=INK, bold=False, right=False, strike=False):
++def label(p, r, text, px=15, color=INK, bold=False, right=False, strike=False,
++          prefer_full=False):
+     f = font(px, bold)
+     f.setStrikeOut(strike)
+     p.setFont(f)
+     p.setPen(QColor(color))
+     flags = Qt.AlignmentFlag.AlignVCenter | (Qt.AlignmentFlag.AlignRight if right else Qt.AlignmentFlag.AlignLeft)
+     if r.width() > 0:
+-        p.drawText(r, flags, QFontMetrics(f).elidedText(text, Qt.TextElideMode.ElideRight, r.width()))
++        metrics = QFontMetrics(f)
++        # Qt can elide at an exact measured advance; keep the date whole when it fits.
++        shown = (text if prefer_full and metrics.horizontalAdvance(text) <= r.width()
++                 else metrics.elidedText(text, Qt.TextElideMode.ElideRight, r.width()))
++        p.drawText(r, flags, shown)
+ 
+ 
+ def symbol(kind, color=BRAND):
+@@ -131,7 +136,7 @@
+                 px, bold = sizes[index]
+                 color = PAPER if chosen else SUB if index == 2 else INK
+                 label(p, QRect(rect.left() + x, rect.top(), width, rect.height()),
+-                      parts[index], px, color, bold, index == 2)
++                      parts[index], px, color, bold, index == 2, False, index == 1)
+         p.end()
+ 
+ 

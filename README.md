@@ -18,3 +18,11 @@ The second dormant patch addresses a narrow date button whose fixed layout could
 - Patch SHA-256: `faf09c627668220a719111dc503a28b35195e91b9d39faf1e39e0016a1a8a6c9`
 - Four isolated geometry checks reported, and 25,000 independent arithmetic checks passed; exact source diff reviewed and reversible.
 - Native Qt glyph visibility, high-DPI rendering, installer integration and release: **HOLD**. Positive allocated width still may elide a date shorter than its measured advance.
+
+## Desktop calendar fitting-date rendering R4
+
+Apply only after the reviewed geometry patch, against the exact 10,492-byte intermediate source (SHA-256 `e837cd1bcb2798672277d34585a23040272f2ebc8e0f304e2a3f341c6b3943db`). The third inert patch keeps a measured-fitting date token whole instead of invoking Qt elision; all other labels retain the previous behavior. The R3 isolated native fixture reproduced premature elision at 93 px and 150% scaling. Independent source-only review checked 4,608 fake-metric combinations and exact reversible bytes.
+
+- Patch SHA-256: `aba8dcf0025b9a00c0e87a10bcc1674bb70b09bfc9e3c778a203ad343b4de910`
+- Native R3 diagnostic: [GitHub run 53055425611](https://github.com/alexandervdanchenko-ai/Court/actions/runs/53055425611)
+- Actual product DateButton pixels, product fonts, high-DPI rendering, installer integration and release: **HOLD**. This patch is source-only; no product acceptance or deployment is claimed.
