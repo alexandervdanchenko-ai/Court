@@ -4,7 +4,7 @@
 
 ## Android
 
-Reviewed source: `ee3a4af94a23f4dcd0ff31222a397c36a095e640` (91 files). AGP 8.13.2, Gradle 8.13, Java 17, Android API 36; minimum SDK 26.
+Reviewed source: `ee3a4af94a23f4dcd0ff31222a397c36a095e640` (91 files). Exact root tree `859f6ad308042f41bb0aa4549b0195832ef469d0`; Android subtree `daa15a0f8bb987f4d232d67640e8e122e72c7c8c`; canonical source inventory SHA-256 `f75027054b75835e5d2668a9521505294d3f774a92397347b8890c8c63a6559a`. The actual unsigned build used workflow head `32b46f016e593bf3c8df213a791d75c0399275e2` and workflow blob `3227b72389746b220fa67258b0fe59d6d3d0b773`. AGP 8.13.2, Gradle 8.13, Java 17, Android API 36; minimum SDK 26.
 
 | Public Actions run | Verified result |
 |---|---|
@@ -20,7 +20,7 @@ The last run produced an unsigned APK in disposable CI: **4,870,882 bytes**, SHA
 
 ## iPhone
 
-Reviewed source: `a9695c03a6ec270a40f2ccbfde45919586e5e82f`.
+Reviewed source: `a9695c03a6ec270a40f2ccbfde45919586e5e82f`. Exact root tree `330be615a12b2e62141350c0317b8ced41a8838d`; iOS subtree `4f4bb292a591e5ceb600ee19a404ec64150d6d85`. Canonical inventory: 23 files, 263,098 source bytes, 2,890 inventory bytes, SHA-256 `bc9c9b9d2cf7af801a878cdd33e1efe5a529db0959ec0d4e7bae7f41ff355e80`. The public workflows pin Xcode 26.6 (17F113), iOS simulator SDK 26.5, and a fresh iPhone 17e simulator; signing is disabled.
 
 | Public Actions run | Verified result |
 |---|---|
@@ -28,6 +28,10 @@ Reviewed source: `a9695c03a6ec270a40f2ccbfde45919586e5e82f`.
 | [52969929743](https://github.com/alexandervdanchenko-ai/Court/actions/runs/52969929743) | PASS: separate shared-row fixture in a fresh simulator; seven of seven steps and one of one named XCTest, no skips. Four synthetic DTOs, exact display text and combined accessibility labels. |
 
 Neither iOS run establishes actual paired production data or rendering, pixel/VoiceOver acceptance, production connection, real-device installation, signing, or App Store readiness.
+
+## Source recovery
+
+Recover only the exact reviewed source commit and its recorded tree, then independently compare the complete canonical file inventory before rebuilding. These public pins do not depend on a local disk backup. The disposable APK and simulator outputs were not retained, and byte-for-byte reproduction of their binaries is not established.
 
 ## Next commercial acceptance gates
 

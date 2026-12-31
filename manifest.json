@@ -402,8 +402,8 @@
     "evidence_indexes": [
       {
         "path": "evidence/native-mobile-20261231.md",
-        "bytes": 4210,
-        "sha256": "6a67a953f8a4b18337939dfbf1296607d34a8dcb4060a16805472b4482323318",
+        "bytes": 5335,
+        "sha256": "f6e192812cb9cb1d19334880ebb0c395892714dd6b984d9aba6da7499bbe4468",
         "scope": "Public CI evidence only; not a release or deliverable binary."
       }
     ]
