@@ -1,5 +1,5 @@
 # Standalone synthetic UI acceptance. No production source, account, signing or uploads.
-# Replace one source placeholder only after independent exact-source verification.
+# R2 diagnostics-only: original five source bytes unchanged; exact transient driver diagnostic overlay.
 name: iOS synthetic simulator fixture
 'on':
   push:
@@ -14,6 +14,7 @@ concurrency:
   cancel-in-progress: false
 env:
   SOURCE_COMMIT: 'e029da1de49f6de4db182a37301d1351a0bd1c5c'
+  PREVIOUS_HEAD: '0dfda461a9a72d3d46a2c7006bd8f64909265527'
   SOURCE_TREE: '111bbf54ed2e08e98812be1c6677b68eb9b0221c'
   ROOT_PARENT: 'edaac761ab9155cc6e4d33ee49d4e087703fe1dc'
   ROOT_TREE: '7c1be4ca49ffc3511f6ab436260fc399a5c1cc66'
@@ -36,7 +37,7 @@ jobs:
           source = os.environ["SOURCE_COMMIT"]
           assert re.fullmatch(r"[a-f0-9]{40}", head)
           assert re.fullmatch(r"[a-f0-9]{40}", source)
-          assert event.get("before") == source and event.get("after") == head
+          assert event.get("before") == os.environ["PREVIOUS_HEAD"] and event.get("after") == head
           assert event.get("ref") == "refs/heads/review/ios-synthetic-simulator-20261231"
           assert all(event.get(k) is False for k in ("forced", "created", "deleted"))
           print("Validated ordinary existing-branch push")
@@ -47,7 +48,7 @@ jobs:
           ref: ${{ github.sha }}
           path: source-only
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 4
           submodules: false
           lfs: false
           show-progress: false
@@ -78,11 +79,14 @@ jobs:
           head, source, root = (os.environ[k] for k in ("GITHUB_SHA", "SOURCE_COMMIT", "ROOT_PARENT"))
           workflow = b".github/workflows/ios-synthetic-simulator.yml"
           assert one("rev-parse", "HEAD") == head
-          assert parents(head) == [source] and parents(source) == [root] and parents(root) == []
+          previous = os.environ["PREVIOUS_HEAD"]
+          assert parents(head) == [previous] and parents(previous) == [source] and parents(source) == [root] and parents(root) == []
           assert one("rev-parse", source + "^{tree}") == os.environ["SOURCE_TREE"]
           assert one("rev-parse", root + "^{tree}") == os.environ["ROOT_TREE"]
           assert tree_files(root) == {b"README.md": b"f7613da0be6c71b9e65e8c0762cc7526051b3649"}
-          assert git("diff-tree", "--no-commit-id", "--name-status", "-z", "--no-renames", "-r", source, head) == b"A\0" + workflow + b"\0"
+          assert git("diff-tree", "--no-commit-id", "--name-status", "-z", "--no-renames", "-r", source, previous) == b"A\0" + workflow + b"\0"
+          assert git("diff-tree", "--no-commit-id", "--name-status", "-z", "--no-renames", "-r", previous, head) == b"M\0" + workflow + b"\0"
+          assert tree_files(previous).get(workflow) == b"bc474a6cfa0f689a20d59600f8e5e4533d17a94c"
           pins = {
               b"Sources/PersonalAccessibilityPreviewFixture.swift": (b"b14a9eedde3cef2d2e7b567d77a106d8edb32479", 23697, "95aef26507075b86fc5a04c0a708e3cdc8362b289b27927a625ea620b3d4aff8"),
               b"Sources/SyntheticAccessibilityFixtureApp.swift": (b"3176373b9c5d2d29b39bbd369086e520a4b05da4", 638, "b3b1f63f4da1c5d303613f3510aa0fb25ab000f6d186c01f3e519cb4d143fcf8"),
@@ -140,6 +144,23 @@ jobs:
           }
           test "$(native /usr/bin/xcodebuild -version)" = "$(printf 'Xcode 26.6\nBuild version 17F113')"
           native /usr/bin/xcrun --sdk iphonesimulator --show-sdk-version | /usr/bin/grep -Fx '26.5'
+          # An exact, diagnostic-only transient overlay; original archive still independently pinned.
+          native /usr/bin/python3 -I -B - "$RUNNER_TEMP/simulator-source/run-simulator-fixture.sh" <<'PY'
+          import hashlib,pathlib,subprocess,sys
+          p=pathlib.Path(sys.argv[1])
+          before=p.read_bytes()
+          assert len(before)==8104 and hashlib.sha256(before).hexdigest()=="d0049400b11aed7bf0322e33ca7af51360d13dd2b804c41f3f5927f981a5f228"
+          data=before.decode("utf-8")
+          replacements=[["  echo \"HOLD: native synthetic UI build/test failed (raw log not published)\"; exit 2\n","  # Diagnostic-only fixed labels; raw output remains in disposable scratch.\n  if [[ -d \"$scratch/result.xcresult\" ]]; then\n    native /usr/bin/xcrun xcresulttool get test-results tests --path \"$scratch/result.xcresult\" > \"$scratch/diagnostic-tests.json\" 2> \"$scratch/diagnostic-errors.log\" || true\n  fi\n  if ! native /usr/bin/python3 -I -B - \"$scratch\" <<'PYDIAG'\nimport json,pathlib,re,sys\nroot=pathlib.Path(sys.argv[1])\npatterns = {\n    \"BUILD_SWIFT_COMPILER_ERROR\": rb\"(?im)(SwiftCompile.*failed|SwiftEmitModule.*failed|error: emit-module command failed|error: compile command failed)\",\n    \"BUILD_LINKER_ERROR\": rb\"(?im)(linker command failed|Undefined symbols for architecture)\",\n    \"BUILD_SIGNING_OR_PROFILE_ERROR\": rb\"(?im)(requires a development team|requires a provisioning profile|code signing is required|code sign error|CodeSign.*failed)\",\n    \"BUILD_CONFIGURATION_ERROR\": rb\"(?im)(Unable to find a destination matching|does not contain a scheme|is not configured for testing|No such module)\",\n    \"SIMULATOR_INSTALL_OR_LAUNCH_ERROR\": rb\"(?im)(Failed to install|Failed to launch|Unable to install|Unable to launch|Failed to open application|Application failed to launch)\",\n    \"SIMULATOR_TEST_RUNNER_ERROR\": rb\"(?im)(Test runner failed|test runner.*crashed|failed to establish communication|Failed to initiate test|test session.*failed)\",\n    \"XCTEST_ASSERTION_OR_TEST_FAILURE\": rb\"(?im)(XCTAssert.*failed|Test Case .* failed|\\*\\* TEST FAILED \\*\\*)\",\n}\n# Pattern matches are hints, not determinations of the underlying cause.\ntry:\n    matches=set()\n    with (root/\"test.log\").open(\"rb\") as f:\n        for line in f:\n            if len(line)>1024*1024: continue\n            for key,pattern in patterns.items():\n                if re.search(pattern,line): matches.add(key)\n    for key in sorted(matches): print(\"DIAGNOSTIC_PATTERN_MATCH:\"+key)\n    if not matches: print(\"DIAGNOSTIC_PATTERN_MATCH:UNKNOWN\")\nexcept Exception:\n    print(\"DIAGNOSTIC_PATTERN_MATCH:UNAVAILABLE\")\ntry:\n    allowed={\"testCalendarPeriodCounts\",\"testLongRowWidthAndDynamicTypeHeight\",\"testReadOnlyExactRowSemantics\"}\n    outcome={\"Passed\":\"PASSED\",\"Failed\":\"FAILED\",\"Skipped\":\"SKIPPED\"}\n    names={}\n    def walk(v):\n        if isinstance(v,dict):\n            if v.get(\"nodeType\")==\"Test Case\":\n                name=v.get(\"name\")\n                if isinstance(name,str):\n                    name=name.removesuffix(\"()\")\n                    if name in allowed:\n                        names.setdefault(name,[]).append(outcome.get(v.get(\"result\"),\"UNKNOWN\"))\n            for item in v.values(): walk(item)\n        elif isinstance(v,list):\n            for item in v: walk(item)\n    walk(json.loads((root/\"diagnostic-tests.json\").read_text()))\n    for name in sorted(allowed):\n        values=names.get(name,[])\n        print(\"DIAGNOSTIC_TEST:\"+name+\":\"+(values[0] if len(values)==1 else \"UNKNOWN\"))\nexcept Exception:\n    print(\"DIAGNOSTIC_TESTS:UNAVAILABLE\")\nPYDIAG\n  then\n    echo \"DIAGNOSTIC_TESTS:UNAVAILABLE\"\n  fi\n  echo \"HOLD: TEST_WITHOUT_BUILDING_FAILED (raw log not published)\"; exit 2\n"],["if ! native /usr/bin/xcodebuild -project","echo \"PHASE: synthetic Xcode build-for-testing started\"\nif ! native /usr/bin/xcodebuild -project SyntheticAccessibilityFixture.xcodeproj \\\n    -scheme SyntheticAccessibilityFixture -configuration Debug -sdk iphonesimulator \\\n    -destination \"platform=iOS Simulator,id=$udid\" -parallel-testing-enabled NO \\\n    -derivedDataPath \"$scratch/derived\" \\\n    CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= DEVELOPMENT_TEAM= \\\n    build-for-testing > \"$scratch/build-for-testing.log\" 2>&1; then\n  echo \"HOLD: BUILD_FOR_TESTING_FAILED (raw log not published)\"; exit 2\nfi\necho \"PHASE: synthetic Xcode build-for-testing succeeded\"\necho \"PHASE: synthetic Xcode test-without-building started\"\nif ! native /usr/bin/xcodebuild -project"],["booted=true\n","booted=true\necho \"PHASE: exact simulator boot requested\"\n"],["[[ -f SyntheticAccessibilityFixture.xcodeproj/project.pbxproj ]]\n","[[ -f SyntheticAccessibilityFixture.xcodeproj/project.pbxproj ]]\necho \"PHASE: synthetic project generated\"\n"],["# No code signing or physical-device destination.","echo \"PHASE: exact simulator bootstatus succeeded\"\n# No code signing or physical-device destination."],["    test > \"$scratch/test.log\" 2>&1; then","    test-without-building > \"$scratch/test.log\" 2>&1; then"]]
+          for old,new in replacements:
+              assert data.count(old)==1
+              data=data.replace(old,new)
+          after=data.encode("utf-8")
+          assert len(after)==11952 and hashlib.sha256(after).hexdigest()=="99a6ef0e44c35169a0e535529ded3b0a30d5ffe65a3aaa9c8d27a7e052b39b63"
+          subprocess.run(["/bin/bash","-n"],input=after,check=True)
+          p.write_bytes(after)
+          print("Exact transient diagnostic overlay verified; original synthetic source unchanged")
+          PY
           cd "$RUNNER_TEMP/simulator-source"
           /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin RUNNER_ENVIRONMENT=github-hosted \
             RUNNER_TEMP="$RUNNER_TEMP" /bin/bash --noprofile --norc run-simulator-fixture.sh
