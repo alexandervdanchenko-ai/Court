@@ -1,0 +1,47 @@
+diff --git a/tests/test_client_directory_empty_state.py b/tests/test_client_directory_empty_state.py
+index fc11898..94aec46 100644
+--- a/tests/test_client_directory_empty_state.py
++++ b/tests/test_client_directory_empty_state.py
+@@ -30,19 +30,21 @@
+     def setData(self, role, value): self.value = value
+ 
+ 
+-def isolated_method():
++def isolated_methods():
+     tree = ast.parse(SOURCE.read_bytes())
+     functions = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)
+-                 and node.name == "refresh_list"]
+-    assert len(functions) == 1
++                 and node.name in ("refresh_list", "_clear")]
++    assert len(functions) == 2
+     scope = {"QListWidgetItem": Item, "Qt": SimpleNamespace(ItemDataRole=SimpleNamespace(UserRole=0))}
+     exec(compile(ast.Module(body=functions, type_ignores=[]), str(SOURCE), "exec"), scope)
+-    return scope["refresh_list"]
++    return scope["refresh_list"], scope["_clear"]
+ 
+ 
+ class EmptyStateTests(unittest.TestCase):
+     @classmethod
+-    def setUpClass(cls): cls.refresh = staticmethod(isolated_method())
++    def setUpClass(cls):
++        refresh, clear = isolated_methods()
++        cls.refresh, cls.real_clear = staticmethod(refresh), staticmethod(clear)
+ 
+     def run_case(self, *, general=False, query="", records=(), limited=False, error=False, admitted=True):
+         calls = []
+@@ -59,7 +61,14 @@
+             service=SimpleNamespace(search=search, linked_search=linked, label=lambda _: "DEMO"),
+             search_box=Text(query), case_id=None if general else "synthetic-case", context=Text(),
+             list=ListWidget(), status=Text(), invalidate=lambda: calls.append("invalidate"),
+-            _clear=lambda: calls.append("clear"), _load=lambda _: calls.append("load"))
++            title=Text(), links_label=Text(), fields={"last_name": Text("Synthetic field")},
++            _mode=lambda: None, _load=lambda _: calls.append("load"))
++        def clear():
++            calls.append("clear")
++            self.real_clear(view)
++            self.assertEqual(view.fields["last_name"].text(), "")
++            self.assertIsNone(view._selected)
++        view._clear = clear
+         self.refresh(view)
+         self.assertFalse(view.list.signals)
+         return view.status.text(), calls

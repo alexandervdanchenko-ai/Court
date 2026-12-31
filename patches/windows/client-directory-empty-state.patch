@@ -1,0 +1,131 @@
+diff --git a/courtmon/ui_client_directory.py b/courtmon/ui_client_directory.py
+index d7c91ff..1a4fd61 100644
+--- a/courtmon/ui_client_directory.py
++++ b/courtmon/ui_client_directory.py
+@@ -344,7 +344,16 @@
+         if target is not None:
+             self.list.setCurrentItem(target)
+         self.list.blockSignals(False)
+-        self.status.setText("Часть записей недоступна или поиск ограничен 1000 записями." if limited else "")
++        if limited:
++            self.status.setText("Часть записей недоступна или поиск ограничен 1000 записями.")
++        elif records:
++            self.status.clear()
++        elif self.search_box.text().strip():
++            self.status.setText("Клиенты по запросу не найдены.")
++        elif self._general_search:
++            self.status.setText("Справочник пока пуст. Нажмите «+ Новый клиент».")
++        else:
++            self.status.setText("К этому делу пока не привязаны клиенты. Найдите клиента или создайте нового, затем привяжите его к делу.")
+         if target is not None:
+             self._load(wanted)
+         else:
+diff --git a/tests/test_client_directory_empty_state.py b/tests/test_client_directory_empty_state.py
+new file mode 100644
+index 0000000..fc11898
+--- /dev/null
++++ b/tests/test_client_directory_empty_state.py
+@@ -0,0 +1,103 @@
++"""Exercise the actual UI refresh method with inert widgets and fake records.
++No Qt import, local database access, real client data, or profile changes.
++"""
++import ast
++from pathlib import Path
++from types import SimpleNamespace
++import unittest
++
++SOURCE = Path(__file__).resolve().parents[1] / "courtmon" / "ui_client_directory.py"
++
++
++class Text:
++    def __init__(self, value=""):
++        self.value = value
++    def setText(self, value): self.value = value
++    def text(self): return self.value
++    def clear(self): self.value = ""
++
++
++class ListWidget:
++    def __init__(self): self.items = []; self.signals = False
++    def clear(self): self.items.clear()
++    def blockSignals(self, value): self.signals = value
++    def addItem(self, item): self.items.append(item)
++    def setCurrentItem(self, item): self.current = item
++
++
++class Item:
++    def __init__(self, text): self.text = text
++    def setData(self, role, value): self.value = value
++
++
++def isolated_method():
++    tree = ast.parse(SOURCE.read_bytes())
++    functions = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)
++                 and node.name == "refresh_list"]
++    assert len(functions) == 1
++    scope = {"QListWidgetItem": Item, "Qt": SimpleNamespace(ItemDataRole=SimpleNamespace(UserRole=0))}
++    exec(compile(ast.Module(body=functions, type_ignores=[]), str(SOURCE), "exec"), scope)
++    return scope["refresh_list"]
++
++
++class EmptyStateTests(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls): cls.refresh = staticmethod(isolated_method())
++
++    def run_case(self, *, general=False, query="", records=(), limited=False, error=False, admitted=True):
++        calls = []
++        def search(q):
++            calls.append("general")
++            if error: raise ValueError()
++            return list(records), limited
++        def linked(case_id, q):
++            calls.append("linked")
++            if error: raise ValueError()
++            return list(records), limited
++        view = SimpleNamespace(_editing=False, _ensure_access=lambda: admitted,
++            _selected=None, _reveal=False, reveal_button=Text(), _general_search=general,
++            service=SimpleNamespace(search=search, linked_search=linked, label=lambda _: "DEMO"),
++            search_box=Text(query), case_id=None if general else "synthetic-case", context=Text(),
++            list=ListWidget(), status=Text(), invalidate=lambda: calls.append("invalidate"),
++            _clear=lambda: calls.append("clear"), _load=lambda _: calls.append("load"))
++        self.refresh(view)
++        self.assertFalse(view.list.signals)
++        return view.status.text(), calls
++
++    def test_initial_linked_empty_explains_next_step(self):
++        status, calls = self.run_case()
++        self.assertIn("не привязаны клиенты", status)
++        self.assertIn("привяжите", status)
++        self.assertEqual(calls, ["linked", "clear"])
++
++    def test_empty_general_explains_create(self):
++        status, calls = self.run_case(general=True, query="  ")
++        self.assertIn("+ Новый клиент", status)
++        self.assertEqual(calls, ["general", "clear"])
++
++    def test_query_no_results_no_echo(self):
++        status, _ = self.run_case(general=True, query="DEMO_PRIVATE_QUERY")
++        self.assertIn("не найдены", status)
++        self.assertNotIn("DEMO_PRIVATE_QUERY", status)
++
++    def test_limited_precedes_empty_state(self):
++        status, _ = self.run_case(limited=True, general=True, query="DEMO")
++        self.assertIn("недоступна", status)
++        self.assertNotIn("пуст", status)
++
++    def test_nonempty_clears_previous_hint(self):
++        status, _ = self.run_case(records=[("fake-client-id", "Synthetic", 1, False)])
++        self.assertEqual(status, "")
++
++    def test_failed_search_never_claims_empty(self):
++        status, calls = self.run_case(error=True)
++        self.assertIn("Справочник недоступен", status)
++        self.assertIn("invalidate", calls)
++
++    def test_denied_access_no_search_or_hint(self):
++        status, calls = self.run_case(admitted=False)
++        self.assertEqual(status, "")
++        self.assertEqual(calls, [])
++
++
++if __name__ == "__main__": unittest.main()

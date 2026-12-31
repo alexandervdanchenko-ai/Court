@@ -1,0 +1,45 @@
+--- a/android/app/src/main/java/ru/danchenko/courtmonitor/MainActivity.kt
++++ b/android/app/src/main/java/ru/danchenko/courtmonitor/MainActivity.kt
+@@ -80,6 +80,7 @@
+         }
+         content.addView(text(R.string.app_name, 30f, R.color.ink).apply {
+             gravity = Gravity.CENTER
++            ViewCompat.setAccessibilityHeading(this, true)
+         })
+         content.addView(text(R.string.app_subtitle, 17f, R.color.ink_secondary).apply {
+             gravity = Gravity.CENTER
+@@ -121,7 +122,9 @@
+             orientation = LinearLayout.VERTICAL
+             visibility = View.GONE
+         }
+-        pairedGroup.addView(text(R.string.paired_title, 22f, R.color.ink))
++        pairedGroup.addView(text(R.string.paired_title, 22f, R.color.ink).apply {
++            ViewCompat.setAccessibilityHeading(this, true)
++        })
+         pairedGroup.addView(text(R.string.registry_not_connected, 15f, R.color.ink_secondary).apply {
+             setPadding(0, dp(12), 0, dp(12))
+         })
+@@ -136,7 +139,9 @@
+             orientation = LinearLayout.VERTICAL
+             visibility = View.GONE // no independently verified phone flow wired
+         }
+-        independentPhoneGroup.addView(text(R.string.independent_phone_title, 20f, R.color.ink))
++        independentPhoneGroup.addView(text(R.string.independent_phone_title, 20f, R.color.ink).apply {
++            ViewCompat.setAccessibilityHeading(this, true)
++        })
+         independentPhoneStatus = text(null, 16f, R.color.ink_secondary).apply {
+             id = R.id.independent_phone_status
+             accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+--- a/android/app/src/main/java/ru/danchenko/courtmonitor/CommercialReaderActivity.kt
++++ b/android/app/src/main/java/ru/danchenko/courtmonitor/CommercialReaderActivity.kt
+@@ -99,7 +99,9 @@
+             orientation = LinearLayout.VERTICAL
+             setPadding(dp(16), dp(12), dp(16), dp(12))
+         }
+-        layout.addView(label(getString(R.string.commercial_reader_title), 22f))
++        layout.addView(label(getString(R.string.commercial_reader_title), 22f).apply {
++            ViewCompat.setAccessibilityHeading(this, true)
++        })
+         layout.addView(label(getString(R.string.commercial_reader_intro), 14f))
+         inputLabel = label(getString(R.string.commercial_reader_code_label), 14f).apply {
+             id = R.id.commercial_reader_code_label

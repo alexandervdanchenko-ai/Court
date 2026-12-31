@@ -1,0 +1,60 @@
+diff --git a/ios/CourtMobile/Sources/PersonalMobileViews.swift b/ios/CourtMobile/Sources/PersonalMobileViews.swift
+--- a/ios/CourtMobile/Sources/PersonalMobileViews.swift
++++ b/ios/CourtMobile/Sources/PersonalMobileViews.swift
+@@ -98,6 +98,10 @@
+     @Environment(\.scenePhase) private var phase
+     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+ 
++    private var hasSearchQuery:Bool {
++        !query.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
++    }
++
+     private var matching:[PersonalReaderCase] {
+         let needle=query.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
+         return (reader.snapshot?.cases ?? []).filter { c in
+@@ -181,12 +185,12 @@
+                 }
+             }
+         }.padding(16).frame(maxWidth:.infinity,alignment:.leading).background(CourtDesign.surface)
+-        CourtSectionHeading(title:"Назначения в снимке",detail:String(result.count))
++        CourtSectionHeading(title:hasSearchQuery ? "Назначения в выборке" : "Назначения в снимке",detail:String(result.count))
+         Text("Периоды считаются по календарной дате Москвы, включая сегодня. Время указано по данным суда; его часовой пояс неизвестен.")
+             .font(.caption).foregroundStyle(CourtDesign.muted).padding(.horizontal,16).padding(.bottom,8)
+         if result.days.isEmpty {
+-            CourtEmptyState(icon:"calendar",title:"Нет назначений в выбранном периоде",
+-                            message:"Это только сведения из снимка. Проверьте другой период или данные суда.")
++            CourtEmptyState(icon:"calendar",title:hasSearchQuery ? "Нет назначений по этому запросу в выбранном периоде" : "Нет назначений в выбранном периоде",
++                            message:hasSearchQuery ? "Измените поисковый запрос или период. В снимке могут быть другие назначения." : "Это только сведения из снимка. Проверьте другой период или данные суда.")
+         }
+         ForEach(result.days,id:\.day) { day in
+             CourtSectionHeading(title:dayTitle(day.day,reference:reference),detail:String(day.cases.count))
+@@ -198,12 +202,12 @@
+         if result.withoutDate>0 || result.pastDate>0 {
+             VStack(alignment:.leading,spacing:4) {
+                 if result.withoutDate>0 {
+-                    CourtStatusLabel(icon:"calendar.badge.questionmark",title:"Дел без указанной или распознанной даты: "+String(result.withoutDate))
++                    CourtStatusLabel(icon:"calendar.badge.questionmark",title:(hasSearchQuery ? "В выборке дел без указанной или распознанной даты: " : "Дел без указанной или распознанной даты: ")+String(result.withoutDate))
+                 }
+                 if result.pastDate>0 {
+-                    CourtStatusLabel(icon:"clock.arrow.circlepath",title:"Дел с прошедшей датой в снимке: "+String(result.pastDate))
+-                }
+-                Text("Эти дела можно найти в реестре. Отсутствие новой даты не подтверждает отсутствие заседаний.")
++                    CourtStatusLabel(icon:"clock.arrow.circlepath",title:(hasSearchQuery ? "В выборке дел с прошедшей датой: " : "Дел с прошедшей датой в снимке: ")+String(result.pastDate))
++                }
++                Text(hasSearchQuery ? "Счётчики относятся к найденным делам. Их можно найти в реестре. Отсутствие новой даты не подтверждает отсутствие заседаний." : "Эти дела можно найти в реестре. Отсутствие новой даты не подтверждает отсутствие заседаний.")
+                     .font(.caption).foregroundStyle(CourtDesign.muted)
+             }.frame(maxWidth:.infinity,alignment:.leading).padding(16).background(CourtDesign.raised)
+         }
+@@ -227,10 +231,10 @@
+                             }.sorted { lhs,rhs in
+                                 (lhs.date,lhs.record.number)<(rhs.date,rhs.record.number)
+                             }.map { $0.record }
+-                            CourtSectionHeading(title:"Дела в снимке",detail:String(entries.count))
++                            CourtSectionHeading(title:hasSearchQuery ? "Дела в выборке" : "Дела в снимке",detail:String(entries.count))
+                             if entries.isEmpty {
+                                 CourtEmptyState(icon:"folder",title:"Нет записей в выборке",
+-                                                message:"Отсутствие записи в снимке не подтверждает отсутствие событий на сайте суда.")
++                                                message:hasSearchQuery ? "Измените поисковый запрос. В снимке могут быть другие дела." : "Отсутствие записи в снимке не подтверждает отсутствие событий на сайте суда.")
+                             }
+                             ForEach(Array(entries.enumerated()),id:\.offset) { _,c in
+                                 row(c,agenda:false,reference:reference)

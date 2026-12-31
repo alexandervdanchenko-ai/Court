@@ -167,6 +167,31 @@
       "path": "patches/windows/vc-prerequisite-synthetic-policy.patch",
       "bytes": 6467,
       "sha256": "a3a9b6b0fa25e7e68461e90e56e021ee99b8cd2ebb0fd7e633d613e57bfe1fea"
+    },
+    {
+      "path": "patches/android/accessibility-headings.patch",
+      "bytes": 2409,
+      "sha256": "762489ac165a07e4ab7baec7822d90254881cfc616cec620542ee6bbe4af0da6"
+    },
+    {
+      "path": "patches/ios/search-scope-copy-r2.patch",
+      "bytes": 5861,
+      "sha256": "2a5b0ba8561cb09f38336bade0b31637bf5470cb129903d560c9b7db07b97fd2"
+    },
+    {
+      "path": "patches/windows/client-directory-empty-state.patch",
+      "bytes": 5832,
+      "sha256": "9ffe55409bac3d42dc189e780f44b51acc32aeabf74d73defe8a8401b4a45fd7"
+    },
+    {
+      "path": "patches/windows/client-empty-state-real-clear-test-r2.patch",
+      "bytes": 2283,
+      "sha256": "755c3feb555afc9a25a55eabdc6b58fdf5d41c0d7fcd452c85364b3ef2a99e3c"
+    },
+    {
+      "path": "patches/windows/client-directory-edit-focus.patch",
+      "bytes": 3417,
+      "sha256": "dc56e5665b069a57a348ef3fd596203fbef643d2ff73cb82cdd7e16db20d503f"
     }
   ],
   "checks": {
@@ -216,6 +241,12 @@
         "test_methods_passed": 12,
         "scope": "Nonshipping synthetic metadata only; no registry, DLL loader, installer ordering, runtime installation or actual Windows acceptance."
       }
+    },
+    "additional_source_only_review": {
+      "android_accessibility_headings": "Four heading annotations, static review only; native build/device/TalkBack acceptance separate.",
+      "ios_search_scope_copy_r2": "Filtered-selection titles and messages; source-only review, no new native/device proof claimed.",
+      "windows_client_directory_empty_state": "Synthetic test-only revised 7/7 local checks; no Qt, real client records, profile or actual commercial build.",
+      "windows_client_directory_edit_focus": "Seven exact synthetic tests independent pass; whole private source derivative not independently reconstructed, no Qt or commercial build/native proof. Test-only R2 real clear delta depends on empty-state patch."
     }
   }
 }

@@ -1,0 +1,88 @@
+diff --git a/courtmon/ui_client_directory.py b/courtmon/ui_client_directory.py
+index d7c91ff..8cf1a8e 100644
+--- a/courtmon/ui_client_directory.py
++++ b/courtmon/ui_client_directory.py
+@@ -401,7 +401,10 @@
+         if not self._ensure_access():
+             return
+         if self._selected is not None and not self._archived:
+-            self._load(self._selected, editing=True)
++            selected = self._selected
++            self._load(selected, editing=True)
++            if self._editing and self._selected == selected and not self._archived:
++                self.fields["last_name"].setFocus()
+ 
+     def cancel_edit(self):
+         selected = self._selected
+diff --git a/tests/test_client_directory_edit_focus.py b/tests/test_client_directory_edit_focus.py
+new file mode 100644
+index 0000000..e9b99c3
+--- /dev/null
++++ b/tests/test_client_directory_edit_focus.py
+@@ -0,0 +1,66 @@
++"""Exercise the actual edit method without Qt, records, or user profile access."""
++import ast
++from pathlib import Path
++from types import SimpleNamespace
++import unittest
++
++SOURCE = Path(__file__).resolve().parents[1] / "courtmon" / "ui_client_directory.py"
++
++
++def isolated_method():
++    tree = ast.parse(SOURCE.read_bytes())
++    methods = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == "edit_client"]
++    assert len(methods) == 1
++    scope = {}
++    exec(compile(ast.Module(body=methods, type_ignores=[]), str(SOURCE), "exec"), scope)
++    return scope["edit_client"]
++
++
++class EditFocusTests(unittest.TestCase):
++    @classmethod
++    def setUpClass(cls): cls.edit = staticmethod(isolated_method())
++
++    def run_case(self, *, allowed=True, selected="synthetic", archived=False, load="ok"):
++        calls = []
++        editor = SimpleNamespace(setFocus=lambda: calls.append("focus"))
++        def read(cid, editing):
++            calls.append(("load", cid, editing))
++            if load == "failed":
++                view._editing = False
++                view._selected = None
++            elif load == "different":
++                view._editing = True
++                view._selected = "other"
++            elif load == "archived":
++                view._editing = True
++                view._archived = True
++            else:
++                view._editing = True
++        view = SimpleNamespace(_ensure_access=lambda: allowed, _selected=selected,
++            _archived=archived, _editing=False, _load=read, fields={"last_name": editor})
++        self.edit(view)
++        return calls
++
++    def test_existing_edit_focuses_only_after_success(self):
++        self.assertEqual(self.run_case(), [("load", "synthetic", True), "focus"])
++
++    def test_access_denied(self):
++        self.assertEqual(self.run_case(allowed=False), [])
++
++    def test_no_selection(self):
++        self.assertEqual(self.run_case(selected=None), [])
++
++    def test_archived(self):
++        self.assertEqual(self.run_case(archived=True), [])
++
++    def test_failed_load_no_focus(self):
++        self.assertEqual(self.run_case(load="failed"), [("load", "synthetic", True)])
++
++    def test_changed_selection_no_focus(self):
++        self.assertEqual(self.run_case(load="different"), [("load", "synthetic", True)])
++
++    def test_became_archived_no_focus(self):
++        self.assertEqual(self.run_case(load="archived"), [("load", "synthetic", True)])
++
++
++if __name__ == "__main__": unittest.main()
