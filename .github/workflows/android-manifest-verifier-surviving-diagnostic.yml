@@ -1,0 +1,1673 @@
+name: Android typed manifest verifier bounded surviving-manifest diagnostic only
+
+'on':
+  push:
+    branches:
+      - 'review/android-manifest-verifier-surviving-diagnostic-20261231'
+
+permissions:
+  contents: read
+
+jobs:
+  manifest-verifier-surviving-diagnostic:
+    if: >-
+      github.event_name == 'push' &&
+      github.repository == 'alexandervdanchenko-ai/Court' &&
+      github.ref == 'refs/heads/review/android-manifest-verifier-surviving-diagnostic-20261231' &&
+      github.event.created == false &&
+      github.event.deleted == false &&
+      github.event.forced == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      SOURCE_COMMIT: 'ee3a4af94a23f4dcd0ff31222a397c36a095e640'
+      ACCESSOR_SOURCE_COMMIT: 'a4e4004f23adf5c07695fd268bb5590d5cb6f864'
+    steps:
+      - name: Checkout the event commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          path: baseline
+          fetch-depth: 4
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify the reviewed source snapshot
+        shell: bash
+        working-directory: baseline
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import hashlib, json, os, re, subprocess, sys
+          from pathlib import Path
+
+          def require(value):
+              if not value:
+                  raise ValueError('gate')
+
+          def git(*args):
+              return subprocess.check_output(['git', *args], stderr=subprocess.DEVNULL)
+
+          def verify():
+              safe_root = 'edaac761ab9155cc6e4d33ee49d4e087703fe1dc'
+              source = os.environ['SOURCE_COMMIT']
+              old_source = '435f2cb61d75e440612c1a5d35dbe82f18e80d6c'
+              old_tree = '75d5f7fa1783c872085e0a6baec85141989c1612'
+              old_android = '0ecad1b9009b9079ac6169f0629dacd930e827e1'
+              source_tree = '859f6ad308042f41bb0aa4549b0195832ef469d0'
+              android_tree = 'daa15a0f8bb987f4d232d67640e8e122e72c7c8c'
+              fileset = 'f75027054b75835e5d2668a9521505294d3f774a92397347b8890c8c63a6559a'
+              workflow = '.github/workflows/android-manifest-verifier-surviving-diagnostic.yml'
+              require(re.fullmatch(r'[0-9a-f]{40}', source))
+              require(os.environ['GITHUB_EVENT_NAME'] == 'push')
+              require(os.environ['GITHUB_REF'] == 'refs/heads/review/android-manifest-verifier-surviving-diagnostic-20261231')
+              require(os.environ['GITHUB_REPOSITORY'] == 'alexandervdanchenko-ai/Court')
+              event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_bytes())
+              require(event['created'] is False and event['deleted'] is False and event['forced'] is False)
+              require(event['ref'] == os.environ['GITHUB_REF'])
+              require(event['before'] == source and event['after'] == os.environ['GITHUB_SHA'])
+              require(git('rev-parse', 'HEAD').decode().strip() == os.environ['GITHUB_SHA'])
+              require(git('show', '-s', '--format=%P', 'HEAD').decode().strip() == source)
+              require(git('show', '-s', '--format=%P', source).decode().strip() == old_source)
+              require(git('show', '-s', '--format=%P', old_source).decode().strip() == safe_root)
+              require(git('show', '-s', '--format=%P', safe_root).decode().strip() == '')
+              require(git('rev-parse', safe_root + '^{tree}').decode().strip() == '7c1be4ca49ffc3511f6ab436260fc399a5c1cc66')
+              require(git('rev-parse', old_source + '^{tree}').decode().strip() == old_tree)
+              require(git('rev-parse', old_source + ':android').decode().strip() == old_android)
+              require(git('rev-parse', source + '^{tree}').decode().strip() == source_tree)
+              require(git('rev-parse', 'HEAD:android').decode().strip() == android_tree)
+              activity = 'android/app/src/main/java/ru/danchenko/courtmonitor/CommercialReaderActivity.kt'
+              core = 'android/core/src/main/kotlin/ru/danchenko/courtmonitor/core/CommercialPublicAgenda.kt'
+              test = 'android/core/src/test/kotlin/ru/danchenko/courtmonitor/core/CommercialHearingLabelTest.kt'
+              changed = git('diff-tree', '--no-commit-id', '--name-status', '--no-renames', '-r', '-z', old_source, source)
+              require(changed == b'M\0' + activity.encode('ascii') + b'\0M\0' + core.encode('ascii') + b'\0A\0' + test.encode('ascii') + b'\0')
+              require(git('rev-parse', old_source + ':' + activity).decode().strip() == '9a38a2cba55d3b8629483c813a42156bf13b5a7f')
+              require(git('rev-parse', source + ':' + activity).decode().strip() == 'f1bffa311c159f12f6fbb10fa3fdbfe9b49532a5')
+              require(git('rev-parse', old_source + ':' + core).decode().strip() == 'd8028624525dc0c28da81be471eac5072fb970ec')
+              require(git('rev-parse', source + ':' + core).decode().strip() == 'cb8050a0f4817a632f8e4f7368281ea7b5d06615')
+              require(git('rev-parse', source + ':' + test).decode().strip() == 'c664a9421b507fa78177332188b567ef45d9bbd5')
+              expected_change = b'A\0' + workflow.encode('ascii') + b'\0'
+              require(git('diff-tree', '--no-commit-id', '--name-status', '--no-renames', '-r', '-z', source, 'HEAD') == expected_change)
+              require(not git('status', '--porcelain', '--untracked-files=all'))
+              require(not git('clean', '-ndx'))  # preview only, includes ignored leftovers
+              rows = {}
+              workflow_seen = False
+              for record in git('ls-tree', '-r', '-z', '--full-tree', 'HEAD').split(b'\0'):
+                  if not record:
+                      continue
+                  meta, raw_path = record.split(b'\t', 1)
+                  mode, kind, oid = meta.decode('ascii').split(' ')
+                  path = raw_path.decode('utf-8', 'strict')
+                  require(re.fullmatch(r'[A-Za-z0-9._/-]+', path))
+                  require(all(p not in ('', '.', '..', '.git') for p in path.split('/')))
+                  require(kind == 'blob' and mode in ('100644', '100755'))
+                  require(re.fullmatch(r'[0-9a-f]{40}', oid))
+                  file = Path(path)
+                  require(file.is_file() and not file.is_symlink())
+                  raw = file.read_bytes()
+                  require(len(raw) == int(git('cat-file', '-s', oid)))
+                  require(raw == git('cat-file', 'blob', oid))
+                  require(git('hash-object', '--no-filters', '--', path).decode().strip() == oid)
+                  if path == workflow:
+                      require(not workflow_seen and mode == '100644')
+                      workflow_seen = True
+                  else:
+                      require(path.startswith('android/') and path not in rows)
+                      rows[path] = f'{mode} {len(raw)} {hashlib.sha256(raw).hexdigest()}  {path}\n'
+              require(workflow_seen and len(rows) == 91)
+              canonical = ''.join(rows[p] for p in sorted(rows)).encode('utf-8')
+              require(hashlib.sha256(canonical).hexdigest() == fileset)
+
+          try:
+              verify()
+          except Exception:
+              print('Source provenance gate failed.', file=sys.stderr)
+              sys.exit(1)
+          print('Reviewed source provenance gate passed.')
+          PY
+
+      - name: Verify the installed toolchain and Gradle wrapper
+        shell: bash
+        working-directory: baseline
+        run: |
+          set -euo pipefail
+          test -x "${JAVA_HOME_17_X64:?}/bin/java"
+          "${JAVA_HOME_17_X64}/bin/java" -version 2>&1 | grep -Eq '(openjdk|java) version "17\.'
+          test -x "${JAVA_HOME_17_X64}/bin/javac"
+          test "${ANDROID_HOME:?}" = '/usr/local/lib/android/sdk'
+          test "${ANDROID_SDK_ROOT:?}" = "$ANDROID_HOME"
+          test -r "$ANDROID_HOME/platforms/android-36/android.jar"
+          test -x "$ANDROID_HOME/build-tools/36.0.0/aapt2"
+          printf '%s  %s\n' '81a82aaea5abcc8ff68b3dfcb58b3c3c429378efd98e7433460610fecd7ae45f' 'android/gradle/wrapper/gradle-wrapper.jar' | sha256sum --check --status
+          grep -Fqx 'distributionUrl=https\://services.gradle.org/distributions/gradle-8.13-bin.zip' android/gradle/wrapper/gradle-wrapper.properties
+          grep -Fqx 'distributionSha256Sum=20f1b1176237254a6fc204d8434196fa11a4cfb387567519c61556e8710aed78' android/gradle/wrapper/gradle-wrapper.properties
+          printf '%s\n' 'Pinned toolchain and wrapper checks passed.'
+
+      - name: Checkout the exact standalone build-logic source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: 'a4e4004f23adf5c07695fd268bb5590d5cb6f864'
+          path: accessor
+          fetch-depth: 2
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify the exact standalone build-logic source
+        shell: bash
+        working-directory: accessor
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import hashlib, os, subprocess, sys
+          from pathlib import Path
+          def git(*args):
+              return subprocess.check_output(['git', *args], stderr=subprocess.DEVNULL)
+          try:
+              source=os.environ['ACCESSOR_SOURCE_COMMIT']
+              safe='edaac761ab9155cc6e4d33ee49d4e087703fe1dc'
+              assert source=='a4e4004f23adf5c07695fd268bb5590d5cb6f864'
+              assert git('rev-parse','HEAD').decode().strip()==source
+              assert git('show','-s','--format=%P',source).decode().strip()==safe
+              assert git('show','-s','--format=%P',safe).decode().strip()==''
+              assert git('rev-parse',safe+'^{tree}').decode().strip()=='7c1be4ca49ffc3511f6ab436260fc399a5c1cc66'
+              assert git('rev-parse','HEAD^{tree}').decode().strip()=='48a632501ed8a261f214fedb5557634463f13baf'
+              assert not git('status','--porcelain','--untracked-files=all') and not git('clean','-ndx')
+              expected={
+                  'build.gradle':(630,'53c4d25e236c9e32862e659d67e1c93d886c2d8e3eb7db298c86203b07a5f6c1','9f6277aee30fccf1918fc83b48f2351281eb572b'),
+                  'settings.gradle':(59,'8b72741bad60898090b6f2d0f67929e88261ad6474939be85d0edd63f0978844','cfee3901cfd055722fabc14fca474d35c272e063'),
+                  'src/main/java/ru/danchenko/courtmonitor/review/MergedManifestVerifierPlugin.java':(8909,'f3752fe457f012010e0389d4e3439ffd18ca898a699b4becded4e6ddea5d4217','580371933b0107a6f92f1ba1cf37f1eee6b6fa07'),
+                  'src/main/java/ru/danchenko/courtmonitor/review/MergedManifestVerifierTask.java':(14795,'594987149a76e4dc64aa4a220ec222f1b31518231ddde0e67d725d0743dfd96b','3c2739e09d2966eff5c682196d404f9640ad312a')}
+              rows={}
+              for rec in git('ls-tree','-r','-z','--full-tree','HEAD').split(b'\0'):
+                  if not rec: continue
+                  meta,p=rec.split(b'\t',1)
+                  mode,kind,oid=meta.decode('ascii').split(' ')
+                  name=p.decode('ascii')
+                  assert mode=='100644' and kind=='blob' and name in expected and name not in rows
+                  f=Path(name)
+                  assert f.is_file() and not f.is_symlink() and f.resolve()==f.absolute()
+                  b=f.read_bytes()
+                  assert (len(b),hashlib.sha256(b).hexdigest(),oid)==expected[name]
+                  assert b==git('cat-file','blob',oid)
+                  rows[name]=f'100644 {len(b)} {hashlib.sha256(b).hexdigest()}  {name}\n'
+              assert set(rows)==set(expected)
+              assert hashlib.sha256(''.join(rows[k] for k in sorted(rows)).encode()).hexdigest()=='79a5f92ed9cb83abf5443b9894e0ce39d79f686712c54ce9e3ce5f7b01dc97b4'
+          except Exception:
+              print('HOLD_ACCESSOR_COMMISSION_SOURCE',file=sys.stderr)
+              sys.exit(1)
+          print('STANDALONE_VERIFIER_SOURCE_VERIFIED')
+          PY
+      - name: Prepare the verified standalone source and exact Gradle distribution
+        shell: bash
+        working-directory: accessor
+        run: |
+          set -euo pipefail
+          umask 077
+          stage=HOLD_ACCESSOR_BUILD_SETUP
+          [[ "${GITHUB_RUN_ID:-}" =~ ^[0-9]{1,20}$ && "${GITHUB_RUN_ATTEMPT:-}" =~ ^[0-9]{1,8}$ ]] || { echo HOLD_ACCESSOR_COMMISSION_SETUP; exit 1; }
+          scratch="${RUNNER_TEMP:?}/courtmonitor-accessor-commission-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          owner="ACCESSOR_COMMISSION_OWNED_SCRATCH_V1:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT"
+          if [ -e "$scratch" ] || [ -L "$scratch" ] || ! mkdir -m 700 "$scratch" 2>/dev/null; then
+              echo "$stage"
+              exit 1
+          fi
+          trap 'echo "$stage"; exit 1' ERR
+          printf '%s\n' "$owner" >"$scratch/owner-marker"
+          mkdir -p "$scratch/source" "$scratch/home" "$scratch/gradle" "$scratch/tmp"
+          git archive --format=tar "$ACCESSOR_SOURCE_COMMIT" 2>/dev/null | /usr/bin/tar -xf - -C "$scratch/source" 2>/dev/null
+          cat >"$scratch/source-check.py" <<'PY'
+          import hashlib, pathlib, sys
+          root=pathlib.Path(sys.argv[1]).resolve(strict=True)
+          expected={
+              'build.gradle':(630,'53c4d25e236c9e32862e659d67e1c93d886c2d8e3eb7db298c86203b07a5f6c1'),
+              'settings.gradle':(59,'8b72741bad60898090b6f2d0f67929e88261ad6474939be85d0edd63f0978844'),
+              'src/main/java/ru/danchenko/courtmonitor/review/MergedManifestVerifierPlugin.java':(8909,'f3752fe457f012010e0389d4e3439ffd18ca898a699b4becded4e6ddea5d4217'),
+              'src/main/java/ru/danchenko/courtmonitor/review/MergedManifestVerifierTask.java':(14795,'594987149a76e4dc64aa4a220ec222f1b31518231ddde0e67d725d0743dfd96b')}
+          for k,v in expected.items():
+              f=root/k
+              assert f.is_file() and not f.is_symlink() and f.resolve()==f.absolute()
+              b=f.read_bytes()
+              assert (len(b),hashlib.sha256(b).hexdigest())==v
+          if sys.argv[2]=='before':
+              assert {str(f.relative_to(root)) for f in root.rglob('*') if f.is_file()}==set(expected)
+          else:
+              assert {str(f.relative_to(root)) for f in (root/'src').rglob('*') if f.is_file()}=={k for k in expected if k.startswith('src/')}
+          PY
+          python3 -I "$scratch/source-check.py" "$scratch/source" before >/dev/null 2>&1
+          stage=HOLD_ACCESSOR_BUILD_TOOLCHAIN
+          test -x "${JAVA_HOME_17_X64:?}/bin/java"
+          test -x "$JAVA_HOME_17_X64/bin/javac"
+          test -x "$JAVA_HOME_17_X64/bin/javap"
+          "$JAVA_HOME_17_X64/bin/java" -version 2>&1 | grep -Eq '(openjdk|java) version "17\.'
+          "$JAVA_HOME_17_X64/bin/javac" -version 2>&1 | grep -Eq '^javac 17\.'
+          # Only the independently verified official fixed two-hop redirect chain.
+          # The opaque signed asset query is held in memory and never printed,
+          # written to a log, placed on the command line, or followed automatically.
+          stage=HOLD_ACCESSOR_BUILD_GRADLE_CHAIN
+          timeout 180 env -i PATH=/usr/bin:/bin LANG=C.UTF-8 TZ=UTC /usr/bin/python3 -I - "$scratch/gradle.zip" <<'PY' >/dev/null 2>&1
+          import contextlib, hashlib, http.client, pathlib, re, ssl, sys
+          from urllib.parse import urlsplit
+          EXPECTED_SIZE=136983045
+          EXPECTED_SHA='20f1b1176237254a6fc204d8434196fa11a4cfb387567519c61556e8710aed78'
+          FIRST_HOST='services.gradle.org'
+          FIRST_PATH='/distributions/gradle-8.13-bin.zip'
+          SECOND_HOST='github.com'
+          SECOND_PATH='/gradle/gradle-distributions/releases/download/v8.13.0/gradle-8.13-bin.zip'
+          ASSET_HOST='release-assets.githubusercontent.com'
+          def require(value):
+              if not value:
+                  raise ValueError('gate')
+          def one_header(response,name):
+              values=response.headers.get_all(name,[])
+              require(len(values)==1)
+              return values[0]
+          def request(host,target,ctx):
+              # Explicit host and port; HTTPSConnection never follows Location.
+              conn=http.client.HTTPSConnection(host,443,timeout=20,context=ctx)
+              try:
+                  conn.request('GET',target,headers={
+                      'Accept-Encoding':'identity',
+                      'Connection':'close',
+                      'User-Agent':'CourtMonitor-Standalone-Gradle-Review/1'})
+                  return conn,conn.getresponse()
+              except Exception:
+                  conn.close()
+                  raise
+          def verified_download():
+              ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+              ctx.load_default_certs()
+              ctx.minimum_version=ssl.TLSVersion.TLSv1_2
+              require(ctx.check_hostname and ctx.verify_mode==ssl.CERT_REQUIRED)
+              conn,response=request(FIRST_HOST,FIRST_PATH,ctx)
+              with contextlib.closing(conn), contextlib.closing(response):
+                  require(response.status==307)
+                  require(one_header(response,'Location')=='https://'+SECOND_HOST+SECOND_PATH)
+              conn,response=request(SECOND_HOST,SECOND_PATH,ctx)
+              with contextlib.closing(conn), contextlib.closing(response):
+                  require(response.status==302)
+                  location=one_header(response,'Location')
+                  require(1<=len(location)<=8192 and all(33<=ord(c)<=126 for c in location))
+                  loc=urlsplit(location)
+                  require(loc.scheme=='https' and loc.netloc in (ASSET_HOST,ASSET_HOST+':443'))
+                  require(loc.hostname==ASSET_HOST and loc.port in (None,443))
+                  require(loc.username is None and loc.password is None and not loc.fragment)
+                  require(re.fullmatch(r'/github-production-release-asset/[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*',loc.path))
+                  require(len(loc.path)<=512 and all(x not in ('','.','..') for x in loc.path.split('/')[1:]))
+                  require(0<len(loc.query)<=7680 and re.fullmatch(r'[A-Za-z0-9._~!$&()*+,;=:@/?%\-]+',loc.query))
+                  require(not re.search(r'%(?![0-9A-Fa-f]{2})',loc.query))
+                  target=loc.path+'?'+loc.query
+              # This is the third and last request; no additional redirects.
+              conn,response=request(ASSET_HOST,target,ctx)
+              with contextlib.closing(conn), contextlib.closing(response):
+                  require(response.status==200)
+                  require(one_header(response,'Content-Length')==str(EXPECTED_SIZE))
+                  require(not response.headers.get_all('Transfer-Encoding',[]))
+                  require(response.headers.get_all('Content-Encoding',[]) in ([],['identity']))
+                  require(response.headers.get_all('Content-Range',[])==[])
+                  dst=pathlib.Path(sys.argv[1])
+                  require(not dst.exists() and dst.parent.is_dir() and dst.parent.resolve()==dst.parent.absolute())
+                  digest=hashlib.sha256()
+                  count=0
+                  with dst.open('xb') as f:
+                      while count<EXPECTED_SIZE:
+                          b=response.read(min(1024*1024,EXPECTED_SIZE-count))
+                          require(bool(b))
+                          count+=len(b)
+                          require(count<=EXPECTED_SIZE)
+                          f.write(b)
+                          digest.update(b)
+                      require(response.read(1)==b'')
+                  require(count==EXPECTED_SIZE and dst.stat().st_size==EXPECTED_SIZE)
+                  require(digest.hexdigest()==EXPECTED_SHA)
+          try:
+              verified_download()
+          except Exception:
+              sys.exit(1)
+          PY
+          stage=HOLD_ACCESSOR_BUILD_TOOLCHAIN
+          printf '%s  %s\n' '20f1b1176237254a6fc204d8434196fa11a4cfb387567519c61556e8710aed78' "$scratch/gradle.zip" | sha256sum --check --status
+          /usr/bin/unzip -q "$scratch/gradle.zip" -d "$scratch/distribution" >/dev/null 2>&1
+          test -x "$scratch/distribution/gradle-8.13/bin/gradle"
+      - name: Reproduce and verify the exact standalone JAR
+        shell: bash
+        working-directory: accessor
+        run: |
+          set -euo pipefail
+          umask 077
+          stage=HOLD_ACCESSOR_BUILD_SETUP
+          trap 'echo "$stage"; exit 1' ERR
+          [[ "${GITHUB_RUN_ID:-}" =~ ^[0-9]{1,20}$ && "${GITHUB_RUN_ATTEMPT:-}" =~ ^[0-9]{1,8}$ ]] || { echo HOLD_ACCESSOR_COMMISSION_SETUP; exit 1; }
+          scratch="${RUNNER_TEMP:?}/courtmonitor-accessor-commission-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          owner="ACCESSOR_COMMISSION_OWNED_SCRATCH_V1:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT"
+          test -d "$scratch"
+          test ! -L "$scratch"
+          test -f "$scratch/owner-marker"
+          test ! -L "$scratch/owner-marker"
+          test "$(wc -c <"$scratch/owner-marker")" -eq "$((${#owner}+1))"
+          test "$(cat "$scratch/owner-marker")" = "$owner"
+          stage=HOLD_VERIFIER_BUILD_DEPENDENCY
+          module_dir="$scratch/maven/com/android/tools/build/gradle-api/8.13.2"
+          mkdir -p "$module_dir" "$scratch/source/gradle"
+          for entry in \
+              'jar 392742 a8dcdc6f1338f7055f6b1bc265317e14d65833e6c7f72b2102c5568e1df4d792' \
+              'pom 2392 07a7f1b273369ad4fc123a4ccb47fb1e0d968b11a38c73cd45c8533d64cec78b' \
+              'module 4913 1be00181670666873cd0128e9dec6ee99cd2ae207bab909ecc11ff0cf729bc5d'; do
+              read -r ext size digest <<<"$entry"
+              file="$module_dir/gradle-api-8.13.2.$ext"
+              curl --fail --silent --show-error --proto '=https' --tlsv1.2 --connect-timeout 20 --max-time 90 --max-filesize "$size" \
+                  --output "$file" "https://dl.google.com/dl/android/maven2/com/android/tools/build/gradle-api/8.13.2/gradle-api-8.13.2.$ext" >/dev/null 2>&1
+              test "$(wc -c <"$file")" -eq "$size"
+              printf '%s  %s\n' "$digest" "$file" | sha256sum --check --status
+          done
+          # Exact verified metadata, not generated from the downloaded artifacts.
+          cat >"$scratch/source/gradle/verification-metadata.xml" <<'XML'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <verification-metadata xmlns="https://schema.gradle.org/dependency-verification">
+            <configuration>
+              <verify-metadata>true</verify-metadata>
+              <verify-signatures>false</verify-signatures>
+            </configuration>
+            <components>
+              <component group="com.android.tools.build" name="gradle-api" version="8.13.2">
+                <artifact name="gradle-api-8.13.2.jar">
+                  <sha256 value="a8dcdc6f1338f7055f6b1bc265317e14d65833e6c7f72b2102c5568e1df4d792"/>
+                </artifact>
+                <artifact name="gradle-api-8.13.2.pom">
+                  <sha256 value="07a7f1b273369ad4fc123a4ccb47fb1e0d968b11a38c73cd45c8533d64cec78b"/>
+                </artifact>
+                <artifact name="gradle-api-8.13.2.module">
+                  <sha256 value="1be00181670666873cd0128e9dec6ee99cd2ae207bab909ecc11ff0cf729bc5d"/>
+                </artifact>
+              </component>
+            </components>
+          </verification-metadata>
+          XML
+          # The standalone build is offline; only its exact one-module repository
+          # is relocated to the three byte-verified official files.
+          cat >"$scratch/guard.gradle" <<'GROOVY'
+          import org.gradle.api.artifacts.ExternalModuleDependency
+          import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+          import org.gradle.api.tasks.bundling.Jar
+          import org.gradle.api.tasks.compile.JavaCompile
+          import org.gradle.util.GradleVersion
+          import java.security.MessageDigest
+
+          def require = { boolean ok ->
+              if (!ok) throw new GradleException('Verifier standalone guard failed.')
+          }
+          def graphVerified = false
+          def arrived = [] as Set
+          def completed = [] as Set
+          def wanted = [':jar', ':classes', ':compileJava', ':processResources', ':pluginDescriptors'] as Set
+          gradle.projectsEvaluated {
+              require(GradleVersion.current().version == '8.13')
+              require(gradle.startParameter.taskNames == [':jar'])
+              require(gradle.startParameter.offline)
+              require(gradle.includedBuilds.isEmpty())
+              def p = gradle.rootProject
+              require(p.allprojects.size() == 1 && p.path == ':')
+              require(p.name == 'courtmonitor-merged-manifest-verifier')
+              require(p.pluginManager.hasPlugin('java-gradle-plugin'))
+              require(!p.pluginManager.hasPlugin('com.android.application'))
+              require(!p.pluginManager.hasPlugin('ru.danchenko.courtmonitor.review.merged-manifest-verifier'))
+              require(p.repositories.size() == 1)
+              def repo = p.repositories.iterator().next()
+              require(repo instanceof MavenArtifactRepository)
+              require(repo.url.toString() == 'https://dl.google.com/dl/android/maven2/')
+              repo.setUrl(new File(System.getenv('ACCESSOR_MAVEN_MIRROR')).toURI())
+              require(repo.url.scheme == 'file')
+              def declared = p.configurations.getByName('compileOnly').dependencies.findAll { it instanceof ExternalModuleDependency }
+              require(declared.size() == 1)
+              def d = declared.iterator().next()
+              require(d.group == 'com.android.tools.build' && d.name == 'gradle-api' && d.version == '8.13.2' && !d.transitive)
+              def compiler = p.tasks.getByName('compileJava')
+              require(compiler instanceof JavaCompile)
+              require(compiler.sourceCompatibility == '17' && compiler.targetCompatibility == '17')
+              require(compiler.options.annotationProcessorPath.files.isEmpty())
+              compiler.options.compilerArgs.add('-proc:none')
+              compiler.options.release.set(17)
+              def jar = p.tasks.getByName('jar')
+              require(jar instanceof Jar)
+              jar.setPreserveFileTimestamps(false)
+              jar.setReproducibleFileOrder(true)
+          }
+          gradle.taskGraph.whenReady { graph ->
+              def tasks = graph.allTasks
+              require(tasks.size() == wanted.size() && tasks.collect { it.path }.toSet() == wanted)
+              def byPath = tasks.collectEntries { [(it.path):it] }
+              def reached = [] as Set
+              def visit
+              visit = { task ->
+                  if (reached.add(task)) graph.getDependencies(task).each { visit(it) }
+              }
+              visit(byPath[':jar'])
+              require(reached == tasks.toSet())
+              require(tasks.every { it.getFinalizedBy().getDependencies(it).isEmpty() && it.enabled })
+              def p = gradle.rootProject
+              def conf = p.configurations.getByName('compileClasspath')
+              def modules = conf.incoming.resolutionResult.allComponents.collect { it.id }.findAll { it instanceof ModuleComponentIdentifier }
+              require(modules.size() == 1)
+              def m = modules.iterator().next()
+              require(m.group == 'com.android.tools.build' && m.module == 'gradle-api' && m.version == '8.13.2')
+              def artifacts = conf.incoming.artifactView { v -> v.componentFilter { id -> id instanceof ModuleComponentIdentifier } }.artifacts.artifacts
+              require(artifacts.size() == 1)
+              def a = artifacts.iterator().next()
+              require(a.id.componentIdentifier == m)
+              def file = a.file
+              def mirror = new File(System.getenv('ACCESSOR_MAVEN_MIRROR')).canonicalFile
+              require(file.name == 'gradle-api-8.13.2.jar' && file.isFile() && file.canonicalFile == file.absoluteFile)
+              require(file.canonicalPath.startsWith(mirror.canonicalPath + File.separator))
+              require(file.length() == 392742L)
+              require(MessageDigest.getInstance('SHA-256').digest(file.bytes).encodeHex().toString() == 'a8dcdc6f1338f7055f6b1bc265317e14d65833e6c7f72b2102c5568e1df4d792')
+              require(byPath[':compileJava'].classpath.files.contains(file))
+              require(!byPath[':jar'].preserveFileTimestamps && byPath[':jar'].reproducibleFileOrder)
+              graphVerified = true
+          }
+          gradle.taskGraph.beforeTask { task ->
+              require(graphVerified && task.path in wanted && arrived.add(task.path))
+          }
+          gradle.taskGraph.afterTask { task, state ->
+              require(graphVerified && task.path in arrived && completed.add(task.path) && state.failure == null)
+              if (task.path in [':compileJava', ':jar', ':pluginDescriptors', ':processResources']) {
+                  require(state.didWork && !state.skipped)
+              }
+          }
+          gradle.buildFinished { result ->
+              if (result.failure == null) {
+                  require(graphVerified && arrived == wanted && completed == wanted)
+                  println 'VERIFIER_BUILD_GRAPH_AND_ACTIONS_VERIFIED'
+              }
+          }
+          GROOVY
+          stage=HOLD_VERIFIER_BUILD_EXECUTION
+          cd "$scratch/source"
+          # No inherited CI credentials or other application environment; no remote repository during Gradle.
+          if ! timeout 600 env -i PATH="$JAVA_HOME_17_X64/bin:/usr/bin:/bin" JAVA_HOME="$JAVA_HOME_17_X64" \
+              HOME="$scratch/home" GRADLE_USER_HOME="$scratch/gradle" TMPDIR="$scratch/tmp" LANG=C.UTF-8 TZ=UTC \
+              ACCESSOR_MAVEN_MIRROR="$scratch/maven" "$scratch/distribution/gradle-8.13/bin/gradle" \
+              --no-daemon --offline --no-build-cache --no-configuration-cache --no-parallel --max-workers=1 \
+              --console=plain --dependency-verification=strict -Dorg.gradle.java.installations.auto-download=false \
+              --init-script "$scratch/guard.gradle" :jar >"$scratch/build.log" 2>&1; then
+              echo "$stage"
+              exit 1
+          fi
+          test "$(grep -Fxc 'VERIFIER_BUILD_GRAPH_AND_ACTIONS_VERIFIED' "$scratch/build.log")" -eq 1
+          stage=HOLD_VERIFIER_READBACK_SOURCE_AFTER
+          python3 -I "$scratch/source-check.py" "$scratch/source" after >/dev/null 2>&1
+          if ! python3 -I - "$scratch/source" <<'PY'
+          import hashlib, pathlib, re, stat, sys, zipfile
+
+          class Reader:
+              def __init__(self, data):
+                  self.data,self.pos=data,0
+              def take(self,n):
+                  assert type(n) is int and 0<=n<=len(self.data)-self.pos
+                  v=self.data[self.pos:self.pos+n]; self.pos+=n; return v
+              def u1(self): return self.take(1)[0]
+              def u2(self): return int.from_bytes(self.take(2),'big')
+              def u4(self): return int.from_bytes(self.take(4),'big')
+              def done(self): assert self.pos==len(self.data)
+
+          class ClassFile:
+              def __init__(self,data):
+                  r=Reader(data)
+                  assert r.take(4)==b'\xca\xfe\xba\xbe' and r.u2()==0 and r.u2()==61
+                  count=r.u2(); assert 2<=count<=2048
+                  self.cp=[None]*count; i=1
+                  while i<count:
+                      tag=r.u1()
+                      if tag==1:
+                          raw=r.take(r.u2()); v=raw.decode('utf-8','strict')
+                          self.cp[i]=(tag,v)
+                      elif tag in (3,4):
+                          self.cp[i]=(tag,r.take(4))
+                      elif tag in (5,6):
+                          self.cp[i]=(tag,r.take(8)); i+=1; assert i<count
+                      elif tag in (7,8,16):
+                          self.cp[i]=(tag,r.u2())
+                      elif tag in (9,10,11,12,18):
+                          self.cp[i]=(tag,r.u2(),r.u2())
+                      elif tag==15:
+                          self.cp[i]=(tag,r.u1(),r.u2())
+                      else:
+                          raise ValueError('unsupported constant')
+                      i+=1
+                  self.access=r.u2(); self.name=self.cls(r.u2()); self.super=self.cls(r.u2())
+                  self.interfaces=tuple(self.cls(r.u2()) for _ in range(r.u2()))
+                  self.fields=self.members(r); self.methods=self.members(r); self.attrs=self.attributes(r)
+                  r.done()
+              def entry(self,i,tag):
+                  assert 0<i<len(self.cp) and self.cp[i] is not None and self.cp[i][0]==tag
+                  return self.cp[i]
+              def utf(self,i): return self.entry(i,1)[1]
+              def cls(self,i): return self.utf(self.entry(i,7)[1])
+              def ref(self,i):
+                  e=self.cp[i]; assert e is not None and e[0] in (9,10,11)
+                  nt=self.entry(e[2],12)
+                  return self.cls(e[1]),self.utf(nt[1]),self.utf(nt[2])
+              def attributes(self,r):
+                  out={}; count=r.u2(); assert count<=64
+                  for _ in range(count):
+                      name=self.utf(r.u2()); assert name not in out
+                      out[name]=r.take(r.u4())
+                  return out
+              def members(self,r):
+                  out={}; count=r.u2(); assert count<=128
+                  for _ in range(count):
+                      access=r.u2(); name=self.utf(r.u2()); desc=self.utf(r.u2()); key=(name,desc)
+                      assert key not in out; out[key]=(access,self.attributes(r))
+                  return out
+              def annotations(self,key):
+                  data=self.methods[key][1]
+                  assert 'RuntimeInvisibleAnnotations' not in data
+                  r=Reader(data['RuntimeVisibleAnnotations'])
+                  out={}; count=r.u2(); assert count<=8
+                  for _ in range(count):
+                      typ=self.utf(r.u2()); assert typ not in out
+                      values={}
+                      for _ in range(r.u2()):
+                          name=self.utf(r.u2()); assert name not in values
+                          tag=r.u1(); assert tag==ord('e')
+                          values[name]=(self.utf(r.u2()),self.utf(r.u2()))
+                      out[typ]=values
+                  r.done(); return out
+
+          plugin='ru/danchenko/courtmonitor/review/MergedManifestVerifierPlugin'
+          task='ru/danchenko/courtmonitor/review/MergedManifestVerifierTask'
+          handler=task+'$1'
+          # Exact public method names from the independently reviewed source.
+          # Each owner/name is explicit; no wildcard JDK package or I/O permission.
+          pairs={}
+          def allow(owner, names):
+              assert owner not in pairs
+              pairs[owner]=set(names.split())
+          allow('java/lang/Object','<init> equals')
+          allow('java/lang/String','equals join getBytes matches isBlank length isEmpty')
+          allow('java/lang/System','getenv')
+          allow('java/lang/Number','longValue')
+          allow('java/lang/Throwable','addSuppressed')
+          allow('java/lang/Iterable','iterator')
+          allow('java/util/ArrayList','<init>')
+          allow('java/util/HashSet','<init> size')
+          allow('java/util/Collections','sort')
+          allow('java/util/List','of equals add contains size iterator')
+          allow('java/util/Set','of equals add contains remove size iterator isEmpty')
+          allow('java/util/SortedSet','contains size iterator')
+          allow('java/util/Iterator','next hasNext')
+          allow('java/util/Map','of containsKey get size')
+          allow('java/util/Objects','equals')
+          allow('java/util/Arrays','copyOf')
+          allow('java/util/HexFormat','of formatHex')
+          allow('java/security/MessageDigest','getInstance digest')
+          allow('java/io/File','getCanonicalFile getAbsoluteFile equals toPath')
+          allow('java/io/ByteArrayInputStream','<init>')
+          allow('java/nio/Buffer','position hasRemaining')
+          allow('java/nio/ByteBuffer','allocate position hasRemaining array')
+          allow('java/nio/channels/SeekableByteChannel','size read close')
+          allow('java/nio/file/Path','of isAbsolute normalize toFile equals resolve getFileName getParent toString startsWith relativize getNameCount getName iterator')
+          allow('java/nio/file/Files','isDirectory isSymbolicLink getAttribute exists readAttributes newDirectoryStream writeString')
+          allow('java/nio/file/DirectoryStream','close')
+          allow('java/nio/file/SecureDirectoryStream','newDirectoryStream getFileAttributeView newByteChannel close')
+          allow('java/nio/file/attribute/BasicFileAttributeView','readAttributes')
+          allow('java/nio/file/attribute/BasicFileAttributes','isRegularFile fileKey size lastModifiedTime creationTime')
+          allow('java/nio/file/attribute/FileTime','equals')
+          allow('javax/xml/parsers/DocumentBuilderFactory','newDefaultInstance setNamespaceAware setValidating setXIncludeAware setExpandEntityReferences setFeature setAttribute isNamespaceAware isValidating isXIncludeAware isExpandEntityReferences getFeature getAttribute newDocumentBuilder')
+          allow('javax/xml/parsers/DocumentBuilder','setEntityResolver setErrorHandler parse')
+          allow('org/w3c/dom/Document','getDoctype getDocumentElement getElementsByTagNameNS')
+          allow('org/w3c/dom/Element','getNodeType getNodeName getNamespaceURI getAttributes getChildNodes getParentNode getAttributeNS')
+          allow('org/w3c/dom/Node','getNodeType getNodeName getNamespaceURI getLocalName getNodeValue isSameNode getParentNode')
+          allow('org/w3c/dom/NodeList','getLength item')
+          allow('org/w3c/dom/NamedNodeMap','getLength item')
+          allow('org/xml/sax/SAXException','<init>')
+          allow('org/xml/sax/helpers/DefaultHandler','<init>')
+          allow('java/lang/invoke/LambdaMetafactory','metafactory')
+          allow('java/lang/invoke/StringConcatFactory','makeConcatWithConstants')
+          allow('org/gradle/api/GradleException','<init>')
+          allow('org/gradle/api/DefaultTask','<init>')
+          allow('org/gradle/api/Project','getPath getPluginManager getGradle getExtensions getTasks getRootProject getAllprojects getRootDir getProjectDir getLogger')
+          allow('org/gradle/api/plugins/PluginManager','hasPlugin')
+          allow('org/gradle/api/plugins/ExtensionContainer','getByType')
+          allow('org/gradle/api/invocation/Gradle','getStartParameter getTaskGraph buildFinished')
+          allow('org/gradle/StartParameter','isOffline getTaskNames getExcludedTaskNames isParallelProjectExecutionEnabled getMaxWorkerCount isDryRun isRerunTasks')
+          allow('org/gradle/BuildResult','getFailure')
+          allow('org/gradle/util/GradleVersion','current getVersion')
+          allow('org/gradle/api/execution/TaskExecutionGraph','whenReady beforeTask afterTask getAllTasks getDependencies')
+          allow('org/gradle/api/Task','getPath getEnabled getFinalizedBy getState')
+          allow('org/gradle/api/tasks/TaskDependency','getDependencies')
+          allow('org/gradle/api/tasks/TaskState','getFailure getDidWork getSkipped')
+          allow('org/gradle/api/logging/Logger','lifecycle')
+          for owner in ('org/gradle/api/tasks/TaskContainer','org/gradle/api/tasks/TaskCollection','org/gradle/api/NamedDomainObjectCollection','org/gradle/api/NamedDomainObjectSet'):
+              allow(owner,'getNames register')
+          for owner in ('org/gradle/api/file/RegularFileProperty','org/gradle/api/file/FileSystemLocationProperty','org/gradle/api/provider/Property','org/gradle/api/provider/HasConfigurableValue'):
+              allow(owner,'set disallowChanges finalizeValue get')
+          allow('org/gradle/api/file/RegularFile','getAsFile')
+          allow('org/gradle/api/file/FileSystemLocation','getAsFile')
+          # Provider.get is not generally admitted; exact task-property getter above.
+          allow('org/gradle/api/provider/Provider','map')
+          allow('com/android/build/api/AndroidPluginVersion','getVersion')
+          allow('com/android/build/api/variant/VariantSelector','withBuildType')
+          allow('com/android/build/api/artifact/Artifacts','get')
+          for owner in ('com/android/build/api/variant/ApplicationAndroidComponentsExtension','com/android/build/api/variant/AndroidComponentsExtension','com/android/build/api/variant/AndroidComponents'):
+              allow(owner,'getPluginVersion selector onVariants')
+          for owner in ('com/android/build/api/variant/ApplicationVariant','com/android/build/api/variant/Variant','com/android/build/api/variant/Component','com/android/build/api/variant/ComponentIdentity'):
+              allow(owner,'getName getArtifacts')
+
+          external_fields={
+           ('com/android/build/api/artifact/SingleArtifact$MERGED_MANIFEST','INSTANCE'),
+           ('java/nio/charset/StandardCharsets','US_ASCII'),
+           ('java/nio/file/LinkOption','NOFOLLOW_LINKS'),
+           ('java/nio/file/StandardOpenOption','READ'),
+           ('java/nio/file/StandardOpenOption','CREATE_NEW'),
+           ('java/nio/file/StandardOpenOption','WRITE')
+          }
+          bootstrap_allowed={('java/lang/invoke/LambdaMetafactory','metafactory'),('java/lang/invoke/StringConcatFactory','makeConcatWithConstants')}
+          source_methods={
+           plugin:{'<init>','<clinit>','apply','require','hashRows'},
+           task:{'<init>','getMergedManifest','require','canonical','checkedScope','singleLink','checkedLocation','prepare','same','readAt','readBounded','unqualified','attributes','soleChild','verifyShape','verifyManifest'},
+           handler:{'<init>','warning','error','fatalError'}
+          }
+          field_names={
+           plugin:{'TASK','TARGET','PRODUCER','PATHS','PROJECTS','arrived','completed','graphApproved'},
+           task:{'LIMIT','NS','scope','selected','initial','consumed'},
+           handler:set()
+          }
+          public_members={
+           plugin:{('<init>','()V'),('apply','(Lorg/gradle/api/Project;)V'),('apply','(Ljava/lang/Object;)V')},
+           task:{('<init>','()V'),('getMergedManifest','()Lorg/gradle/api/file/RegularFileProperty;'),('verifyManifest','()V')},
+           handler:{('warning','(Lorg/xml/sax/SAXParseException;)V'),('error','(Lorg/xml/sax/SAXParseException;)V'),('fatalError','(Lorg/xml/sax/SAXParseException;)V')}
+          }
+          def check_class(c,all_classes):
+              assert c.name in source_methods
+              assert {name for name,desc in c.fields}==field_names[c.name]
+              normal=set()
+              synthetic=0
+              for (name,desc),(flags,attrs) in c.methods.items():
+                  if name.startswith('lambda$'):
+                      pattern=r'lambda\$apply\$[0-9]+' if c.name==plugin else r'lambda\$verifyShape\$[0-9]+'
+                      assert c.name!=handler and re.fullmatch(pattern,name) and flags&0x1000 and flags&0x0002
+                      synthetic+=1
+                  else:
+                      assert name in source_methods[c.name]; normal.add(name)
+              assert normal==source_methods[c.name] and synthetic<=8
+              assert {key for key,(flags,attrs) in c.methods.items() if flags&1}==public_members[c.name]
+              if c.name==plugin:
+                  assert c.super=='java/lang/Object' and c.interfaces==('org/gradle/api/Plugin',)
+                  assert c.methods[('apply','(Ljava/lang/Object;)V')][0]&0x1000
+              elif c.name==task:
+                  assert c.super=='org/gradle/api/DefaultTask' and not c.interfaces and c.access&0x0400
+                  getter=('getMergedManifest','()Lorg/gradle/api/file/RegularFileProperty;')
+                  action=('verifyManifest','()V')
+                  assert c.methods[getter][0]&0x0400 and c.methods[action][0]&0x0010
+                  assert c.annotations(getter)=={
+                    'Lorg/gradle/api/tasks/InputFile;':{},
+                    'Lorg/gradle/api/tasks/PathSensitive;':{'value':('Lorg/gradle/api/tasks/PathSensitivity;','NONE')}}
+                  assert c.annotations(action)=={'Lorg/gradle/api/tasks/TaskAction;':{}}
+              else:
+                  assert c.super=='org/xml/sax/helpers/DefaultHandler' and not c.interfaces
+              # Every method/field reference, including lambda method handles, must be
+              # to an exact source-declared member or explicit public owner/name pair.
+              refs=set(); frefs=set()
+              for i,e in enumerate(c.cp):
+                  if e is None or e[0] not in (9,10,11): continue
+                  owner,name,desc=c.ref(i)
+                  if e[0]==9:
+                      if owner in all_classes: assert (name,desc) in all_classes[owner].fields
+                      else: assert (owner,name) in external_fields
+                      frefs.add((owner,name))
+                  else:
+                      if owner in all_classes: assert (name,desc) in all_classes[owner].methods
+                      else: assert owner in pairs and name in pairs[owner]
+                      refs.add((owner,name))
+              # No unreviewed dynamic bootstrap / method-handle targets.
+              boot=[]
+              if 'BootstrapMethods' in c.attrs:
+                  r=Reader(c.attrs['BootstrapMethods'])
+                  n=r.u2(); assert 1<=n<=32
+                  for _ in range(n):
+                      handle=c.entry(r.u2(),15); assert handle[1]==6
+                      owner,name,desc=c.ref(handle[2]); assert (owner,name) in bootstrap_allowed
+                      boot.append((owner,name))
+                      for _ in range(r.u2()):
+                          i=r.u2(); assert 0<i<len(c.cp) and c.cp[i] is not None
+                          arg=c.cp[i]; assert arg[0] in (8,15,16)
+                          if arg[0]==15:
+                              o,m,d=c.ref(arg[2]); assert o in all_classes and (m,d) in all_classes[o].methods
+                  r.done()
+              for e in c.cp:
+                  if e is not None and e[0]==18:
+                      assert e[1]<len(boot)
+                      nt=c.entry(e[2],12); key=c.utf(nt[1])
+                      assert key in ('execute','transform','resolveEntity','makeConcatWithConstants')
+              return refs,frefs
+
+          stage='HOLD_VERIFIER_READBACK_JAR_ROOT'
+          try:
+              root=pathlib.Path(sys.argv[1]).resolve(strict=True)
+              lib=root/'build/libs'; jar=lib/'courtmonitor-merged-manifest-verifier.jar'
+              stage='HOLD_VERIFIER_READBACK_JAR_FILE'
+              assert lib.is_dir() and not lib.is_symlink() and list(lib.iterdir())==[jar]
+              assert jar.is_file() and not jar.is_symlink() and jar.resolve()==jar.absolute() and 0<jar.stat().st_size<=65536
+              desc='META-INF/gradle-plugins/ru.danchenko.courtmonitor.review.merged-manifest-verifier.properties'
+              expected={'META-INF/MANIFEST.MF',desc,plugin+'.class',task+'.class',handler+'.class'}
+              dirs={p[:i+1] for p in expected for i,c in enumerate(p) if c=='/'}
+              stage='HOLD_VERIFIER_READBACK_ENTRY_INVENTORY'
+              with zipfile.ZipFile(jar) as z:
+                  info=z.infolist()
+                  assert len(info)<=24 and len({i.filename for i in info})==len(info)
+                  assert {i.filename for i in info if not i.is_dir()}==expected
+                  assert {i.filename for i in info if i.is_dir()}<=dirs
+                  for i in info:
+                      mode=(i.external_attr>>16)&0xffff
+                      assert not stat.S_ISLNK(mode) and not (i.flag_bits&1) and i.file_size<=32768
+                  assert len({i.date_time for i in info})==1
+                  contents={p:z.read(p) for p in sorted(expected)}
+              stage='HOLD_VERIFIER_READBACK_DESCRIPTOR'
+              assert contents[desc]==b'implementation-class=ru.danchenko.courtmonitor.review.MergedManifestVerifierPlugin\n'
+              assert contents['META-INF/MANIFEST.MF'] in (b'Manifest-Version: 1.0\r\n\r\n',b'Manifest-Version: 1.0\n\n')
+              stage='HOLD_VERIFIER_READBACK_CLASS_BYTES'
+              class_root=root/'build/classes/java/main'
+              assert {str(f.relative_to(class_root)) for f in class_root.rglob('*') if f.is_file()}=={plugin+'.class',task+'.class',handler+'.class'}
+              classes={}
+              for name in (plugin,task,handler):
+                  cls=contents[name+'.class']; f=class_root/(name+'.class')
+                  assert f.is_file() and not f.is_symlink() and f.resolve()==f.absolute()
+                  assert f.stat().st_size==len(cls) and f.read_bytes()==cls
+                  parsed=ClassFile(cls); assert parsed.name==name; classes[name]=parsed
+              stage='HOLD_VERIFIER_READBACK_PLUGIN_API'
+              pref,pfields=check_class(classes[plugin],classes)
+              required_plugin={
+                 ('com/android/build/api/artifact/Artifacts','get'),
+                 ('org/gradle/api/provider/Provider','map'),
+                 ('org/gradle/api/execution/TaskExecutionGraph','whenReady'),
+                 ('org/gradle/api/execution/TaskExecutionGraph','beforeTask'),
+                 ('org/gradle/api/execution/TaskExecutionGraph','afterTask'),
+                 ('org/gradle/api/execution/TaskExecutionGraph','getDependencies'),
+                 ('org/gradle/StartParameter','isOffline'),('org/gradle/StartParameter','isDryRun'),
+                 ('org/gradle/StartParameter','isRerunTasks'),(task,'checkedLocation'),(task,'prepare')}
+              assert required_plugin<=pref and ('com/android/build/api/artifact/SingleArtifact$MERGED_MANIFEST','INSTANCE') in pfields
+              assert all(any(name==required for owner,name in pref) for required in ('register','set','disallowChanges'))
+              assert not any(owner in ('java/lang/System','java/nio/file/Files','java/nio/file/SecureDirectoryStream',
+                                        'javax/xml/parsers/DocumentBuilderFactory','javax/xml/parsers/DocumentBuilder')
+                             or (owner in ('org/gradle/api/file/RegularFileProperty','org/gradle/api/file/FileSystemLocationProperty',
+                                           'org/gradle/api/provider/Property','org/gradle/api/provider/HasConfigurableValue')
+                                 and name in ('get','finalizeValue')) for owner,name in pref)
+              stage='HOLD_VERIFIER_READBACK_TASK_API'
+              tref,tfields=check_class(classes[task],classes)
+              required_task={
+                 ('java/nio/file/Files','getAttribute'),('java/nio/file/Files','readAttributes'),
+                 ('java/nio/file/Files','newDirectoryStream'),('java/nio/file/SecureDirectoryStream','newDirectoryStream'),
+                 ('java/nio/file/SecureDirectoryStream','getFileAttributeView'),('java/nio/file/SecureDirectoryStream','newByteChannel'),
+                 ('java/nio/file/Files','writeString'),('javax/xml/parsers/DocumentBuilderFactory','newDefaultInstance'),
+                 ('javax/xml/parsers/DocumentBuilderFactory','setFeature'),('javax/xml/parsers/DocumentBuilderFactory','setAttribute'),
+                 ('javax/xml/parsers/DocumentBuilder','parse'),('java/security/MessageDigest','digest'),
+                 ('java/lang/System','getenv')}
+              assert required_task<=tref and all(any(name==required for owner,name in tref) for required in ('finalizeValue','get','getAsFile'))
+              assert not any(owner in ('org/gradle/api/execution/TaskExecutionGraph','com/android/build/api/artifact/Artifacts',
+                                       'org/gradle/api/tasks/TaskContainer','org/gradle/api/provider/Provider') for owner,name in tref)
+              stage='HOLD_VERIFIER_READBACK_HANDLER_API'
+              href,hfields=check_class(classes[handler],classes)
+              assert href=={('org/xml/sax/helpers/DefaultHandler','<init>'),('org/xml/sax/SAXException','<init>')} and not hfields
+              stage='HOLD_VERIFIER_READBACK_NO_PACKAGE'
+              assert not list(root.rglob('*.apk')) and not list(root.rglob('*.aab')) and not list(root.rglob('*.aar'))
+              stage='HOLD_VERIFIER_READBACK_HASH_RECEIPT'
+              assert hashlib.sha256(jar.read_bytes()).hexdigest()=='a89976f5b6706b3dd99725a31ca44e0f9516184ab9e62f453fbdae00c11d0a8f'
+              assert hashlib.sha256(contents['META-INF/MANIFEST.MF']).hexdigest()=='566ad1a80220026d05099562645ce968ff0e7c36cde22634332605bb34cc3eff'
+              assert hashlib.sha256(contents[desc]).hexdigest()=='0f092b601307a585e6c8a0c1060105fa9e939bf8e3e084d0bc2ce9cb054fc189'
+              assert hashlib.sha256(contents[plugin+'.class']).hexdigest()=='b7716dbf6edf9ae16868fc5953b05ad1a76392d99ad98dac190ba768ea2f4a38'
+              assert hashlib.sha256(contents[handler+'.class']).hexdigest()=='cc4f3ac6a065a0d3df0c3693ffaf6378270df3260d78de331434c2dec64102ba'
+              assert hashlib.sha256(contents[task+'.class']).hexdigest()=='57782ae82b540100625a34558ef4c7470f90492595174facbf836a77902641d6'
+              print('VERIFIER_JAR_SHA256 '+hashlib.sha256(jar.read_bytes()).hexdigest())
+              for name in sorted(expected):
+                  print('VERIFIER_ENTRY_SHA256 '+name+' '+hashlib.sha256(contents[name]).hexdigest())
+              print('STANDALONE_TYPED_VERIFIER_COMPILED_AND_INVENTORIED')
+          except Exception:
+              print(stage)
+              sys.exit(1)
+          PY
+          then
+              exit 1
+          fi
+      - name: Prepare and verify both exact product snapshots
+        shell: bash
+        working-directory: baseline
+        run: |
+          set -euo pipefail
+          umask 077
+          stage=HOLD_ACCESSOR_COMMISSION_SOURCE
+          trap 'echo "$stage"; exit 1' ERR
+          [[ "${GITHUB_RUN_ID:-}" =~ ^[0-9]{1,20}$ && "${GITHUB_RUN_ATTEMPT:-}" =~ ^[0-9]{1,8}$ ]] || { echo HOLD_ACCESSOR_COMMISSION_SETUP; exit 1; }
+          scratch="${RUNNER_TEMP:?}/courtmonitor-accessor-commission-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          owner="ACCESSOR_COMMISSION_OWNED_SCRATCH_V1:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT"
+          test -d "$scratch"
+          test ! -L "$scratch"
+          test -f "$scratch/owner-marker"
+          test ! -L "$scratch/owner-marker"
+          test "$(wc -c <"$scratch/owner-marker")" -eq "$((${#owner}+1))"
+          test "$(cat "$scratch/owner-marker")" = "$owner"
+          stage=HOLD_ACCESSOR_COMMISSION_SOURCE
+          # Two exact independent product workspaces. Reuse only the fresh
+          # dependency cache created by the baseline; the overlay must be offline.
+          for mode in baseline overlay; do
+              mkdir -p "$scratch/$mode/source" "$scratch/$mode/home" "$scratch/$mode/tmp"
+              git -C "$GITHUB_WORKSPACE/baseline" archive --format=tar "$SOURCE_COMMIT" 2>/dev/null |
+                  /usr/bin/tar -xf - -C "$scratch/$mode/source" 2>/dev/null
+          done
+          mkdir -p "$scratch/android-gradle"
+          cat >"$scratch/product-check.py" <<'PY'
+          import hashlib, os, pathlib, re, stat, subprocess, sys
+          root=pathlib.Path(sys.argv[1]).resolve(strict=True)
+          repo=pathlib.Path(sys.argv[2]).resolve(strict=True)
+          commit=sys.argv[3]
+          phase=sys.argv[4]
+          assert commit=='ee3a4af94a23f4dcd0ff31222a397c36a095e640' and phase in ('before','after','after-verify')
+          def git(*args):
+              return subprocess.check_output(['git','-C',str(repo),*args],stderr=subprocess.DEVNULL)
+          rows={}
+          for record in git('ls-tree','-r','-z','--full-tree',commit).split(b'\0'):
+              if not record: continue
+              meta,p=record.split(b'\t',1)
+              mode,kind,oid=meta.decode('ascii').split(' ')
+              name=p.decode('ascii')
+              assert name.startswith('android/') and re.fullmatch(r'[A-Za-z0-9._/-]+',name)
+              assert all(x not in ('','.','..','.git') for x in name.split('/'))
+              assert kind=='blob' and mode=='100644' and name not in rows
+              f=root/name
+              assert f.is_file() and not f.is_symlink() and f.resolve()==f.absolute()
+              b=f.read_bytes()
+              assert b==git('cat-file','blob',oid)
+              rows[name]=f'{mode} {len(b)} {hashlib.sha256(b).hexdigest()}  {name}\n'
+          assert len(rows)==91 and hashlib.sha256(''.join(rows[k] for k in sorted(rows)).encode()).hexdigest()=='f75027054b75835e5d2668a9521505294d3f774a92397347b8890c8c63a6559a'
+          for p in ('tests/fixtures/mobile_relay','ios/CourtCore/Tests/CourtCoreTests/Fixtures','android/app/src/androidTest/assets/test_tls','tests/fixtures/signed_access'):
+              assert not (root/p).exists()
+          pruned={'android/.gradle','android/.kotlin'} if phase in ('after','after-verify') else set()
+          empty_builds={'android/build','android/app/build','android/core/build'} if phase=='after' else {'android/build','android/core/build'} if phase=='after-verify' else set()
+          seen=set()
+          count=0
+          generated_count=0
+          generated_bytes=0
+          for current,dirs,files in os.walk(root,followlinks=False):
+              d=pathlib.Path(current)
+              count+=len(dirs)+len(files)
+              assert count<=2048 and len(d.relative_to(root).parts)<=32
+              for n in list(dirs):
+                  f=d/n
+                  assert not f.is_symlink()
+                  rel=f.relative_to(root).as_posix()
+                  if rel in pruned:
+                      dirs.remove(n)
+                  if phase=='after-verify' and rel=='android/app/build':
+                      dirs.remove(n)
+                      # Metadata only; do not read any generated file contents.
+                      for child,subdirs,subfiles in os.walk(f,followlinks=False):
+                          c=pathlib.Path(child)
+                          count+=len(subdirs)+len(subfiles)
+                          assert count<=2048 and len(c.relative_to(f).parts)<=16
+                          assert all(not (c/x).is_symlink() and re.fullmatch(r'[A-Za-z0-9._-]{1,255}',x) for x in subdirs)
+                          for x in subfiles:
+                              q=c/x
+                              assert not q.is_symlink() and re.fullmatch(r'[A-Za-z0-9._-]{1,255}',x)
+                              assert q.suffix.lower() not in {'.apk','.apks','.aab','.aar','.jar','.class','.dex','.so','.dll','.exe','.zip'}
+                              meta=q.stat(follow_symlinks=False)
+                              assert stat.S_ISREG(meta.st_mode) and meta.st_nlink==1 and 0<=meta.st_size<=16777216
+                              generated_count+=1
+                              generated_bytes+=meta.st_size
+                              assert generated_count<=256 and generated_bytes<=67108864
+                  if rel in empty_builds:
+                      dirs.remove(n)
+                      for child,subdirs,subfiles in os.walk(f,followlinks=False):
+                          c=pathlib.Path(child)
+                          count+=len(subdirs)+len(subfiles)
+                          assert count<=2048 and len(c.relative_to(f).parts)<=16
+                          assert not subfiles and all(not (c/x).is_symlink() for x in subdirs)
+              for n in files:
+                  f=d/n
+                  rel=f.relative_to(root).as_posix()
+                  assert rel in rows and not f.is_symlink() and rel not in seen
+                  seen.add(rel)
+          assert seen==set(rows)
+          PY
+          for mode in baseline overlay; do
+              python3 -I "$scratch/product-check.py" "$scratch/$mode/source" "$GITHUB_WORKSPACE/baseline" "$SOURCE_COMMIT" before >/dev/null 2>&1
+          done
+          accessor_jar="$scratch/source/build/libs/courtmonitor-merged-manifest-verifier.jar"
+          test -f "$accessor_jar" && test ! -L "$accessor_jar"
+          printf '%s  %s\n' 'a89976f5b6706b3dd99725a31ca44e0f9516184ab9e62f453fbdae00c11d0a8f' "$accessor_jar" | sha256sum --check --status
+      - name: Prepare the exact metadata-only guard
+        shell: bash
+        working-directory: baseline
+        run: |
+          set -euo pipefail
+          umask 077
+          stage=HOLD_ACCESSOR_COMMISSION_METADATA
+          trap 'echo "$stage"; exit 1' ERR
+          [[ "${GITHUB_RUN_ID:-}" =~ ^[0-9]{1,20}$ && "${GITHUB_RUN_ATTEMPT:-}" =~ ^[0-9]{1,8}$ ]] || { echo HOLD_ACCESSOR_COMMISSION_SETUP; exit 1; }
+          scratch="${RUNNER_TEMP:?}/courtmonitor-accessor-commission-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          owner="ACCESSOR_COMMISSION_OWNED_SCRATCH_V1:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT"
+          test -d "$scratch"
+          test ! -L "$scratch"
+          test -f "$scratch/owner-marker"
+          test ! -L "$scratch/owner-marker"
+          test "$(wc -c <"$scratch/owner-marker")" -eq "$((${#owner}+1))"
+          test "$(cat "$scratch/owner-marker")" = "$owner"
+          stage=HOLD_ACCESSOR_COMMISSION_METADATA
+          cat >"$scratch/commission.gradle" <<'GROOVY'
+          import org.gradle.api.Action
+          import org.gradle.api.GradleException
+          import org.gradle.api.artifacts.ProjectDependency
+          import org.gradle.api.artifacts.ExternalModuleDependency
+          import org.gradle.api.artifacts.FileCollectionDependency
+          import org.gradle.api.provider.Provider
+          import org.gradle.util.GradleVersion
+          import groovy.json.JsonOutput
+          import java.security.MessageDigest
+
+          def fixedTarget=':app:compileReleaseKotlin'
+          def scope=new File(System.getenv('ACCESSOR_COMMISSION_SCOPE')).canonicalFile
+          def mode=System.getenv('ACCESSOR_COMMISSION_MODE')
+          def fixedId='ru.danchenko.courtmonitor.review.merged-manifest-verifier'
+          def fixedExtension='courtmonitorReviewMergedManifestProvider'
+          def reviewTarget=':app:courtmonitorReviewManifestGraph'
+          def expectedManifestProducer=':app:processReleaseMainManifest'
+          def receipt=new File(scope,'commission-metadata.json')
+          def appPaths=[
+              ':app:checkKotlinGradlePluginConfigurationErrors',
+              ':app:checkReleaseAarMetadata',
+              fixedTarget,
+              ':app:compileReleaseNavigationResources',
+              ':app:createReleaseCompatibleScreenManifests',
+              ':app:extractDeepLinksRelease',
+              ':app:generateReleaseBuildConfig',
+              ':app:generateReleaseResValues',
+              ':app:generateReleaseResources',
+              ':app:mapReleaseSourceSetPaths',
+              ':app:mergeReleaseResources',
+              ':app:packageReleaseResources',
+              ':app:parseReleaseLocalResources',
+              ':app:preBuild',
+              ':app:preReleaseBuild',
+              ':app:processReleaseMainManifest',
+              ':app:processReleaseManifest',
+              ':app:processReleaseManifestForPackage',
+              ':app:processReleaseNavigationResources',
+              ':app:processReleaseResources'
+          ] as Set
+          def corePaths=[
+              ':core:checkKotlinGradlePluginConfigurationErrors',
+              ':core:classes',
+              ':core:compileJava',
+              ':core:compileKotlin',
+              ':core:jar',
+              ':core:processResources'
+          ] as Set
+          def allPaths=(appPaths+corePaths) as Set
+          def configurations=[]
+          def guard={ ok ->
+              if (!ok) throw new GradleException('HOLD_ACCESSOR_COMMISSION_METADATA')
+          }
+          def hash={ String value ->
+              MessageDigest.getInstance('SHA-256').digest(value.getBytes('UTF-8')).encodeHex().toString()
+          }
+          def inventory={ List<String> rows ->
+              guard(rows.size()<=3000 && rows.toSet().size()==rows.size())
+              [count:rows.size(),sha256:hash(rows.sort().join('\n')+(rows.isEmpty()?'':'\n'))]
+          }
+          guard(mode in ['baseline','overlay'])
+          def overlay=mode=='overlay'
+          def requestedTarget=overlay?reviewTarget:fixedTarget
+          def exactActualPaths=[reviewTarget,expectedManifestProducer,':app:extractDeepLinksRelease',
+              ':app:generateReleaseResValues',':app:preBuild',':app:preReleaseBuild'].toSet()
+          def actualDependencies=exactActualPaths-[reviewTarget]
+          def graphApproved=false
+          def arrived=[] as Set
+          def completed=[] as Set
+          def actionReceipt=new File(scope,'external-actions-ok')
+          // Diagnostic records are one-shot, fixed categorical checkpoints in owned scratch.
+          // No task names, exception text/type, paths, or manifest contents in this channel.
+          def diagIndex=0
+          def diagEvents=['PRE_GRAPH','GRAPH_VERIFIED','DEP_ARRIVAL','DEP_COMPLETE','ALL_PRODUCERS',
+              'CONSUMER_ARRIVAL','CONSUMER_COMPLETE','ARRIVAL_REJECTED','ORDER_REJECTED',
+              'COMPLETION_REJECTED_RESOLUTION_SEEN','COMPLETION_REJECTED_RESOLUTION_NOT_SEEN',
+              'REQUIRED_ACTION_REJECTED','BUILD_FAILED_RESOLUTION_SEEN','BUILD_FAILED_RESOLUTION_NOT_SEEN',
+              'FINAL_RECEIPT'] as Set
+          def checkpoint={ String event ->
+              if (overlay) {
+                  guard(event in diagEvents && diagIndex>=0 && diagIndex<20)
+                  def record=new File(scope,'diagnostic-'+String.format(java.util.Locale.ROOT,'%02d',diagIndex))
+                  guard(!record.exists() && !java.nio.file.Files.isSymbolicLink(record.toPath()))
+                  java.nio.file.Files.writeString(record.toPath(),event+'\n',java.nio.charset.StandardCharsets.US_ASCII,
+                      java.nio.file.StandardOpenOption.CREATE_NEW,java.nio.file.StandardOpenOption.WRITE,java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                  diagIndex++
+              }
+          }
+          // Positive observation only: not seen in this bounded cause chain does not prove absence.
+          def resolutionSeen={ Throwable failure ->
+              def seen=java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<Throwable,Boolean>())
+              def current=failure
+              for (int i=0; i<16 && current!=null && seen.add(current); i++) {
+                  if (current instanceof org.gradle.api.artifacts.ResolveException) return true
+                  current=current.cause
+              }
+              false
+          }
+          checkpoint('PRE_GRAPH')
+          def pluginJar=new File(scope.parentFile,'source/build/libs/courtmonitor-merged-manifest-verifier.jar')
+          def appliedCount=0
+          def addedDependency=null
+          // Documented lifecycle: projectsLoaded executes before project evaluation.
+          // Only the overlay adds the one pinned local file to the :app buildscript.
+          // AGP is already applied when the fixed binary review consumer is applied.
+          gradle.projectsLoaded {
+              guard(gradle.rootProject.rootDir.canonicalFile==new File(scope,'source/android').canonicalFile)
+              guard(gradle.rootProject.allprojects*.path.toSet()==[':',':app',':core'].toSet())
+              guard(gradle.startParameter.dryRun==(!overlay))
+              guard(gradle.startParameter.taskNames==[requestedTarget])
+              guard(gradle.startParameter.offline==overlay && gradle.startParameter.rerunTasks==overlay)
+              guard(gradle.startParameter.excludedTaskNames.isEmpty() && !gradle.startParameter.parallelProjectExecutionEnabled && gradle.startParameter.maxWorkerCount==1)
+              guard(!gradle.startParameter.configurationCacheRequested)
+              if (overlay) {
+                  guard(pluginJar.isFile() && pluginJar.canonicalFile==pluginJar.absoluteFile && pluginJar.length()>0 && pluginJar.length()<=65536)
+                  guard(MessageDigest.getInstance('SHA-256').digest(pluginJar.bytes).encodeHex().toString()=='a89976f5b6706b3dd99725a31ca44e0f9516184ab9e62f453fbdae00c11d0a8f')
+                  def app=gradle.rootProject.project(':app')
+                  guard(!app.pluginManager.hasPlugin(fixedId))
+                  addedDependency=app.buildscript.dependencies.add('classpath',app.files(pluginJar))
+                  guard(addedDependency instanceof FileCollectionDependency)
+                  app.pluginManager.withPlugin('com.android.application') {
+                      guard(!app.pluginManager.hasPlugin(fixedId) && appliedCount==0)
+                      app.pluginManager.apply(fixedId)
+                      guard(app.pluginManager.hasPlugin(fixedId))
+                      appliedCount++
+                  }
+              }
+          }
+          // Exact prior standard AGP public compile configuration capture.
+          gradle.beforeProject { project ->
+              if (project.path == ':app') {
+                  project.pluginManager.withPlugin('com.android.application') {
+                      def components=project.extensions.getByName('androidComponents')
+                      guard(components.pluginVersion.version=='8.13.2')
+                      components.onVariants(components.selector().withName('release'), { variant ->
+                          guard(variant.name=='release' && variant.buildType=='release')
+                          configurations.add(variant.compileConfiguration)
+                          guard(configurations.size()==1)
+                      } as Action)
+                  }
+              }
+          }
+          // Baseline must remain action-free. In the actual overlay, independently
+          // guard exact arrivals/completions, with all five approved producers done
+          // before the sole verifier. No post-execute graph queries.
+          gradle.taskGraph.beforeTask { task ->
+              if (!overlay || !graphApproved || !(task.path in exactActualPaths) || !arrived.add(task.path)) {
+                  checkpoint('ARRIVAL_REJECTED')
+                  throw new GradleException('HOLD_VERIFIER_EXTERNAL_TASK_ARRIVAL')
+              }
+              if (task.path==reviewTarget && completed!=actualDependencies) {
+                  checkpoint('ORDER_REJECTED')
+                  throw new GradleException('HOLD_VERIFIER_EXTERNAL_PRODUCER_ORDER')
+              }
+              checkpoint(task.path==reviewTarget?'CONSUMER_ARRIVAL':'DEP_ARRIVAL')
+          }
+          gradle.taskGraph.afterTask { task,state ->
+              if (!overlay || !graphApproved || !(task.path in arrived) || !completed.add(task.path) || state.failure!=null) {
+                  checkpoint(resolutionSeen(state.failure)?'COMPLETION_REJECTED_RESOLUTION_SEEN':'COMPLETION_REJECTED_RESOLUTION_NOT_SEEN')
+                  throw new GradleException('HOLD_VERIFIER_EXTERNAL_TASK_COMPLETION')
+              }
+              if (task.path in [expectedManifestProducer,reviewTarget]) {
+                  if (!state.didWork || state.skipped) {
+                      checkpoint('REQUIRED_ACTION_REJECTED')
+                      throw new GradleException('HOLD_VERIFIER_EXTERNAL_REQUIRED_ACTION')
+                  }
+              }
+              checkpoint(task.path==reviewTarget?'CONSUMER_COMPLETE':'DEP_COMPLETE')
+              if (completed==actualDependencies) checkpoint('ALL_PRODUCERS')
+          }
+          gradle.taskGraph.whenReady { graph ->
+              try {
+                  guard(GradleVersion.current().version=='8.13')
+                  guard(gradle.startParameter.dryRun==(!overlay))
+                  guard(gradle.startParameter.taskNames == [requestedTarget])
+                  guard(!gradle.startParameter.configurationCacheRequested)
+                  guard(gradle.startParameter.offline==overlay && gradle.startParameter.rerunTasks==overlay)
+                  guard(gradle.startParameter.excludedTaskNames.isEmpty() && !gradle.startParameter.parallelProjectExecutionEnabled && gradle.startParameter.maxWorkerCount==1)
+                  guard(gradle.includedBuilds.isEmpty())
+                  guard(!graphApproved && arrived.isEmpty() && completed.isEmpty())
+                  guard(gradle.rootProject.rootDir.canonicalFile == new File(scope,'source/android').canonicalFile)
+                  guard(gradle.rootProject.allprojects*.path.toSet() == [':',':app',':core'].toSet())
+                  def app=gradle.rootProject.project(':app')
+                  guard(app.extensions.getByName('androidComponents').pluginVersion.version == '8.13.2')
+                  def cfg=app.configurations.getByName('releaseCompileClasspath')
+                  guard(configurations.size()==1 && configurations[0].is(cfg))
+                  guard(cfg.name=='releaseCompileClasspath' && cfg.canBeResolved && !cfg.canBeConsumed)
+                  def declared=app.configurations.getByName('implementation').dependencies.withType(ProjectDependency)
+                  guard(declared.size()==1 && declared.iterator().next().getPath()==':core')
+                  def inherited=cfg.allDependencies.withType(ProjectDependency)
+                  guard(inherited.size()==1 && inherited.iterator().next().getPath()==':core')
+                  def tasks=graph.allTasks
+                  def producerTask=null
+                  def directCount=0
+                  def producerCount=0
+                  if (!overlay) {
+                      guard(tasks.size()==26 && tasks*.path.toSet()==allPaths)
+                      def desired=tasks.find { it.path==fixedTarget }
+                      def jar=tasks.find { it.path==':core:jar' }
+                      guard(desired!=null && jar!=null && jar instanceof org.gradle.api.tasks.bundling.Jar)
+                      guard(tasks.every{it.getFinalizedBy().getDependencies(it).isEmpty()})
+                      def closure={ seed ->
+                          def reached=[] as Set
+                          def pending=[seed]
+                          while(!pending.isEmpty()) {
+                              def task=pending.remove(pending.size()-1)
+                              guard(task in tasks)
+                              if(reached.add(task)) {
+                                  guard(reached.size()<=26)
+                                  pending.addAll(graph.getDependencies(task))
+                              }
+                          }
+                          return reached
+                      }
+                      def direct=closure(desired)
+                      guard(direct*.path.toSet()==appPaths)
+                      // Public producer metadata only, not cfg.files, resolve(),
+                      // artifact files, transforms, classpath values or contents.
+                      def roots=cfg.getBuildDependencies().getDependencies(null)
+                      guard(roots.size()==1 && roots.contains(jar))
+                      def producer=closure(jar)
+                      guard(producer*.path.toSet()==corePaths)
+                      guard(direct.intersect(producer).isEmpty())
+                      guard((direct+producer).toSet()==tasks.toSet())
+                      directCount=direct.size()
+                      producerCount=producer.size()
+    
+                  } else {
+                      // Distinct graph-only consumer. No task or file actions,
+                      // no Provider query; only already-reviewed public task paths.
+                      def exactVerifierPaths=[reviewTarget,expectedManifestProducer,':app:extractDeepLinksRelease',
+                          ':app:generateReleaseResValues',':app:preBuild',':app:preReleaseBuild'].toSet()
+                      guard(tasks.size()==6 && tasks*.path.toSet()==exactVerifierPaths)
+                      guard((tasks*.path.toSet()-(allPaths+[reviewTarget]).toSet()).isEmpty())
+                      guard(tasks.every{it.getFinalizedBy().getDependencies(it).isEmpty() && it.enabled})
+                      def desired=tasks.find{it.path==reviewTarget}
+                      guard(desired!=null)
+                      def roots=graph.getDependencies(desired)
+                      guard(roots.size()==1 && roots.iterator().next().path==expectedManifestProducer)
+                      producerTask=expectedManifestProducer
+                      def reached=[] as Set
+                      def pending=[desired]
+                      while(!pending.isEmpty()) {
+                          def task=pending.remove(pending.size()-1)
+                          guard(task in tasks)
+                          if(reached.add(task)) {
+                              guard(reached.size()<=27)
+                              pending.addAll(graph.getDependencies(task))
+                          }
+                      }
+                      guard(reached==tasks.toSet())
+                      directCount=reached.size()
+                      producerCount=roots.size()
+                  }
+
+                  // Compare exact public task/edge metadata, not execution.
+                  def edges=[]
+                  tasks.each { t ->
+                      graph.getDependencies(t).each { dep ->
+                          guard(dep in tasks)
+                          edges.add(t.path+'\t'+dep.path)
+                      }
+                  }
+                  guard(edges.size()<=(overlay?729:676))
+                  if (overlay) {
+                      guard(inventory(edges)==[count:7,sha256:'5adf78ab9da59c01a039e99c2e05cd1ce63b81a890227e031f791f894faedcaf'])
+                  }
+                  def taskRows=[]
+                  def extensionRows=[]
+                  def classpathRows=[]
+                  def projectCounts=[:]
+                  def extensionCounts=[:]
+                  def localCount=0
+                  def projects=gradle.rootProject.allprojects.sort{it.path}
+                  projects.each { p ->
+                      // Public NamedDomainObjectCollection.getNames returns names
+                      // of both pending and realized tasks; do not iterate task objects.
+                      def names=p.tasks.getNames().toList()
+                      guard(names.size()>0 && names.size()<=1000 && names.size()==names.toSet().size())
+                      guard(names.every{it==~ /[A-Za-z_][A-Za-z0-9_.-]{0,127}/})
+                      projectCounts[p.path]=names.size()
+                      names.each{taskRows.add(p.path+'\t'+it)}
+                      def extensionNames=p.extensions.getExtensionsSchema().getElements().collect{it.name}
+                      guard(extensionNames.size()<=1000 && extensionNames.size()==extensionNames.toSet().size())
+                      guard(extensionNames.every{it==~ /[A-Za-z_][A-Za-z0-9_.-]{0,127}/})
+                      def shouldHave=(overlay && p.path==':app')
+                      guard(!extensionNames.contains(fixedExtension))
+                      guard(p.pluginManager.hasPlugin(fixedId)==shouldHave)
+                      guard(names.contains('courtmonitorReviewManifestGraph')==shouldHave)
+                      def ordinary=extensionNames.findAll{it!=fixedExtension}
+                      extensionCounts[p.path]=ordinary.size()
+                      ordinary.each{extensionRows.add(p.path+'\t'+it)}
+
+                      // Declared buildscript classpath only, never inspect
+                      // classloader internals or resolved classpath files.
+                      def cp=p.buildscript.configurations.getByName('classpath')
+                      def recordDeps={ depSet, label ->
+                          def deps=depSet.toList()
+                          guard(deps.size()<=100)
+                          def files=deps.findAll{it instanceof FileCollectionDependency}
+                          guard(files.size()==(shouldHave?1:0))
+                          if (shouldHave) {
+                              def fileDep=files[0]
+                              guard(fileDep.is(addedDependency))
+                              def exactFiles=fileDep.getFiles().getFiles()
+                              guard(exactFiles.size()==1 && exactFiles.iterator().next().canonicalFile==pluginJar.canonicalFile)
+                          }
+                          deps.findAll{!(it instanceof FileCollectionDependency)}.each { d ->
+                              guard(d instanceof ExternalModuleDependency)
+                              guard([d.group,d.name,d.version].every{it instanceof String && it==~ /[A-Za-z0-9][A-Za-z0-9._-]{0,127}/})
+                              guard(!d.version.toUpperCase(Locale.ROOT).endsWith('SNAPSHOT'))
+                              def vc=d.versionConstraint
+                              guard(vc.requiredVersion==d.version && vc.preferredVersion=='' && vc.strictVersion=='' && vc.rejectedVersions.isEmpty() && vc.branch==null)
+                              guard(d.artifacts.isEmpty() && d.excludeRules.isEmpty() && d.targetConfiguration==null)
+                              classpathRows.add(p.path+'\t'+label+'\t'+d.group+':'+d.name+':'+d.version+'\t'+d.transitive+'\t'+d.changing+'\t'+d.endorsingStrictVersions)
+                          }
+                          files.size()
+                      }
+                      def directFiles=recordDeps(cp.dependencies,'direct')
+                      def allFiles=recordDeps(cp.allDependencies,'all')
+                      guard(directFiles==allFiles)
+                      localCount+=directFiles
+                  }
+                  guard(appliedCount==(overlay?1:0) && localCount==(overlay?1:0))
+                  guard(projectCounts.keySet()==[':',':app',':core'].toSet())
+                  guard(extensionCounts.keySet()==[':',':app',':core'].toSet())
+                  guard(inventory(classpathRows)==[count:8,sha256:'faa22de5432b7d461d2d2b12a623ab0633b1ffc85b1a13147c6f9c96266289a1'])
+                  if (overlay) {
+                      guard(inventory(taskRows)==[count:471,sha256:'3660e9875c1c3d573b91f67429139c0c4e9eae10ffe750a93434ef081b7ab373'])
+                      // Baseline extension receipt was independently validated
+                      // and written before overlay launch; no path or value output.
+                      def extensionPin=new File(scope.parentFile,'baseline-extensions-pin')
+                      guard(extensionPin.isFile() && !java.nio.file.Files.isSymbolicLink(extensionPin.toPath()) &&
+                            extensionPin.canonicalFile==extensionPin.absoluteFile && extensionPin.length()>0 && extensionPin.length()<=80)
+                      byte[] pinBytes
+                      java.nio.file.Files.newInputStream(extensionPin.toPath(),java.nio.file.LinkOption.NOFOLLOW_LINKS).withCloseable { input ->
+                          pinBytes=input.readNBytes(81)
+                      }
+                      guard(pinBytes.length==extensionPin.length() && pinBytes.length<=80)
+                      def ext=inventory(extensionRows)
+                      guard(new String(pinBytes,java.nio.charset.StandardCharsets.US_ASCII)==(ext.count.toString()+' '+ext.sha256+'\n'))
+                  }
+                  guard(!receipt.exists() && !java.nio.file.Files.isSymbolicLink(receipt.toPath()))
+                  def data=[
+                      mode:mode,
+                      tasks:inventory(taskRows),
+                      taskCounts:projectCounts,
+                      edges:inventory(edges),
+                      ordinaryExtensions:inventory(extensionRows),
+                      extensionCounts:extensionCounts,
+                      classpath:inventory(classpathRows),
+                      localJarCount:localCount,
+                      reviewConsumerRegistered:overlay,
+                      scheduled:tasks.size(),direct:directCount,producer:producerCount,finalizers:0,
+                      producerTask:producerTask,
+                      scheduledPaths:tasks*.path.toList().sort(),
+                      taskRows:taskRows.toList().sort(),edgeRows:edges.toList().sort()
+                  ]
+                  java.nio.file.Files.writeString(receipt.toPath(),JsonOutput.toJson(data)+'\n',java.nio.charset.StandardCharsets.UTF_8,java.nio.file.StandardOpenOption.CREATE_NEW,java.nio.file.StandardOpenOption.WRITE,java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                  checkpoint('GRAPH_VERIFIED')
+                  graphApproved=true
+              } catch(Exception ignored) {
+                  throw new GradleException('HOLD_ACCESSOR_COMMISSION_METADATA')
+              }
+          }
+          gradle.buildFinished { result ->
+              if (result.failure==null) {
+                  if (!graphApproved || (overlay && (arrived!=exactActualPaths || completed!=exactActualPaths)) ||
+                      (!overlay && (!arrived.isEmpty() || !completed.isEmpty()))) {
+                      throw new GradleException('HOLD_VERIFIER_EXTERNAL_FINAL_STATE')
+                  }
+                  if (overlay) {
+                      guard(!actionReceipt.exists() && !java.nio.file.Files.isSymbolicLink(actionReceipt.toPath()))
+                      java.nio.file.Files.writeString(actionReceipt.toPath(),'EXTERNAL_MANIFEST_VERIFIER_SIX_TASK_ACTIONS_VERIFIED\n',
+                          java.nio.charset.StandardCharsets.US_ASCII,java.nio.file.StandardOpenOption.CREATE_NEW,
+                          java.nio.file.StandardOpenOption.WRITE,java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                      checkpoint('FINAL_RECEIPT')
+                  }
+              } else if (overlay) {
+                  checkpoint(resolutionSeen(result.failure)?'BUILD_FAILED_RESOLUTION_SEEN':'BUILD_FAILED_RESOLUTION_NOT_SEEN')
+              }
+          }
+          GROOVY
+      - name: Execute baseline dry-run then exact offline verifier proof
+        shell: bash
+        working-directory: baseline
+        run: |
+          set -euo pipefail
+          umask 077
+          stage=HOLD_ACCESSOR_COMMISSION_METADATA
+          trap 'echo "$stage"; exit 1' ERR
+          [[ "${GITHUB_RUN_ID:-}" =~ ^[0-9]{1,20}$ && "${GITHUB_RUN_ATTEMPT:-}" =~ ^[0-9]{1,8}$ ]] || { echo HOLD_ACCESSOR_COMMISSION_SETUP; exit 1; }
+          scratch="${RUNNER_TEMP:?}/courtmonitor-accessor-commission-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          owner="ACCESSOR_COMMISSION_OWNED_SCRATCH_V1:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT"
+          test -d "$scratch"
+          test ! -L "$scratch"
+          test -f "$scratch/owner-marker"
+          test ! -L "$scratch/owner-marker"
+          test "$(wc -c <"$scratch/owner-marker")" -eq "$((${#owner}+1))"
+          test "$(cat "$scratch/owner-marker")" = "$owner"
+          cat >"$scratch/consumer-graph-readback.py" <<'PY'
+          import hashlib,json,pathlib,re,sys
+          root=pathlib.Path(sys.argv[1]).resolve(strict=True)
+          keys={'mode','tasks','taskCounts','edges','ordinaryExtensions','extensionCounts','classpath','localJarCount',
+                'reviewConsumerRegistered','scheduled','direct','producer','finalizers','producerTask','scheduledPaths','taskRows','edgeRows'}
+          baseline_paths={
+              ':app:checkKotlinGradlePluginConfigurationErrors',':app:checkReleaseAarMetadata',':app:compileReleaseKotlin',
+              ':app:compileReleaseNavigationResources',':app:createReleaseCompatibleScreenManifests',':app:extractDeepLinksRelease',
+              ':app:generateReleaseBuildConfig',':app:generateReleaseResValues',':app:generateReleaseResources',
+              ':app:mapReleaseSourceSetPaths',':app:mergeReleaseResources',':app:packageReleaseResources',
+              ':app:parseReleaseLocalResources',':app:preBuild',':app:preReleaseBuild',':app:processReleaseMainManifest',
+              ':app:processReleaseManifest',':app:processReleaseManifestForPackage',':app:processReleaseNavigationResources',
+              ':app:processReleaseResources',':core:checkKotlinGradlePluginConfigurationErrors',':core:classes',
+              ':core:compileJava',':core:compileKotlin',':core:jar',':core:processResources'}
+          consumer=':app:courtmonitorReviewManifestGraph'
+          producer=':app:processReleaseMainManifest'
+          registry_row=':app\tcourtmonitorReviewManifestGraph'
+          projects={':',':app',':core'}
+          def unique(pairs):
+              out={}
+              for k,v in pairs:
+                  assert k not in out
+                  out[k]=v
+              return out
+          def inventory(rows):
+              assert type(rows) is list and rows==sorted(set(rows))
+              return {'count':len(rows),'sha256':hashlib.sha256(('\n'.join(rows)+('\n' if rows else '')).encode('ascii')).hexdigest()}
+          def read(mode):
+              p=root/mode/'commission-metadata.json'
+              assert p.is_file() and not p.is_symlink() and p.resolve()==p.absolute() and 0<p.stat().st_size<=131072
+              d=json.loads(p.read_bytes(),object_pairs_hook=unique)
+              assert set(d)==keys and d['mode']==mode
+              overlay=mode=='overlay'
+              assert d['reviewConsumerRegistered'] is overlay and type(d['localJarCount']) is int and d['localJarCount']==int(overlay)
+              assert all(type(d[k]) is int for k in ('scheduled','direct','producer','finalizers'))
+              assert d['finalizers']==0
+              for k in ('tasks','edges','ordinaryExtensions','classpath'):
+                  item=d[k]
+                  assert set(item)=={'count','sha256'} and type(item['count']) is int and 0<=item['count']<=3000
+                  assert re.fullmatch(r'[0-9a-f]{64}',item['sha256'])
+              for k,total,max_count in (('taskCounts','tasks',1000),('extensionCounts','ordinaryExtensions',1000)):
+                  counts=d[k]
+                  assert set(counts)==projects
+                  assert all(type(v) is int and 0<=v<=max_count for v in counts.values())
+                  assert sum(counts.values())==d[total]['count']
+              assert d['classpath']=={'count':8,'sha256':'faa22de5432b7d461d2d2b12a623ab0633b1ffc85b1a13147c6f9c96266289a1'}
+              paths=d['scheduledPaths']
+              assert type(paths) is list and paths==sorted(set(paths)) and len(paths)==d['scheduled']
+              assert 2<=len(paths)<=27 and set(paths)<=baseline_paths|{consumer}
+              task_rows=d['taskRows']
+              assert type(task_rows) is list and len(task_rows)==470+int(overlay)
+              assert all(type(row) is str and re.fullmatch(r'(?::|:app|:core)\t[A-Za-z_][A-Za-z0-9_.-]{0,127}',row) for row in task_rows)
+              assert inventory(task_rows)==d['tasks']
+              assert {p:sum(row.startswith(p+'\t') for row in task_rows) for p in projects}==d['taskCounts']
+              assert (registry_row in task_rows) is overlay
+              assert all(path.rsplit(':',1)[0]+'\t'+path.rsplit(':',1)[1] in task_rows for path in paths)
+              edge_rows=d['edgeRows']
+              assert type(edge_rows) is list and 1<=len(edge_rows)<=49
+              assert all(type(row) is str and row.count('\t')==1 and all(x in paths for x in row.split('\t')) for row in edge_rows)
+              assert inventory(edge_rows)==d['edges']
+              if not overlay:
+                  assert (d['scheduled'],d['direct'],d['producer'])==(26,20,6)
+                  assert d['producerTask'] is None and set(paths)==baseline_paths
+                  assert d['tasks']=={'count':470,'sha256':'f78068ea367948092ba4fcfc4562b5f89a95d6be5b752d1af8c88d4f0ea0b76e'}
+                  assert d['edges']=={'count':48,'sha256':'94371c34a0788977e39e3a9075edec18d62da963108eda6fdab1d56e7f690004'}
+              else:
+                  assert (d['scheduled'],d['direct'],d['producer'])==(6,6,1) and d['producerTask']==producer
+                  assert set(paths)=={consumer,producer,':app:extractDeepLinksRelease',
+                      ':app:generateReleaseResValues',':app:preBuild',':app:preReleaseBuild'}
+                  assert d['edges']=={'count':7,'sha256':'5adf78ab9da59c01a039e99c2e05cd1ce63b81a890227e031f791f894faedcaf'}
+                  assert d['tasks']=={'count':471,'sha256':'3660e9875c1c3d573b91f67429139c0c4e9eae10ffe750a93434ef081b7ab373'}
+              return d
+          try:
+              operation=sys.argv[2]
+              baseline=read('baseline')
+              if operation=='baseline':
+                  ext=baseline['ordinaryExtensions']
+                  pin=root/'baseline-extensions-pin'
+                  assert not pin.exists() and not pin.is_symlink()
+                  encoded=(str(ext['count'])+' '+ext['sha256']+'\n').encode('ascii')
+                  assert 1<=len(encoded)<=80
+                  with pin.open('xb') as f:f.write(encoded)
+                  print('VERIFIER_BASELINE_DRY_RUN_26_48_470_8_VERIFIED')
+              else:
+                  assert operation=='compare'
+                  overlay=read('overlay')
+                  assert overlay['ordinaryExtensions']==baseline['ordinaryExtensions'] and overlay['extensionCounts']==baseline['extensionCounts']
+                  assert overlay['classpath']==baseline['classpath']
+                  assert set(overlay['taskRows'])==set(baseline['taskRows'])|{registry_row}
+                  assert overlay['taskCounts']=={p:n+int(p==':app') for p,n in baseline['taskCounts'].items()}
+                  selected=set(overlay['scheduledPaths'])-{consumer}
+                  assert selected<=baseline_paths and producer in selected
+                  baseline_edges={tuple(row.split('\t')) for row in baseline['edgeRows']}
+                  overlay_edges={tuple(row.split('\t')) for row in overlay['edgeRows']}
+                  assert all(dst in selected for src,dst in baseline_edges if src in selected)
+                  expected={(src,dst) for src,dst in baseline_edges if src in selected}|{(consumer,producer)}
+                  assert overlay_edges==expected
+                  reached=set()
+                  pending=[consumer]
+                  while pending:
+                      t=pending.pop()
+                      if t not in reached:
+                          reached.add(t)
+                          assert len(reached)<=27
+                          pending.extend(dst for src,dst in overlay_edges if src==t)
+                  assert reached==set(overlay['scheduledPaths'])
+                  print('VERIFIER_GRAPH_PRODUCER '+producer)
+                  for name in overlay['scheduledPaths']:
+                      print('VERIFIER_GRAPH_TASK '+name)
+                  print('VERIFIER_GRAPH_EDGE_INVENTORY '+str(overlay['edges']['count'])+' '+overlay['edges']['sha256'])
+                  print('VERIFIER_GRAPH_REGISTERED_INVENTORY '+str(overlay['tasks']['count'])+' '+overlay['tasks']['sha256'])
+                  print('GRAPH_VERIFIER_ACTUAL_EXACT_SIX_TASK_SCOPE_VERIFIED')
+          except Exception:
+              sys.exit(1)
+          PY
+          cat >"$scratch/verifier-diagnostic-readback.py" <<'PY'
+          import os,pathlib,stat,sys
+          # Inputs are only the exact owned overlay and fixed status category, never Gradle logs.
+          def fixed(p):
+              m=p.lstat()
+              assert stat.S_ISREG(m.st_mode) and m.st_nlink==1 and p.resolve(strict=True)==p.absolute() and 1<=m.st_size<=64
+              stamp=lambda x:(x.st_dev,x.st_ino,x.st_size,x.st_mtime_ns,x.st_nlink)
+              with os.fdopen(os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as f:
+                  assert stamp(os.fstat(f.fileno()))==stamp(m)
+                  raw=f.read(65)
+                  assert len(raw)==m.st_size and stamp(os.fstat(f.fileno()))==stamp(m)
+              assert stamp(p.lstat())==stamp(m) and raw.endswith(b'\n')
+              return raw[:-1].decode('ascii')
+          def classify(seq):
+              assert seq and seq.pop(0)=='PRE_GRAPH'
+              stage='PRE_GRAPH'; pending=False; complete=0; consumer=False; terminal=False; resolution='NOT_SEEN'
+              for event in seq:
+                  if event in ('BUILD_FAILED_RESOLUTION_SEEN','BUILD_FAILED_RESOLUTION_NOT_SEEN'):
+                      assert not terminal or stage in ('ARRIVAL_REJECTED','ORDER_REJECTED','DEP_COMPLETION_REJECTED','CONSUMER_COMPLETION_REJECTED','COMPLETION_REJECTED','DEP_REQUIRED_ACTION_REJECTED','CONSUMER_REQUIRED_ACTION_REJECTED')
+                      resolution='SEEN' if resolution=='SEEN' or event=='BUILD_FAILED_RESOLUTION_SEEN' else 'NOT_SEEN'
+                      terminal=True
+                      # This can supplement precisely one preceding failure or interruption.
+                      stage=stage+'+BUILD_FAILED' if '+' not in stage else stage
+                      continue
+                  assert not terminal and '+' not in stage
+                  if event=='GRAPH_VERIFIED':
+                      assert stage=='PRE_GRAPH';stage='GRAPH_VERIFIED'
+                  elif event=='DEP_ARRIVAL':
+                      assert stage in ('GRAPH_VERIFIED','DEP_COMPLETE') and not pending and complete<5 and not consumer
+                      pending=True;stage='DEP_ARRIVAL'
+                  elif event=='DEP_COMPLETE':
+                      assert stage=='DEP_ARRIVAL' and pending and complete<5 and not consumer
+                      complete+=1;pending=False;stage='DEP_COMPLETE'
+                  elif event=='ALL_PRODUCERS':
+                      assert stage=='DEP_COMPLETE' and complete==5 and not pending and not consumer
+                      stage='ALL_PRODUCERS'
+                  elif event=='CONSUMER_ARRIVAL':
+                      assert stage=='ALL_PRODUCERS' and complete==5 and not pending and not consumer
+                      consumer=True;pending=True;stage='CONSUMER_ARRIVAL'
+                  elif event=='CONSUMER_COMPLETE':
+                      assert stage=='CONSUMER_ARRIVAL' and pending and consumer
+                      pending=False;stage='CONSUMER_COMPLETE'
+                  elif event=='FINAL_RECEIPT':
+                      assert stage=='CONSUMER_COMPLETE' and not pending
+                      stage='FINAL_RECEIPT';terminal=True
+                  elif event in ('ARRIVAL_REJECTED','ORDER_REJECTED'):
+                      assert stage not in ('PRE_GRAPH','FINAL_RECEIPT') or event=='ARRIVAL_REJECTED'
+                      stage=event;terminal=True
+                  elif event in ('COMPLETION_REJECTED_RESOLUTION_SEEN','COMPLETION_REJECTED_RESOLUTION_NOT_SEEN'):
+                      assert stage!='PRE_GRAPH'
+                      resolution='SEEN' if event=='COMPLETION_REJECTED_RESOLUTION_SEEN' else 'NOT_SEEN'
+                      stage={'DEP_ARRIVAL':'DEP_COMPLETION_REJECTED','CONSUMER_ARRIVAL':'CONSUMER_COMPLETION_REJECTED'}.get(stage,'COMPLETION_REJECTED');terminal=True
+                  elif event=='REQUIRED_ACTION_REJECTED':
+                      assert stage in ('DEP_ARRIVAL','CONSUMER_ARRIVAL') and pending
+                      stage={'DEP_ARRIVAL':'DEP_REQUIRED_ACTION_REJECTED','CONSUMER_ARRIVAL':'CONSUMER_REQUIRED_ACTION_REJECTED'}[stage];terminal=True
+                  else: raise ValueError()
+              return stage.split('+')[0],resolution
+          try:
+              scope=pathlib.Path(sys.argv[1]);status=sys.argv[2]
+              assert status in ('TIMEOUT','NONZERO') and scope.is_dir() and not scope.is_symlink() and scope.resolve(strict=True)==scope.absolute()
+              seq=[];gap=False
+              for i in range(20):
+                  p=scope/('diagnostic-%02d'%i)
+                  try:p.lstat()
+                  except FileNotFoundError:gap=True;continue
+                  assert not gap
+                  seq.append(fixed(p))
+              stage,resolution=classify(seq)
+              print('HOLD_VERIFIER_DIAG_'+stage+'_'+status+'_RESOLUTION_'+resolution)
+          except Exception:
+              print('HOLD_VERIFIER_DIAG_UNKNOWN')
+          PY
+          # Only baseline may retrieve the already declared product dependencies.
+          # The distinct consumer-only graph is offline; baseline must verify first.
+          for mode in baseline overlay; do
+              stage=HOLD_ACCESSOR_COMMISSION_SOURCE
+              python3 -I "$scratch/product-check.py" "$scratch/$mode/source" "$GITHUB_WORKSPACE/baseline" "$SOURCE_COMMIT" before >/dev/null 2>&1
+              test ! -e "$scratch/$mode/manifest-verification.json"
+              test ! -L "$scratch/$mode/manifest-verification.json"
+              test ! -e "$scratch/$mode/external-actions-ok"
+              test ! -L "$scratch/$mode/external-actions-ok"
+              if [ "$mode" = baseline ]; then
+                  stage=HOLD_ACCESSOR_COMMISSION_BASELINE
+                  offline=(--dry-run)
+                  log_level=(--quiet)
+                  scope_env=()
+                  phase=after
+                  target=:app:compileReleaseKotlin
+              else
+                  stage=HOLD_ACCESSOR_COMMISSION_OVERLAY
+                  offline=(--offline --rerun-tasks)
+                  # The pinned source emits its bounded completion via lifecycle logging.
+                  # Default lifecycle level is captured privately; only fixed marker is counted.
+                  log_level=()
+                  scope_env=(COURTMONITOR_MANIFEST_VERIFY_SCOPE="$scratch/$mode")
+                  phase=after-verify
+                  target=:app:courtmonitorReviewManifestGraph
+              fi
+              if (
+                  cd "$scratch/$mode/source/android"
+                  java_home="${JAVA_HOME_17_X64:?}"
+                  timeout 600 env -i HOME="$scratch/$mode/home" GRADLE_USER_HOME="$scratch/android-gradle" \
+                      JAVA_HOME="$java_home" PATH="$java_home/bin:/usr/bin:/bin" TMPDIR="$scratch/$mode/tmp" \
+                      ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" \
+                      ACCESSOR_COMMISSION_SCOPE="$scratch/$mode" ACCESSOR_COMMISSION_MODE="$mode" LC_ALL=C.UTF-8 TZ=UTC \
+                      "${scope_env[@]}" "$scratch/distribution/gradle-8.13/bin/gradle" --no-daemon --no-build-cache \
+                      --no-configuration-cache --no-parallel --max-workers=1 --console=plain "${log_level[@]}" --warning-mode=none \
+                      -Pandroid.builder.sdkDownload=false -Porg.gradle.java.installations.auto-download=false \
+                      "${offline[@]}" --init-script "$scratch/commission.gradle" "$target"
+              ) >"$scratch/$mode/gradle.log" 2>&1; then
+                  :
+              else
+                  rc=$?
+                  if [ "$mode" = overlay ]; then
+                      status=NONZERO
+                      if [ "$rc" -eq 124 ]; then status=TIMEOUT; fi
+                      python3 -I "$scratch/verifier-diagnostic-readback.py" "$scratch/$mode" "$status" 2>/dev/null || echo HOLD_VERIFIER_DIAG_UNKNOWN
+                  fi
+                  echo "$stage"
+                  exit 1
+              fi
+              stage=HOLD_ACCESSOR_COMMISSION_SOURCE
+              python3 -I "$scratch/product-check.py" "$scratch/$mode/source" "$GITHUB_WORKSPACE/baseline" "$SOURCE_COMMIT" "$phase" >/dev/null 2>&1
+              if [ "$mode" = baseline ]; then
+                  test ! -e "$scratch/$mode/manifest-verification.json"
+                  test ! -L "$scratch/$mode/manifest-verification.json"
+                  test ! -e "$scratch/$mode/external-actions-ok"
+                  test ! -L "$scratch/$mode/external-actions-ok"
+                  stage=HOLD_CONSUMER_GRAPH_BASELINE_RECEIPT
+                  python3 -I "$scratch/consumer-graph-readback.py" "$scratch" baseline
+              else
+                  stage=HOLD_VERIFIER_SOURCE_ACTION_MARKER
+                  test "$(grep -Fxc 'MANIFEST_VERIFIER_SIX_TASK_ACTION_RECEIPT_VERIFIED' "$scratch/$mode/gradle.log")" -eq 1
+              fi
+          done
+          stage=HOLD_ACCESSOR_COMMISSION_SOURCE
+          python3 -I "$scratch/product-check.py" "$scratch/baseline/source" "$GITHUB_WORKSPACE/baseline" "$SOURCE_COMMIT" after >/dev/null 2>&1
+          python3 -I "$scratch/product-check.py" "$scratch/overlay/source" "$GITHUB_WORKSPACE/baseline" "$SOURCE_COMMIT" after-verify >/dev/null 2>&1
+          python3 -I "$scratch/source-check.py" "$scratch/source" after >/dev/null 2>&1
+          printf '%s  %s\n' 'a89976f5b6706b3dd99725a31ca44e0f9516184ab9e62f453fbdae00c11d0a8f' "$scratch/source/build/libs/courtmonitor-merged-manifest-verifier.jar" | sha256sum --check --status
+          stage=HOLD_CONSUMER_GRAPH_COMPARE_RECEIPT
+          python3 -I "$scratch/consumer-graph-readback.py" "$scratch" compare
+          stage=HOLD_VERIFIER_SURVIVING_RECEIPT
+          python3 -I - "$scratch/overlay" <<'PY'
+          import json,os,pathlib,re,stat,sys
+          def fixed(p,limit):
+              assert p.is_file() and not p.is_symlink() and p.resolve()==p.absolute()
+              meta=p.stat(follow_symlinks=False)
+              assert stat.S_ISREG(meta.st_mode) and meta.st_nlink==1 and 0<meta.st_size<=limit
+              def stamp(x):return (x.st_dev,x.st_ino,x.st_size,x.st_mtime_ns,x.st_nlink)
+              fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+              with os.fdopen(fd,'rb') as f:
+                  assert stamp(os.fstat(f.fileno()))==stamp(meta)
+                  raw=f.read(limit+1)
+                  assert len(raw)==meta.st_size and stamp(os.fstat(f.fileno()))==stamp(meta)
+              assert stamp(p.stat(follow_symlinks=False))==stamp(meta)
+              assert p.resolve()==p.absolute() and not p.is_symlink()
+              return raw
+          def unique(pairs):
+              out={}
+              for k,v in pairs:
+                  assert k not in out
+                  out[k]=v
+              return out
+          try:
+              raw_root=pathlib.Path(sys.argv[1])
+              assert raw_root.is_dir() and not raw_root.is_symlink() and raw_root.resolve(strict=True)==raw_root.absolute()
+              root=raw_root.resolve(strict=True)
+              assert fixed(root/'external-actions-ok',128)==b'EXTERNAL_MANIFEST_VERIFIER_SIX_TASK_ACTIONS_VERIFIED\n'
+              raw=fixed(root/'manifest-verification.json',2048)
+              assert raw.endswith(b'\n')
+              data=json.loads(raw.decode('ascii'),object_pairs_hook=unique)
+              expected={'soleProviderExpected':True,'authorityExpected':True,'exportedFalse':True,
+                        'soleExpectedInitializer':True,'noUnexpectedProviderAttributesOrChildren':True,
+                        'selectedOriginalAarBytesProven':False,'providerAccepted':False}
+              assert set(data)==set(expected)|{'manifestBytes','manifestSha256'}
+              assert all(data[k] is v for k,v in expected.items())
+              assert type(data['manifestBytes']) is int and 0<data['manifestBytes']<=262144
+              assert type(data['manifestSha256']) is str and re.fullmatch(r'[0-9a-f]{64}',data['manifestSha256'])
+              print('VERIFIER_SURVIVING_MANIFEST_BYTES_SHA256 '+str(data['manifestBytes'])+' '+data['manifestSha256'])
+              print('VERIFIER_SURVIVING_PROVIDER_SHAPE_EXACT_EXPORTED_FALSE_NO_SELECTED_AAR_BYTE_PROOF_NO_PROVIDER_ACCEPTANCE')
+          except Exception:
+              sys.exit(1)
+          PY
+      - name: Remove only this job's disposable scratch
+        if: ${{ always() }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "${GITHUB_RUN_ID:-}" =~ ^[0-9]{1,20}$ && "${GITHUB_RUN_ATTEMPT:-}" =~ ^[0-9]{1,8}$ ]] || { echo HOLD_ACCESSOR_COMMISSION_SETUP; exit 1; }
+          scratch="${RUNNER_TEMP:?}/courtmonitor-accessor-commission-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          owner="ACCESSOR_COMMISSION_OWNED_SCRATCH_V1:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT"
+          if [ ! -e "$scratch" ] && [ ! -L "$scratch" ]; then
+              exit 0
+          fi
+          # Never remove an unexpected/pre-existing directory.
+          if [ ! -d "$scratch" ] || [ -L "$scratch" ] ||
+             [ ! -f "$scratch/owner-marker" ] || [ -L "$scratch/owner-marker" ] ||
+             [ "$(wc -c <"$scratch/owner-marker")" -ne "$((${#owner}+1))" ] ||
+             [ "$(cat "$scratch/owner-marker")" != "$owner" ]; then
+              echo HOLD_ACCESSOR_COMMISSION_CLEANUP
+              exit 1
+          fi
+          rm -rf -- "$scratch" 2>/dev/null
