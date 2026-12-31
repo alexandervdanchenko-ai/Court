@@ -1,0 +1,166 @@
+diff --git a/ios/CourtMobile/Sources/CourtDesign.swift b/ios/CourtMobile/Sources/CourtDesign.swift
+--- a/ios/CourtMobile/Sources/CourtDesign.swift
++++ b/ios/CourtMobile/Sources/CourtDesign.swift
+@@ -85,16 +85,37 @@
+ struct CourtSectionHeading: View {
+     let title: String
+     var detail: String? = nil
++    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
++
++    private var headingTitle: some View {
++        Text(title).font(.headline).foregroundStyle(CourtDesign.text)
++            .fixedSize(horizontal: false, vertical: true)
++    }
+ 
+     var body: some View {
+-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+-            Text(title).font(.headline).foregroundStyle(CourtDesign.text)
+-                .accessibilityAddTraits(.isHeader)
+-            Spacer(minLength: 4)
+-            if let detail = detail {
+-                Text(detail).font(.footnote).foregroundStyle(CourtDesign.muted)
++        Group {
++            if dynamicTypeSize.isAccessibilitySize {
++                VStack(alignment: .leading, spacing: 4) {
++                    headingTitle
++                    if let detail = detail {
++                        Text(detail).font(.footnote).foregroundStyle(CourtDesign.muted)
++                            .fixedSize(horizontal: false, vertical: true)
++                    }
++                }
++            } else {
++                HStack(alignment: .firstTextBaseline, spacing: 8) {
++                    headingTitle
++                    Spacer(minLength: 4)
++                    if let detail = detail {
++                        Text(detail).font(.footnote).foregroundStyle(CourtDesign.muted)
++                            .fixedSize(horizontal: false, vertical: true)
++                    }
++                }
+             }
+         }
++        .frame(maxWidth: .infinity, alignment: .leading)
++        .accessibilityElement(children: .combine)
++        .accessibilityAddTraits(.isHeader)
+         .padding(.horizontal, 16)
+         .padding(.vertical, 11)
+     }
+diff --git a/ios/CourtMobile/Sources/PersonalMobileViews.swift b/ios/CourtMobile/Sources/PersonalMobileViews.swift
+--- a/ios/CourtMobile/Sources/PersonalMobileViews.swift
++++ b/ios/CourtMobile/Sources/PersonalMobileViews.swift
+@@ -55,6 +55,40 @@
+     }
+ }
+ 
++// UI-only spoken summary. Include the date even in calendar rows whose
++// visual date is provided by a section heading. Never infer a court timezone.
++enum PersonalCaseSpokenSummary {
++    static func text(_ record:PersonalReaderCase,reference:Date) -> String {
++        func trimmed(_ value:String) -> String {
++            value.trimmingCharacters(in:.whitespacesAndNewlines)
++        }
++        let number=trimmed(record.number)
++        let court=trimmed(record.court_name)
++        let instance=trimmed(record.instance)
++        let rawHearing=trimmed(record.next_hearing)
++        var parts=[
++            number.isEmpty ? "Номер дела не указан" : "Номер дела: "+number,
++            court.isEmpty ? "Суд не указан" : "Суд: "+court
++        ]
++        if !instance.isEmpty { parts.append("Инстанция: "+instance) }
++        if rawHearing.isEmpty {
++            parts.append("Дата следующего заседания в снимке не указана")
++        } else if let hearing=PersonalHearingDate.parse(rawHearing) {
++            let prefix=PersonalAgenda.dayRelation(hearing.date,relativeTo:reference) == .past ?
++                "Прошедшая дата в снимке: " : "Дата заседания в снимке: "
++            parts.append(prefix+PersonalAgenda.dateText(hearing.date))
++            if hearing.hasKnownTime {
++                parts.append("Время: "+PersonalAgenda.timeText(hearing.date)+", местное время суда, часовой пояс не указан")
++            } else {
++                parts.append("Время не указано")
++            }
++        } else {
++            parts.append("Дата заседания в снимке не распознана")
++        }
++        return parts.joined(separator:". ")
++    }
++}
++
+ @MainActor
+ struct PersonalCaseList: View {
+     @ObservedObject var reader:PersonalMobileReader
+@@ -62,6 +96,7 @@
+     @State private var query=""
+     @State private var period:PersonalAgendaPeriod = .upcoming
+     @Environment(\.scenePhase) private var phase
++    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+ 
+     private var matching:[PersonalReaderCase] {
+         let needle=query.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()
+@@ -89,9 +124,14 @@
+     private func row(_ c:PersonalReaderCase,agenda:Bool,reference:Date) -> some View {
+         VStack(alignment:.leading,spacing:5) {
+             Text("№ "+(c.number.isEmpty ? "не указан" : c.number)).font(.headline).foregroundStyle(CourtDesign.text)
++                .fixedSize(horizontal:false,vertical:true)
+             Text(c.court_name.isEmpty ? "Суд не указан" : c.court_name)
+                 .font(.subheadline).foregroundStyle(CourtDesign.muted)
+-            if !c.instance.isEmpty { Text(c.instance).font(.caption).foregroundStyle(CourtDesign.muted) }
++                .fixedSize(horizontal:false,vertical:true)
++            if !c.instance.isEmpty {
++                Text(c.instance).font(.caption).foregroundStyle(CourtDesign.muted)
++                    .fixedSize(horizontal:false,vertical:true)
++            }
+             if let hearing=PersonalHearingDate.parse(c.next_hearing) {
+                 let d=hearing.date
+                 let known=hearing.hasKnownTime
+@@ -108,7 +148,18 @@
+             }
+         }.padding(.horizontal,16).padding(.vertical,12)
+             .frame(maxWidth:.infinity,alignment:.leading).background(CourtDesign.surface)
+-            .accessibilityElement(children:.combine)
++            .accessibilityElement(children:.ignore)
++            .accessibilityLabel(Text(PersonalCaseSpokenSummary.text(c,reference:reference)))
++    }
++
++    private var periodPicker:some View {
++        Picker("Период заседаний",selection:$period) {
++            ForEach(PersonalAgendaPeriod.allCases,id:\.self) { value in
++                Text(periodTitle(value)).tag(value)
++            }
++        }
++        .pickerStyle(.menu)
++        .accessibilityLabel(Text("Период заседаний"))
+     }
+ 
+     @ViewBuilder
+@@ -116,16 +167,20 @@
+         // Capture once, so filtering, headings and rows agree even at midnight.
+         let reference=Date()
+         let result=PersonalAgenda.build(cases:cases,period:period,now:reference)
+-        HStack {
+-            Text("Период").foregroundStyle(CourtDesign.text)
+-            Spacer()
+-            Picker("Период заседаний",selection:$period) {
+-                ForEach(PersonalAgendaPeriod.allCases,id:\.self) { value in
+-                    Text(periodTitle(value)).tag(value)
+-                }
+-            }
+-            .pickerStyle(.menu)
+-        }.padding(16).background(CourtDesign.surface)
++        Group {
++            if dynamicTypeSize.isAccessibilitySize {
++                VStack(alignment:.leading,spacing:8) {
++                    Text("Период").foregroundStyle(CourtDesign.text).accessibilityHidden(true)
++                    periodPicker.frame(maxWidth:.infinity,alignment:.leading)
++                }
++            } else {
++                HStack {
++                    Text("Период").foregroundStyle(CourtDesign.text).accessibilityHidden(true)
++                    Spacer(minLength:4)
++                    periodPicker
++                }
++            }
++        }.padding(16).frame(maxWidth:.infinity,alignment:.leading).background(CourtDesign.surface)
+         CourtSectionHeading(title:"Назначения в снимке",detail:String(result.count))
+         Text("Периоды считаются по календарной дате Москвы, включая сегодня. Время указано по данным суда; его часовой пояс неизвестен.")
+             .font(.caption).foregroundStyle(CourtDesign.muted).padding(.horizontal,16).padding(.bottom,8)

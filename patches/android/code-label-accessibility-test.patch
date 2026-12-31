@@ -1,0 +1,35 @@
+diff --git a/android/app/src/androidTest/java/ru/danchenko/courtmonitor/AndroidCodeLabelUiTest.kt b/android/app/src/androidTest/java/ru/danchenko/courtmonitor/AndroidCodeLabelUiTest.kt
+new file mode 100644
+--- /dev/null
++++ b/android/app/src/androidTest/java/ru/danchenko/courtmonitor/AndroidCodeLabelUiTest.kt
+@@ -0,0 +1,30 @@
++package ru.danchenko.courtmonitor
++
++import android.view.View
++import android.widget.EditText
++import android.widget.TextView
++import androidx.test.core.app.ActivityScenario
++import androidx.test.ext.junit.runners.AndroidJUnit4
++import org.junit.Assert.*
++import org.junit.Test
++import org.junit.runner.RunWith
++
++/** Fresh isolated test profile only; no activation, account, code text or network operations. */
++@RunWith(AndroidJUnit4::class)
++class AndroidCodeLabelUiTest {
++    @Test fun initialCodeInputHasPersistentLocalizedLabel() {
++        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
++            scenario.onActivity { activity ->
++                val group = activity.findViewById<View>(R.id.activation_group)
++                val label = activity.findViewById<TextView>(R.id.pair_code_label)
++                val input = activity.findViewById<EditText>(R.id.pair_code_input)
++                assertEquals(View.VISIBLE, group.visibility)
++                assertEquals(View.VISIBLE, label.visibility)
++                assertEquals(input.id, label.labelFor)
++                assertEquals(activity.getString(R.string.pair_code_label), label.text.toString())
++                assertEquals(activity.getString(R.string.pair_code_hint), input.hint.toString())
++                assertNotEquals(label.text.toString(), input.hint.toString())
++            }
++        }
++    }
++}

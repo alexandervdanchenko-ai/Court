@@ -1,0 +1,81 @@
+diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
+--- a/android/app/src/main/AndroidManifest.xml
++++ b/android/app/src/main/AndroidManifest.xml
+@@ -9,10 +9,14 @@
+         android:supportsRtl="true"
+         android:theme="@style/Theme.CourtMonitor"
+         android:usesCleartextTraffic="false">
+-        <activity android:name=".CommercialReaderActivity" android:exported="false" />
++        <activity
++            android:name=".CommercialReaderActivity"
++            android:exported="false"
++            android:windowSoftInputMode="adjustResize" />
+         <activity
+             android:name=".MainActivity"
+-            android:exported="true">
++            android:exported="true"
++            android:windowSoftInputMode="adjustResize">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+diff --git a/android/app/src/main/java/ru/danchenko/courtmonitor/MainActivity.kt b/android/app/src/main/java/ru/danchenko/courtmonitor/MainActivity.kt
+--- a/android/app/src/main/java/ru/danchenko/courtmonitor/MainActivity.kt
++++ b/android/app/src/main/java/ru/danchenko/courtmonitor/MainActivity.kt
+@@ -184,11 +184,13 @@
+             addView(content)
+         }
+         ViewCompat.setOnApplyWindowInsetsListener(scroll) { view, insets ->
+-            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+-            view.updatePadding(left = bars.left, top = bars.top, right = bars.right, bottom = bars.bottom)
++            val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or
++                WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
++            view.updatePadding(left = safe.left, top = safe.top, right = safe.right, bottom = safe.bottom)
+             insets
+         }
+         setContentView(scroll)
++        ViewCompat.requestApplyInsets(scroll)
+     }
+ 
+     private fun submitActivation() {
+diff --git a/android/app/src/main/java/ru/danchenko/courtmonitor/CommercialReaderActivity.kt b/android/app/src/main/java/ru/danchenko/courtmonitor/CommercialReaderActivity.kt
+--- a/android/app/src/main/java/ru/danchenko/courtmonitor/CommercialReaderActivity.kt
++++ b/android/app/src/main/java/ru/danchenko/courtmonitor/CommercialReaderActivity.kt
+@@ -20,6 +20,9 @@
+ import android.widget.RadioButton
+ import android.widget.RadioGroup
+ import android.widget.TextView
++import androidx.core.view.ViewCompat
++import androidx.core.view.WindowCompat
++import androidx.core.view.WindowInsetsCompat
+ import java.time.Instant
+ import java.time.format.DateTimeFormatter
+ import java.util.Locale
+@@ -90,6 +93,7 @@
+             BuildConfig.COMMERCIAL_READER_ORIGIN)
+         if (!allowed) { finish(); return }
+         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
++        WindowCompat.setDecorFitsSystemWindows(window, false)
+         val layout = LinearLayout(this).apply {
+             orientation = LinearLayout.VERTICAL
+             setPadding(dp(16), dp(12), dp(16), dp(12))
+@@ -163,7 +167,20 @@
+         layout.addView(summary)
+         rows = ListView(this).apply { isSaveEnabled = false; dividerHeight = dp(1) }
+         layout.addView(rows, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
++        // Preserve the original spacing across repeated bar/cutout/keyboard inset dispatches.
++        val baseLeft = layout.paddingLeft
++        val baseTop = layout.paddingTop
++        val baseRight = layout.paddingRight
++        val baseBottom = layout.paddingBottom
++        ViewCompat.setOnApplyWindowInsetsListener(layout) { view, insets ->
++            val safe = insets.getInsets(WindowInsetsCompat.Type.systemBars() or
++                WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.ime())
++            view.setPadding(baseLeft + safe.left, baseTop + safe.top,
++                baseRight + safe.right, baseBottom + safe.bottom)
++            insets
++        }
+         setContentView(layout)
++        ViewCompat.requestApplyInsets(layout)
+         hideRows()
+         setButtons(false)
+     }

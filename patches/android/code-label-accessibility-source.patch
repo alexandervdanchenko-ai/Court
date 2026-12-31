@@ -1,0 +1,105 @@
+diff --git a/android/app/src/main/java/ru/danchenko/courtmonitor/MainActivity.kt b/android/app/src/main/java/ru/danchenko/courtmonitor/MainActivity.kt
+--- a/android/app/src/main/java/ru/danchenko/courtmonitor/MainActivity.kt
++++ b/android/app/src/main/java/ru/danchenko/courtmonitor/MainActivity.kt
+@@ -91,6 +91,10 @@
+             orientation = LinearLayout.VERTICAL
+         }
+         activationGroup.addView(text(R.string.activation_intro, 16f, R.color.ink_secondary))
++        activationGroup.addView(text(R.string.pair_code_label, 16f, R.color.ink).apply {
++            id = R.id.pair_code_label
++            labelFor = R.id.pair_code_input
++        }, matchWrap(top = 16))
+         pairInput = EditText(this).apply {
+             id = R.id.pair_code_input
+             hint = getString(R.string.pair_code_hint)
+@@ -107,7 +111,7 @@
+             setHintTextColor(getColor(R.color.ink_secondary))
+             setPadding(dp(12), dp(12), dp(12), dp(12))
+         }
+-        activationGroup.addView(pairInput, matchWrap(top = 16))
++        activationGroup.addView(pairInput, matchWrap(top = 4))
+         activateButton = button(R.id.activate_button, R.string.activate_relay, ::submitActivation)
+         activationGroup.addView(activateButton, matchWrap(top = 12))
+         content.addView(activationGroup, matchWrap())
+diff --git a/android/app/src/main/java/ru/danchenko/courtmonitor/CommercialReaderActivity.kt b/android/app/src/main/java/ru/danchenko/courtmonitor/CommercialReaderActivity.kt
+--- a/android/app/src/main/java/ru/danchenko/courtmonitor/CommercialReaderActivity.kt
++++ b/android/app/src/main/java/ru/danchenko/courtmonitor/CommercialReaderActivity.kt
+@@ -52,6 +52,7 @@
+     private var pending: Future<*>? = null
+     private var grant: CommercialReaderGrant? = null
+     private var result: PersonalReaderResult? = null
++    private lateinit var inputLabel: TextView
+     private lateinit var input: EditText
+     private lateinit var submit: Button
+     private lateinit var refresh: Button
+@@ -100,7 +101,14 @@
+         }
+         layout.addView(label(getString(R.string.commercial_reader_title), 22f))
+         layout.addView(label(getString(R.string.commercial_reader_intro), 14f))
++        inputLabel = label(getString(R.string.commercial_reader_code_label), 14f).apply {
++            id = R.id.commercial_reader_code_label
++            labelFor = R.id.commercial_reader_code_input
++            isSaveEnabled = false
++        }
++        layout.addView(inputLabel)
+         input = EditText(this).apply {
++            id = R.id.commercial_reader_code_input
+             hint = getString(R.string.commercial_reader_code_hint)
+             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD or
+                 InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
+@@ -372,8 +380,10 @@
+     }
+ 
+     private fun setButtons(busy: Boolean) {
+-        input.visibility = if (grant == null) View.VISIBLE else View.GONE
+-        submit.visibility = if (grant == null) View.VISIBLE else View.GONE
++        val codeVisibility = if (grant == null) View.VISIBLE else View.GONE
++        inputLabel.visibility = codeVisibility
++        input.visibility = codeVisibility
++        submit.visibility = codeVisibility
+         input.isEnabled = !busy; submit.isEnabled = !busy
+         refresh.visibility = if (grant != null) View.VISIBLE else View.GONE
+         refresh.isEnabled = !busy
+diff --git a/android/app/src/main/res/values/ids.xml b/android/app/src/main/res/values/ids.xml
+--- a/android/app/src/main/res/values/ids.xml
++++ b/android/app/src/main/res/values/ids.xml
+@@ -2,6 +2,7 @@
+ <resources>
+     <item name="activation_group" type="id" />
+     <item name="paired_group" type="id" />
++    <item name="pair_code_label" type="id" />
+     <item name="pair_code_input" type="id" />
+     <item name="activate_button" type="id" />
+     <item name="refresh_button" type="id" />
+@@ -9,6 +10,8 @@
+     <item name="operation_progress" type="id" />
+     <item name="operation_status" type="id" />
+     <item name="commercial_reader_button" type="id" />
++    <item name="commercial_reader_code_label" type="id" />
++    <item name="commercial_reader_code_input" type="id" />
+     <item name="independent_phone_group" type="id" />
+     <item name="independent_phone_status" type="id" />
+     <item name="commercial_monitor_settings_button" type="id" />
+diff --git a/android/app/src/main/res/values/strings.xml b/android/app/src/main/res/values/strings.xml
+--- a/android/app/src/main/res/values/strings.xml
++++ b/android/app/src/main/res/values/strings.xml
+@@ -3,7 +3,8 @@
+     <string name="app_name">Мониторинг дел</string>
+     <string name="app_subtitle">Реестр судебных дел вашей фирмы — на телефоне и компьютере.</string>
+     <string name="activation_intro">Вставьте полный код подключения из настроек совместной работы на компьютере. На этом этапе используется только интернет-ретранслятор; параметры Wi-Fi из совмещённого QR не активируются.</string>
+-    <string name="pair_code_hint">Код courtmon://pair?…</string>
++    <string name="pair_code_label">Код подключения</string>
++    <string name="pair_code_hint">Вставьте код с компьютера</string>
+     <string name="activate_relay">Подключить через интернет</string>
+     <string name="operation_running">Выполняется защищённая операция…</string>
+     <string name="paired_title">Подключение сохранено</string>
+@@ -24,7 +25,8 @@
+     <string name="pairing_read_failed">Защищённое подключение не прочитано. Повреждённые данные не будут перезаписаны.</string>
+     <string name="commercial_reader_title">Экспериментальный реестр — только просмотр</string>
+     <string name="commercial_reader_intro">Вставьте код v3, выданный вашим аккаунтом на компьютере. Подключение только по защищённому адресу из сборки. Дела не сохраняются на телефоне; просмотр скрывается при сворачивании или утрате доступа.</string>
+-    <string name="commercial_reader_code_hint">Код просмотра из QR на ПК</string>
++    <string name="commercial_reader_code_label">Код просмотра</string>
++    <string name="commercial_reader_code_hint">Вставьте код просмотра с ПК</string>
+     <string name="commercial_reader_review">Подтвердить и показать снимок</string>
+     <string name="commercial_reader_refresh">Обновить снимок</string>
+     <string name="commercial_reader_disconnect">Закрыть доступ и очистить</string>

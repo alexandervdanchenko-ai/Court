@@ -102,6 +102,26 @@
       "path": "patches/windows/version-metadata-consistency.patch",
       "bytes": 7423,
       "sha256": "88fdd18aeba695dd303a4dc1950f0d898c38ebfd939805982d8a5513b54250a6"
+    },
+    {
+      "path": "patches/android/edge-insets-source.patch",
+      "bytes": 4177,
+      "sha256": "3d6382517450574f768b0560d655055deea8afe12d1fc3152361db8d28a9a9bc"
+    },
+    {
+      "path": "patches/android/code-label-accessibility-source.patch",
+      "bytes": 7081,
+      "sha256": "f7d207d4e23e6237617188c4c5697f0b6db90b3e25fc34fe29af7774ab762753"
+    },
+    {
+      "path": "patches/android/code-label-accessibility-test.patch",
+      "bytes": 1730,
+      "sha256": "89f50aeff9efb152034e9944caa6bb68315a5d7698b2f343a455a5e40b992faa"
+    },
+    {
+      "path": "patches/ios/accessibility-ui-only.patch",
+      "bytes": 8199,
+      "sha256": "bc169cac7f007ec1e8599c57b7ca8c31d77854bee70f85e76cb88a35c4000393"
     }
   ],
   "checks": {
@@ -115,12 +135,20 @@
       "macos_fixture_stage6": 52895060324,
       "android_calendar_unsigned_compile": 52896306894,
       "ios_presentation_unsigned_compile": 52896425097,
-      "windows_synthetic_versioninfo_r3": 52896519373
+      "windows_synthetic_versioninfo_r3": 52896519373,
+      "android_edge_insets_unsigned_compile": 52897622997,
+      "android_code_label_unsigned_compile": 52899225267,
+      "ios_accessibility_unsigned_compile": 52898482254,
+      "ios_presentation_xctest": 52897321251
     },
     "latest_native_proof_scope": {
       "android_calendar_unsigned_compile": "Release-variant unsigned compile only; no APK uploaded, no device acceptance.",
       "ios_presentation_unsigned_compile": "Unsigned presentation compile only; no device acceptance or App Store release.",
-      "windows_synthetic_versioninfo_r3": "Synthetic PE version resource only; no commercial executable or installer."
+      "windows_synthetic_versioninfo_r3": "Synthetic PE version resource only; no commercial executable or installer.",
+      "android_edge_insets_unsigned_compile": "Unsigned release variant compile only; no APK uploaded, no device acceptance.",
+      "android_code_label_unsigned_compile": "Unsigned release variant compile only; synthetic Android instrumentation test is archived source, not executed.",
+      "ios_accessibility_unsigned_compile": "Unsigned iOS compile only; no signed IPA, device VoiceOver test or App Store release.",
+      "ios_presentation_xctest": "Pure synthetic XCTest presentation checks only; separate from accessibility UI/device acceptance."
     }
   }
 }
