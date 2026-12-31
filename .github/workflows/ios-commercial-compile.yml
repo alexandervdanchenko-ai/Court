@@ -1,5 +1,5 @@
-# Private review candidate. Replace the single source-commit placeholder only after independently
-# verifying the exact 21-file source tree and its one README-only root ancestor.
+# Corrective review candidate for the exact published source and previous failed workflow commit.
+# Git object history verifies the workflow-only correction without relying on webhook file arrays.
 # Intended workflow path: .github/workflows/ios-commercial-compile.yml
 # No release, upload, tests, signing, production origin, secrets or paid runners.
 # XcodeGen SHA256: official expanded_assets/2.49.1 agrees with independent cashapp/hermit-packages xcodegen.hcl.
@@ -16,6 +16,8 @@ concurrency:
   group: courtmonitor-ios-commercial-compile
   cancel-in-progress: false
 env:
+  INITIAL_WORKFLOW_COMMIT: '45c787372ed87d5aa35caa677bca9639e2c75475'
+  INITIAL_WORKFLOW_BLOB: '7587d34da5bf25e756a76e0a852f6fc6060d5d4a'
   SOURCE_COMMIT: 'e00f811450f5b6794003c81a7d53e5bdffafe37b'
   SOURCE_TREE: '5e19dec404090b7ede67fa9a292a525a868d3698'
   IOS_TREE: 'b2e875a894b693b0fbc64b5ba7667b986a196e5f'
@@ -28,7 +30,7 @@ jobs:
     runs-on: macos-26
     timeout-minutes: 20
     steps:
-      - name: Validate this push contains only the one workflow addition
+      - name: Validate the specific corrective push
         shell: bash
         run: |
           set -euo pipefail
@@ -36,44 +38,75 @@ jobs:
           import json, os, re
           from pathlib import Path
           e = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-          pin = os.environ["SOURCE_COMMIT"]
-          path = ".github/workflows/ios-commercial-compile.yml"
-          commits = e.get("commits", [])
-          assert re.fullmatch(r"[a-f0-9]{40}", pin)
-          assert e.get("before") == pin
-          assert e.get("after") == os.environ["GITHUB_SHA"]
-          assert len(commits) == 1
-          assert commits[0]["id"] == e["after"]
-          assert commits[0]["added"] == [path]
-          assert not commits[0]["modified"] and not commits[0]["removed"]
-          print("Validated single workflow addition")
+          head = os.environ["GITHUB_SHA"]
+          assert re.fullmatch(r"[a-f0-9]{40}", head)
+          assert e.get("before") == os.environ["INITIAL_WORKFLOW_COMMIT"]
+          assert e.get("after") == head
+          assert e.get("ref") == "refs/heads/review/ios-commercial-compile-20261231"
+          assert e.get("forced") is False
+          assert e.get("created") is False
+          assert e.get("deleted") is False
+          print("Validated corrective push identity")
           PY
-      - name: Checkout only reviewed exact source commit
+      - name: Checkout exact corrective event head
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
         with:
-          ref: ${{ env.SOURCE_COMMIT }}
+          ref: ${{ github.sha }}
           path: source-only
           persist-credentials: false
-          fetch-depth: 2
+          fetch-depth: 4
           submodules: false
           lfs: false
           show-progress: false
-      - name: Verify source tree, isolate exactly 21 files
+      - name: Verify exact commit chain and workflow-only changes, isolate 21 files
         shell: bash
         run: |
           set -euo pipefail
           cd "$GITHUB_WORKSPACE/source-only"
-          test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
-          test "$(git rev-parse HEAD^{tree})" = "$SOURCE_TREE"
-          test "$(git rev-parse HEAD^)" = "$ROOT_PARENT"
-          test "$(git rev-parse HEAD^^{tree})" = "$ROOT_TREE"
-          test "$(git rev-parse HEAD:ios)" = "$IOS_TREE"
-          test "$(git rev-list --parents -n 1 HEAD | wc -w | tr -d '[:space:]')" = '2'
-          test "$(git ls-tree -r --name-only HEAD | wc -l | tr -d '[:space:]')" = '21'
-          test "$(git ls-tree -r --name-only HEAD ios | wc -l | tr -d '[:space:]')" = '21'
-          test -z "$(git ls-tree -r HEAD | awk '$1 != "100644" {print "bad"}')"
+          python3 - <<'PY'
+          import os, subprocess
+          def git(*args):
+              return subprocess.check_output(["git", *args])
+          def one(*args):
+              return git(*args).decode("ascii").strip()
+          def parents(commit):
+              header = git("cat-file", "-p", commit).split(b"\n\n", 1)[0].split(b"\n")
+              return [line.split()[1].decode("ascii") for line in header if line.startswith(b"parent ")]
+          def diff(old, new):
+              return git("diff-tree", "--no-commit-id", "--name-status", "-z", "--no-renames", "-r", old, new)
+          head, initial, source, root = (os.environ[k] for k in ("GITHUB_SHA", "INITIAL_WORKFLOW_COMMIT", "SOURCE_COMMIT", "ROOT_PARENT"))
+          workflow = b".github/workflows/ios-commercial-compile.yml"
+          assert one("rev-parse", "HEAD") == head
+          assert parents(head) == [initial]
+          assert parents(initial) == [source]
+          assert parents(source) == [root]
+          assert parents(root) == []
+          assert one("rev-parse", source + "^{tree}") == os.environ["SOURCE_TREE"]
+          assert one("rev-parse", root + "^{tree}") == os.environ["ROOT_TREE"]
+          assert one("rev-parse", initial + ":" + workflow.decode("ascii")) == os.environ["INITIAL_WORKFLOW_BLOB"]
+          for commit in (head, initial, source):
+              assert one("rev-parse", commit + ":ios") == os.environ["IOS_TREE"]
+          assert diff(source, initial) == b"A\0" + workflow + b"\0"
+          assert diff(initial, head) == b"M\0" + workflow + b"\0"
+          def tree_files(commit):
+              entries = git("ls-tree", "-r", "-z", commit).split(b"\0")
+              assert entries[-1] == b""
+              paths = []
+              for item in entries[:-1]:
+                  meta, path = item.split(b"\t", 1)
+                  mode, kind, oid = meta.split()
+                  assert (mode, kind) == (b"100644", b"blob")
+                  assert len(oid) == 40
+                  paths.append(path)
+              assert len(set(paths)) == len(paths)
+              return set(paths)
+          source_paths = tree_files(source)
+          assert len(source_paths) == 21 and all(p.startswith(b"ios/") for p in source_paths)
+          assert tree_files(initial) == tree_files(head) == source_paths | {workflow}
+          print("Exact three-link chain and workflow-only addition/correction verified")
+          PY
           mkdir "$RUNNER_TEMP/ios-compile-root"
-          git archive --format=tar HEAD ios | tar -xf - -C "$RUNNER_TEMP/ios-compile-root"
+          git archive --format=tar "$SOURCE_COMMIT" ios | tar -xf - -C "$RUNNER_TEMP/ios-compile-root"
           test "$(find "$RUNNER_TEMP/ios-compile-root" -type f | wc -l | tr -d '[:space:]')" = '21'
           test -z "$(find "$RUNNER_TEMP/ios-compile-root" -type l -print)"
           test -f "$RUNNER_TEMP/ios-compile-root/ios/project.yml"
