@@ -78,7 +78,7 @@ enum PersonalCaseSpokenSummary {
                 "Прошедшая дата в снимке: " : "Дата заседания в снимке: "
             parts.append(prefix+PersonalAgenda.dateText(hearing.date))
             if hearing.hasKnownTime {
-                parts.append("Время: "+PersonalAgenda.timeText(hearing.date)+", местное время суда, часовой пояс не указан")
+                parts.append("Время: "+PersonalAgenda.timeText(hearing.date)+", время из снимка, часовой пояс не указан")
             } else {
                 parts.append("Время не указано")
             }
@@ -140,9 +140,9 @@ struct PersonalCaseList: View {
                 let d=hearing.date
                 let known=hearing.hasKnownTime
                 let past=PersonalAgenda.dayRelation(d,relativeTo:reference) == .past
-                let label=PersonalAgenda.dateText(d)+(known ? " "+PersonalAgenda.timeText(d)+" · местное время суда, пояс не указан" : " · время не указано")
+                let label=PersonalAgenda.dateText(d)+(known ? " "+PersonalAgenda.timeText(d)+" · время из снимка, часовой пояс не указан" : " · время не указано")
                 if agenda {
-                    CourtStatusLabel(icon:"clock",title:known ? PersonalAgenda.timeText(d)+" · местное время суда, пояс не указан" : "Время не указано",emphasis:known)
+                    CourtStatusLabel(icon:"clock",title:known ? PersonalAgenda.timeText(d)+" · время из снимка, часовой пояс не указан" : "Время не указано",emphasis:known)
                 } else {
                     CourtStatusLabel(icon:"calendar",title:(past ? "Прошедшая дата в снимке: " : "")+label,emphasis:!past)
                 }
@@ -186,7 +186,7 @@ struct PersonalCaseList: View {
             }
         }.padding(16).frame(maxWidth:.infinity,alignment:.leading).background(CourtDesign.surface)
         CourtSectionHeading(title:hasSearchQuery ? "Назначения в выборке" : "Назначения в снимке",detail:String(result.count))
-        Text("Периоды считаются по календарной дате Москвы, включая сегодня. Время указано по данным суда; его часовой пояс неизвестен.")
+        Text("Периоды считаются по календарной дате Москвы, включая сегодня. Время указано в полученном снимке; его часовой пояс неизвестен.")
             .font(.caption).foregroundStyle(CourtDesign.muted).padding(.horizontal,16).padding(.bottom,8)
         if result.days.isEmpty {
             CourtEmptyState(icon:"calendar",title:hasSearchQuery ? "Нет назначений по этому запросу в выбранном периоде" : "Нет назначений в выбранном периоде",
