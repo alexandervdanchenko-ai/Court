@@ -1,0 +1,139 @@
+"""Pure commercial Android release metadata coherence check (review-only).
+
+No files, artifacts, signing, key access, network, version allocation or publication.
+Inputs MUST come from independently verified packaging/signature/provenance receipts
+and a reviewed release ledger. True flags are receipt assertions, not cryptographic
+proof: this module cannot authenticate a caller or verify a signature itself.
+"""
+import re
+
+APP_ID = "ru.danchenko.courtmonitor"
+MAX_PLAY_VERSION_CODE = 2_100_000_000
+CONSISTENT_ONLY = "METADATA_CONSISTENT_ONLY"
+
+
+class MetadataError(ValueError):
+    """Fixed diagnostic codes; do not print arbitrary supplied values."""
+
+
+def need(condition, code):
+    if not condition:
+        raise MetadataError(code)
+
+
+def shape(value, keys, code):
+    need(type(value) is dict and set(value) == set(keys), code)
+
+
+def hex_value(value, length, code):
+    need(type(value) is str and re.fullmatch(r"[a-f0-9]{" + str(length) + r"}", value) is not None, code)
+
+
+def positive_int(value, code, limit=None):
+    need(type(value) is int and value > 0 and (limit is None or value <= limit), code)
+
+
+def identity(value):
+    shape(value, ("applicationId", "versionCode", "versionName", "minSdk", "targetSdk"), "IDENTITY_SHAPE")
+    need(value["applicationId"] == APP_ID, "APPLICATION_ID")
+    positive_int(value["versionCode"], "VERSION_CODE", MAX_PLAY_VERSION_CODE)
+    name = value["versionName"]
+    need(type(name) is str and 0 < len(name) <= 80 and name == name.strip()
+         and all(ord(c) >= 32 and ord(c) not in range(127, 160) for c in name),
+         "VERSION_NAME")
+    # Local commercial publication policy: avoid existing core/preview/test labels.
+    need(re.search(r"(?:^|[-_.\s])(?:core|personal|debug|test|preview|syntheticui|synthetic-ui|agenda-preview)(?:$|[-_.\s])",
+                   name, re.I) is None, "NONCOMMERCIAL_VERSION_NAME")
+    # Current commercial policy admits only the ASCII stable SemVer core.
+    # No build/prerelease suffix is authorized by this prototype. If a reviewed
+    # stable suffix is later needed, define its grammar and receipt binding first.
+    need(re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", name)
+         is not None, "VERSION_NAME_GRAMMAR")
+    need(type(value["minSdk"]) is int and value["minSdk"] == 26, "MIN_SDK_CONTRACT")
+    need(type(value["targetSdk"]) is int and value["targetSdk"] >= 36, "TARGET_SDK_CONTRACT")
+
+
+def approval(value):
+    shape(value, ("identity", "sourceCommit", "sourceTree", "distribution", "artifactKind",
+                  "artifactSha256", "artifactBytes", "appSignerSha256", "uploadSignerSha256"),
+          "APPROVAL_SHAPE")
+    identity(value["identity"])
+    hex_value(value["sourceCommit"], 40, "SOURCE_COMMIT")
+    hex_value(value["sourceTree"], 40, "SOURCE_TREE")
+    hex_value(value["artifactSha256"], 64, "ARTIFACT_SHA256")
+    positive_int(value["artifactBytes"], "ARTIFACT_BYTES")
+    hex_value(value["appSignerSha256"], 64, "APP_SIGNER")
+    if value["distribution"] == "direct":
+        need(value["artifactKind"] == "APK" and value["uploadSignerSha256"] is None, "DIRECT_APK_KIND")
+    else:
+        need(value["distribution"] == "play" and value["artifactKind"] == "AAB", "PLAY_AAB_KIND")
+        hex_value(value["uploadSignerSha256"], 64, "UPLOAD_SIGNER")
+
+
+def verified_package(value, expected):
+    shape(value, ("identity", "sourceCommit", "sourceTree", "artifactKind", "artifactSha256",
+                  "artifactBytes", "artifactSignerSha256", "signatureVerified", "debuggable"),
+          "PACKAGE_RECEIPT_SHAPE")
+    identity(value["identity"])
+    hex_value(value["sourceCommit"], 40, "PACKAGE_SOURCE_COMMIT")
+    hex_value(value["sourceTree"], 40, "PACKAGE_SOURCE_TREE")
+    hex_value(value["artifactSha256"], 64, "PACKAGE_SHA256")
+    positive_int(value["artifactBytes"], "PACKAGE_BYTES")
+    hex_value(value["artifactSignerSha256"], 64, "PACKAGE_SIGNER")
+    need(value["signatureVerified"] is True and value["debuggable"] is False, "PACKAGE_NOT_RELEASE_VERIFIED")
+    for field in ("identity", "sourceCommit", "sourceTree", "artifactKind", "artifactSha256", "artifactBytes"):
+        need(value[field] == expected[field], "PACKAGE_METADATA_MISMATCH")
+    signer = expected["appSignerSha256"] if expected["distribution"] == "direct" else expected["uploadSignerSha256"]
+    need(value["artifactSignerSha256"] == signer, "PACKAGE_SIGNER_MISMATCH")
+
+
+def reviewed_history(value, expected):
+    shape(value, ("status", "applicationId", "highestVersionCode", "appSignerSha256"), "HISTORY_SHAPE")
+    need(value["applicationId"] == APP_ID, "HISTORY_APPLICATION_ID")
+    if value["status"] == "reviewed-first-release":
+        need(value["highestVersionCode"] is None and value["appSignerSha256"] is None,
+             "FIRST_RELEASE_HISTORY_CONFLICT")
+        return
+    need(value["status"] == "reviewed-prior-release", "HISTORY_NOT_REVIEWED")
+    positive_int(value["highestVersionCode"], "HISTORY_VERSION_CODE", MAX_PLAY_VERSION_CODE)
+    hex_value(value["appSignerSha256"], 64, "HISTORY_APP_SIGNER")
+    need(expected["identity"]["versionCode"] > value["highestVersionCode"], "VERSION_NOT_MONOTONIC")
+    # No implicit rotation/rekey, even if a platform supports a reviewed migration.
+    need(expected["appSignerSha256"] == value["appSignerSha256"], "APP_SIGNER_CHANGED")
+
+
+def verified_delivery(value, expected):
+    shape(value, ("identity", "artifactKind", "bundleSha256", "apkSha256", "apkBytes",
+                  "appSignerSha256", "signatureVerified", "debuggable"), "PLAY_DELIVERY_RECEIPT")
+    identity(value["identity"])
+    hex_value(value["bundleSha256"], 64, "PLAY_BUNDLE_SHA")
+    hex_value(value["apkSha256"], 64, "PLAY_APK_SHA")
+    positive_int(value["apkBytes"], "PLAY_APK_BYTES")
+    hex_value(value["appSignerSha256"], 64, "PLAY_APP_SIGNER")
+    need(value["signatureVerified"] is True and value["debuggable"] is False
+         and value["artifactKind"] == "APK", "PLAY_DELIVERY_NOT_VERIFIED")
+    need(value["identity"] == expected["identity"] and value["bundleSha256"] == expected["artifactSha256"],
+         "PLAY_DELIVERY_METADATA_MISMATCH")
+    need(value["appSignerSha256"] == expected["appSignerSha256"], "PLAY_DELIVERY_SIGNER_MISMATCH")
+
+
+def validate(approved, packaged, release_receipt, history, play_delivery=None):
+    """Check metadata consistency only; not a publish/sign/authority/install gate.
+
+    A Play bundle is not an installable APK. Final distribution acceptance needs
+    a separately verified delivered APK receipt from the identified bundle.
+    Additional split/device acceptance, signature/manifest verification, source
+    attestation, authority, legal and product gates remain outside this helper.
+    """
+    approval(approved)
+    shape(release_receipt, ("metadata", "signatureVerified"), "RELEASE_RECEIPT_SHAPE")
+    need(release_receipt["signatureVerified"] is True, "RELEASE_MANIFEST_NOT_VERIFIED")
+    approval(release_receipt["metadata"])
+    need(release_receipt["metadata"] == approved, "RELEASE_MANIFEST_MISMATCH")
+    reviewed_history(history, approved)
+    verified_package(packaged, approved)
+    if approved["distribution"] == "play":
+        verified_delivery(play_delivery, approved)
+    else:
+        need(play_delivery is None, "UNEXPECTED_PLAY_DELIVERY")
+    return CONSISTENT_ONLY

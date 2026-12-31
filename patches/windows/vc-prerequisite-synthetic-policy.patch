@@ -1,0 +1,149 @@
+diff --git a/tools/packaging/vc_prerequisite_policy.py b/tools/packaging/vc_prerequisite_policy.py
+new file mode 100644
+index 0000000..760d9fc
+--- /dev/null
++++ b/tools/packaging/vc_prerequisite_policy.py
+@@ -0,0 +1,60 @@
++"""Nonshipping synthetic model of the reviewed Inno VC prerequisite.
++
++This policy evaluates supplied metadata only; it performs no registry or file
++access and never authorizes actual installation. It is not a loader, signature,
++architecture inspection, or native installer acceptance test.
++"""
++from __future__ import annotations
++
++from dataclasses import dataclass
++import re
++from typing import Mapping
++
++REVIEWED_INSTALLER_SHA256 = "99f3e5a8879271e8704609c1011094dc0f5a8255333b08c518f22269ddb6cc76"
++FLOOR = (14, 51, 36247, 0)
++DLLS = frozenset(("msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll",
++                  "vcruntime140.dll", "vcruntime140_1.dll"))
++MICROSOFT_URL = "https://aka.ms/vc14/vc_redist.x64.exe"
++
++
++@dataclass(frozen=True)
++class Decision:
++    status: str
++    help_url: str | None = None
++    actions: tuple[str, ...] = ()  # Never requests downloads, writes, or elevation.
++
++
++def parse_version(text: object, *, registry: bool = False) -> tuple[int, ...] | None:
++    if type(text) is not str or not 7 <= len(text) <= 24:
++        return None
++    if registry and text[:1] in ("v", "V"):
++        text = text[1:]
++    if not re.fullmatch(r"[0-9]+(?:[.][0-9]+){3}", text):
++        return None
++    parts = tuple(map(int, text.split(".")))
++    if parts[0] != 14 or any(part > 65535 for part in parts):
++        return None
++    return parts
++
++
++def evaluate(*, host_arch: object, install_mode_64bit: object,
++             blank_initial_layout: object, installed_flag: object,
++             registry_version: object, native_dll_versions: Mapping[str, object]) -> Decision:
++    """Existing layout refusal takes precedence, then fail-closed x64 VC check."""
++    if blank_initial_layout is not True:
++        return Decision("REFUSE_EXISTING_OR_UNKNOWN_LAYOUT")
++    if host_arch != "AMD64" or install_mode_64bit is not True:
++        return Decision("REFUSE_ARCHITECTURE")
++    missing = Decision("REFUSE_RUNTIME", MICROSOFT_URL)
++    if type(installed_flag) is not int or installed_flag != 1:
++        return missing
++    actual = parse_version(registry_version, registry=True)
++    if actual is None or actual < FLOOR:
++        return missing
++    if set(native_dll_versions) != DLLS:
++        return missing
++    for name in DLLS:
++        actual = parse_version(native_dll_versions[name])
++        if actual is None or actual < FLOOR:
++            return missing
++    return Decision("METADATA_ONLY_NATIVE_ACCEPTANCE_REQUIRED")
+diff --git a/tests/test_vc_prerequisite_policy.py b/tests/test_vc_prerequisite_policy.py
+new file mode 100644
+index 0000000..eac8b98
+--- /dev/null
++++ b/tests/test_vc_prerequisite_policy.py
+@@ -0,0 +1,77 @@
++import unittest
++from tools.packaging.vc_prerequisite_policy import DLLS, MICROSOFT_URL, evaluate, parse_version
++
++
++class PrerequisitePolicyTests(unittest.TestCase):
++    def run_case(self, **overrides):
++        arguments = dict(host_arch="AMD64", install_mode_64bit=True,
++                         blank_initial_layout=True, installed_flag=1,
++                         registry_version="v14.51.36247.0",
++                         native_dll_versions=dict.fromkeys(DLLS, "14.51.36247.0"))
++        arguments.update(overrides)
++        result = evaluate(**arguments)
++        self.assertEqual(result.actions, ())
++        return result
++
++    def assert_runtime_refusal(self, **overrides):
++        result = self.run_case(**overrides)
++        self.assertEqual(result.status, "REFUSE_RUNTIME")
++        self.assertEqual(result.help_url, MICROSOFT_URL)
++
++    def test_exact_floor(self):
++        self.assertEqual(self.run_case().status, "METADATA_ONLY_NATIVE_ACCEPTANCE_REQUIRED")
++
++    def test_newer_no_update_or_downgrade_action(self):
++        result = self.run_case(registry_version="14.52.37025.0",
++                               native_dll_versions=dict.fromkeys(DLLS, "14.52.37025.0"))
++        self.assertEqual(result.status, "METADATA_ONLY_NATIVE_ACCEPTANCE_REQUIRED")
++
++    def test_old_registry(self):
++        self.assert_runtime_refusal(registry_version="14.50.35719.0")
++
++    def test_registry_missing(self):
++        self.assert_runtime_refusal(registry_version=None)
++
++    def test_not_installed(self):
++        for flag in (None, 0, True, "1"):
++            with self.subTest(flag=flag): self.assert_runtime_refusal(installed_flag=flag)
++
++    def test_missing_dll(self):
++        values = dict.fromkeys(DLLS, "14.52.37025.0")
++        values.pop("vcruntime140_1.dll")
++        self.assert_runtime_refusal(native_dll_versions=values)
++
++    def test_one_old_dll_even_new_registry(self):
++        values = dict.fromkeys(DLLS, "14.52.37025.0")
++        values["msvcp140_2.dll"] = "14.51.36246.65535"
++        self.assert_runtime_refusal(registry_version="14.52.37025.0", native_dll_versions=values)
++
++    def test_missing_version_metadata(self):
++        values = dict.fromkeys(DLLS, "14.52.37025.0")
++        values["msvcp140.dll"] = None
++        self.assert_runtime_refusal(native_dll_versions=values)
++
++    def test_wrong_family(self):
++        self.assert_runtime_refusal(registry_version="15.0.0.0")
++
++    def test_non_x64_or_wrong_mode(self):
++        for args in ({"host_arch": "x86"}, {"host_arch": "ARM64"}, {"install_mode_64bit": False}):
++            with self.subTest(args=args):
++                self.assertEqual(self.run_case(**args).status, "REFUSE_ARCHITECTURE")
++
++    def test_existing_or_unknown_layout_precedence(self):
++        for value in (False, None):
++            result = self.run_case(blank_initial_layout=value, installed_flag=0, host_arch="x86")
++            self.assertEqual(result.status, "REFUSE_EXISTING_OR_UNKNOWN_LAYOUT")
++            self.assertIsNone(result.help_url)
++
++    def test_malformed_and_overflow(self):
++        for value in ("14.51.36247", "14.51.36247.0 ", "+14.51.36247.0", "14.51.65536.0",
++                      "14.51.36247.4294967296", "14.51.36247.0.0", "１４.51.36247.0"):
++            with self.subTest(value=value): self.assertIsNone(parse_version(value, registry=True))
++        self.assertIsNone(parse_version("v14.51.36247.0"))
++        self.assertEqual(parse_version("V14.51.36247.0", registry=True), (14, 51, 36247, 0))
++
++
++if __name__ == "__main__":
++    unittest.main()

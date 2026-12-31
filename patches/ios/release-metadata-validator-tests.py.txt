@@ -1,0 +1,74 @@
+import unittest
+from dataclasses import replace
+from ios_release_metadata import *
+
+class MetadataTests(unittest.TestCase):
+    def setUp(self):
+        # Entirely synthetic team, prior history and artifact digests.
+        self.identity = Identity(BASE_SOURCE, "a"*64, BUNDLE, TARGET, "1.0.0", "7")
+        self.review = Review(self.identity, "SYNTH00001", "Developer", True,
+                             "SYNTH00001", BUNDLE, "b"*64, (("1.0.0","6"),))
+        self.actual = ArtifactDeclaration(self.identity, "SYNTH00001", "signed-declared", "testflight")
+    def check_reject(self, review=None, actual=None, issue=None):
+        output = classify(review or self.review, actual or self.actual)
+        self.assertEqual(output.code, "REJECT_DECLARATION")
+        self.assertFalse(output.release_authorized)
+        if issue: self.assertIn(issue, output.issues)
+    def with_identity(self, **kw):
+        ident = replace(self.identity, **kw)
+        return replace(self.review, expected=ident), replace(self.actual, identity=ident)
+    def test_coherent_is_still_hold(self):
+        verdict=classify(self.review,self.actual)
+        self.assertEqual(verdict.code,"METADATA_COHERENT_RELEASE_HOLD")
+        self.assertFalse(verdict.release_authorized)
+    def test_marketing_format(self):
+        for bad in ("1", "1.0", "1.0.0.1", "1.0.a", "01.0.0", "1.-1.0", "1.0.0-beta", "١.٠.٠"):
+            r,a=self.with_identity(marketing=bad);self.check_reject(r,a,"invalid-marketing-version")
+    def test_build_format(self):
+        for bad in ("", "0", "0.0.0", "7.0.0.1", "07", "7a", "7.-1", "٧"):
+            r,a=self.with_identity(build=bad);self.check_reject(r,a,"invalid-build-version")
+    def test_equal_and_lower_history(self):
+        for bad in ("6","6.0","6.0.0","5"):
+            r,a=self.with_identity(build=bad);self.check_reject(r,a,"build-not-above-reviewed-history")
+    def test_marketing_lower_history(self):
+        r=replace(self.review, previous=(("2.0.0","5"),))
+        self.check_reject(r,issue="marketing-below-reviewed-history")
+    def test_no_reset_new_version(self):
+        r,a=self.with_identity(marketing="2.0.0",build="6")
+        self.check_reject(r,a,"build-not-above-reviewed-history")
+    def test_wrong_bundle_and_target(self):
+        r,a=self.with_identity(bundle="ru.danchenko.courtmonitor");self.check_reject(r,a,"wrong-bundle")
+        r,a=self.with_identity(target="CourtMobile");self.check_reject(r,a,"wrong-target")
+    def test_mismatch_exact_declared_identity(self):
+        for field,value in (("source","c"*40),("artifact_sha256","c"*64),("marketing","2.0.0"),("build","7.0")):
+            self.check_reject(actual=replace(self.actual,identity=replace(self.identity,**{field:value})),issue="mismatch-"+field)
+    def test_invalid_source_digest(self):
+        r,a=self.with_identity(source="unknown");self.check_reject(r,a,"invalid-source")
+        r,a=self.with_identity(artifact_sha256="unknown");self.check_reject(r,a,"invalid-artifact-digest")
+    def test_team_role(self):
+        self.check_reject(actual=replace(self.actual,team_id="SYNTH00002"),issue="mismatch-team")
+        self.check_reject(replace(self.review,role="Viewer"),issue="unaccepted-role-declaration")
+    def test_history_required(self):
+        self.check_reject(replace(self.review,history_reviewed=False),issue="history-not-reviewed")
+        self.check_reject(replace(self.review,history_digest="unknown"),issue="invalid-history-digest")
+        self.check_reject(replace(self.review,history_bundle="other.bundle"),issue="history-identity-mismatch")
+    def test_history_invalid_or_duplicate_normalized(self):
+        self.check_reject(replace(self.review,previous=(("1.0.0","6"),("1.0.0","6.0"))),issue="duplicate-history-entry")
+        self.check_reject(replace(self.review,previous=(("x","6"),)),issue="invalid-history-or-version")
+    def test_unsigned_baseline_compile_only(self):
+        r,a=self.with_identity(build=BASE_BUILD)
+        a=replace(a,signing="unsigned",requested_route="compile-only",team_id=None)
+        self.assertEqual(classify(r,a).code,"UNSIGNED_COMPILE_ONLY")
+        for route in ROUTES:
+            self.check_reject(r,replace(a,requested_route=route),"unsigned-not-installable")
+    def test_unsigned_other_source_not_baseline(self):
+        r,a=self.with_identity(source="c"*40,build=BASE_BUILD)
+        self.check_reject(r,replace(a,signing="unsigned",requested_route="compile-only",team_id=None),"unsigned-baseline-identity-mismatch")
+    def test_unknown_signing_or_route(self):
+        self.check_reject(actual=replace(self.actual,signing="unknown"),issue="invalid-signing-declaration")
+        self.check_reject(actual=replace(self.actual,requested_route="public-ipa"),issue="invalid-distribution-route")
+    def test_baseline_even_if_reviewed_empty(self):
+        r,a=self.with_identity(build=BASE_BUILD)
+        self.check_reject(replace(r,previous=()),a,"build-not-above-compile-baseline")
+
+if __name__=="__main__": unittest.main()

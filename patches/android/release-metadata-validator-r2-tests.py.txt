@@ -1,0 +1,145 @@
+"""Synthetic metadata only; no real release reservation, keys, artifacts or account."""
+import copy
+import unittest
+from android_release_metadata_validator import MetadataError, validate, CONSISTENT_ONLY
+
+# Arbitrary synthetic integers and fake fingerprints, never a real release proposal.
+APP = "ru.danchenko.courtmonitor"
+CERT = "a" * 64
+UPLOAD = "b" * 64
+
+
+def candidate(channel="direct", number=101):
+    identity = dict(applicationId=APP, versionCode=number, versionName="9.8.7", minSdk=26, targetSdk=36)
+    direct = channel == "direct"
+    expected = dict(identity=identity, sourceCommit="c"*40, sourceTree="d"*40, distribution=channel,
+                    artifactKind="APK" if direct else "AAB", artifactSha256="e"*64, artifactBytes=9999,
+                    appSignerSha256=CERT, uploadSignerSha256=None if direct else UPLOAD)
+    package = {k:copy.deepcopy(expected[k]) for k in ("identity","sourceCommit","sourceTree","artifactKind",
+                                                        "artifactSha256","artifactBytes")}
+    package.update(artifactSignerSha256=CERT if direct else UPLOAD, signatureVerified=True, debuggable=False)
+    receipt = dict(metadata=copy.deepcopy(expected), signatureVerified=True)
+    history = dict(status="reviewed-prior-release", applicationId=APP, highestVersionCode=100, appSignerSha256=CERT)
+    delivered = None if direct else dict(identity=copy.deepcopy(identity), artifactKind="APK", bundleSha256="e"*64,
+        apkSha256="f"*64, apkBytes=8888, appSignerSha256=CERT, signatureVerified=True, debuggable=False)
+    return [expected,package,receipt,history,delivered]
+
+
+class VersionMetadataTests(unittest.TestCase):
+    def assert_rejected(self, data, code):
+        with self.assertRaisesRegex(MetadataError, "^"+code+"$"):
+            validate(*data)
+
+    def test_direct_newer_same_signer(self):
+        self.assertEqual(validate(*candidate()), CONSISTENT_ONLY)
+
+    def test_explicit_reviewed_first_release(self):
+        data=candidate()
+        data[3]=dict(status="reviewed-first-release",applicationId=APP,highestVersionCode=None,appSignerSha256=None)
+        self.assertEqual(validate(*data), CONSISTENT_ONLY)
+        data[3]["highestVersionCode"]=1
+        self.assert_rejected(data,"FIRST_RELEASE_HISTORY_CONFLICT")
+
+    def test_unknown_history_never_assumes_first(self):
+        data=candidate()
+        data[3]["status"]="unknown"
+        self.assert_rejected(data,"HISTORY_NOT_REVIEWED")
+
+    def test_equal_or_lower_code_is_rejected(self):
+        for number in (100,99):
+            self.assert_rejected(candidate(number=number),"VERSION_NOT_MONOTONIC")
+
+    def test_code_bounds_and_types(self):
+        for number in (True,0,-1,2_100_000_001):
+            self.assert_rejected(candidate(number=number),"VERSION_CODE")
+
+    def test_current_core_placeholder_is_not_commercial(self):
+        data=candidate(number=1)
+        data[0]["identity"]["versionName"]="0.1.0-core"
+        self.assert_rejected(data,"NONCOMMERCIAL_VERSION_NAME")
+
+    def with_version_name(self, name):
+        data=candidate()
+        for identity in (data[0]["identity"], data[1]["identity"],
+                         data[2]["metadata"]["identity"]):
+            identity["versionName"]=name
+        return data
+
+    def test_stable_ascii_semver_core(self):
+        for name in ("0.0.0", "1.2.3", "10.20.300"):
+            with self.subTest(name=name):
+                self.assertEqual(validate(*self.with_version_name(name)), CONSISTENT_ONLY)
+
+    def test_malformed_numeric_and_suffixes_are_refused(self):
+        for name in ("1", "1.2", "1.2.3.4", "01.2.3", "1.02.3", "1.2.03",
+                     "1..3", "1.2.-3", "v1.2.3", "1.2.3-rc1", "1.2.3+build",
+                     "1.2.3-b42", "1.2.3test", "1.2.3-Preview", "1.2.3-core"):
+            with self.subTest(name=name):
+                code = "NONCOMMERCIAL_VERSION_NAME" if name in ("1.2.3-Preview", "1.2.3-core") else "VERSION_NAME_GRAMMAR"
+                self.assert_rejected(self.with_version_name(name),code)
+
+    def test_unicode_confusable_bidi_and_control_names_are_refused(self):
+        for name in ("１.2.3", "١.2.3", "1．2.3", "1.2.3\u202e", "1.2.3\u200b",
+                     "1.2.3\u2066", "1.2.3\u00a0", "1.\u00002.3", "1.2.3\n"):
+            with self.subTest(name=repr(name)):
+                code = "VERSION_NAME" if name in ("1.2.3\u00a0", "1.\u00002.3", "1.2.3\n") else "VERSION_NAME_GRAMMAR"
+                self.assert_rejected(self.with_version_name(name),code)
+
+    def test_name_type_length_and_surrounding_spaces_are_refused(self):
+        for name in (True, 123, None, "", " 1.2.3", "1.2.3 ", "1"*80+".2.3"):
+            self.assert_rejected(self.with_version_name(name),"VERSION_NAME")
+
+    def test_personal_or_synthetic_package_not_commercial(self):
+        for suffix in (".personal",".syntheticui",".agendapreview"):
+            data=candidate();data[0]["identity"]["applicationId"]=APP+suffix
+            self.assert_rejected(data,"APPLICATION_ID")
+
+    def test_packaged_version_or_digest_mismatch(self):
+        for field,value in (("artifactSha256","a"*64),("artifactBytes",9998),("sourceTree","f"*40)):
+            data=candidate();data[1][field]=value
+            self.assert_rejected(data,"PACKAGE_METADATA_MISMATCH")
+        data=candidate();data[1]["identity"]["versionCode"]=102
+        self.assert_rejected(data,"PACKAGE_METADATA_MISMATCH")
+
+    def test_manifest_mismatch_or_unverified(self):
+        data=candidate();data[2]["metadata"]["identity"]["versionName"]="9.8.8"
+        self.assert_rejected(data,"RELEASE_MANIFEST_MISMATCH")
+        data=candidate();data[2]["signatureVerified"]=False
+        self.assert_rejected(data,"RELEASE_MANIFEST_NOT_VERIFIED")
+
+    def test_prior_signer_change_or_wrong_package_signer(self):
+        data=candidate();data[3]["appSignerSha256"]="c"*64
+        self.assert_rejected(data,"APP_SIGNER_CHANGED")
+        data=candidate();data[1]["artifactSignerSha256"]="c"*64
+        self.assert_rejected(data,"PACKAGE_SIGNER_MISMATCH")
+
+    def test_debug_or_unverified_package_rejected(self):
+        for field,value in (("debuggable",True),("signatureVerified",False)):
+            data=candidate();data[1][field]=value
+            self.assert_rejected(data,"PACKAGE_NOT_RELEASE_VERIFIED")
+
+    def test_min_target_contract(self):
+        for field,value,code in (("minSdk",27,"MIN_SDK_CONTRACT"),("targetSdk",35,"TARGET_SDK_CONTRACT")):
+            data=candidate();data[0]["identity"][field]=value
+            self.assert_rejected(data,code)
+
+    def test_play_upload_and_delivered_signer_distinct(self):
+        data=candidate("play")
+        self.assertEqual(validate(*data),CONSISTENT_ONLY)
+        data[1]["artifactSignerSha256"]=CERT
+        self.assert_rejected(data,"PACKAGE_SIGNER_MISMATCH")
+
+    def test_play_bundle_is_not_delivered_apk(self):
+        data=candidate("play");data[4]=None
+        self.assert_rejected(data,"PLAY_DELIVERY_RECEIPT")
+
+    def test_play_delivery_wrong_signer_identity_or_bundle(self):
+        for field,value,code in (("appSignerSha256",UPLOAD,"PLAY_DELIVERY_SIGNER_MISMATCH"),
+                                  ("bundleSha256","c"*64,"PLAY_DELIVERY_METADATA_MISMATCH")):
+            data=candidate("play");data[4][field]=value;self.assert_rejected(data,code)
+        data=candidate("play");data[4]["identity"]["versionCode"]=102
+        self.assert_rejected(data,"PLAY_DELIVERY_METADATA_MISMATCH")
+
+
+if __name__ == "__main__":
+    unittest.main()

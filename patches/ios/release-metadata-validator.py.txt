@@ -1,0 +1,122 @@
+"""Pure metadata coherence checks; no signature, provisioning, or authorization verification.
+
+Inputs are declarations supplied by an authorized independent reviewer, never keys.
+Does not read files, contact Apple, allocate a number, authorize install, sign or upload.
+The only successful release classification remains METADATA_COHERENT_RELEASE_HOLD.
+"""
+from dataclasses import dataclass
+import re
+
+BUNDLE = "ru.danchenko.courtmonitor.personal"
+TARGET = "CourtMobileCommercial"
+BASE_SOURCE = "0c49349f5ad86001bcff1f6d6acc76a5c869f92c"
+BASE_MARKETING = "1.0.0"
+BASE_BUILD = "1"
+ROLES = frozenset({"Account Holder", "Admin", "App Manager", "Developer"})
+ROUTES = frozenset({"registered-device", "testflight", "app-store"})
+
+@dataclass(frozen=True)
+class Identity:
+    source: str
+    artifact_sha256: str
+    bundle: str
+    target: str
+    marketing: str
+    build: str
+
+@dataclass(frozen=True)
+class Review:
+    expected: Identity
+    team_id: str
+    role: str
+    history_reviewed: bool
+    history_team_id: str
+    history_bundle: str
+    history_digest: str
+    previous: tuple[tuple[str, str], ...]
+
+@dataclass(frozen=True)
+class ArtifactDeclaration:
+    identity: Identity
+    team_id: str | None
+    signing: str  # unsigned or signed-declared; not a cryptographic assertion
+    requested_route: str
+
+@dataclass(frozen=True)
+class Verdict:
+    code: str
+    issues: tuple[str, ...]
+    release_authorized: bool = False
+
+def _hex(value, n):
+    return isinstance(value, str) and re.fullmatch(r"[a-f0-9]{%d}" % n, value) is not None
+
+def _version(value, *, build=False):
+    # Project-local canonical notation excludes aliases, very long components,
+    # suffixes, and all-zero build strings. Apple allows 1-3 build components.
+    if not isinstance(value, str) or not re.fullmatch(
+        r"(?:0|[1-9][0-9]{0,8})(?:[.](?:0|[1-9][0-9]{0,8})){%s}" % ("0,2" if build else "2"),
+        value):
+        raise ValueError("version-format")
+    parts = tuple(map(int, value.split(".")))
+    parts += (0,) * (3 - len(parts))
+    if build and parts == (0, 0, 0):
+        raise ValueError("zero-build")
+    return parts
+
+def _identity_errors(identity):
+    issues = []
+    if not _hex(identity.source, 40): issues.append("invalid-source")
+    if not _hex(identity.artifact_sha256, 64): issues.append("invalid-artifact-digest")
+    if identity.bundle != BUNDLE: issues.append("wrong-bundle")
+    if identity.target != TARGET: issues.append("wrong-target")
+    try: _version(identity.marketing)
+    except ValueError: issues.append("invalid-marketing-version")
+    try: _version(identity.build, build=True)
+    except ValueError: issues.append("invalid-build-version")
+    return issues
+
+def classify(review: Review, artifact: ArtifactDeclaration) -> Verdict:
+    """Compare exact independently reviewed declarations; never return READY."""
+    expected, actual = review.expected, artifact.identity
+    issues = _identity_errors(expected) + _identity_errors(actual)
+    for field in ("source", "artifact_sha256", "bundle", "target", "marketing", "build"):
+        if getattr(expected, field) != getattr(actual, field):
+            issues.append("mismatch-" + field)
+    if artifact.signing == "unsigned":
+        if artifact.requested_route != "compile-only" or artifact.team_id is not None:
+            issues.append("unsigned-not-installable")
+        if expected.source != BASE_SOURCE or expected.marketing != BASE_MARKETING or expected.build != BASE_BUILD:
+            issues.append("unsigned-baseline-identity-mismatch")
+        return Verdict("REJECT_DECLARATION" if issues else "UNSIGNED_COMPILE_ONLY", tuple(dict.fromkeys(issues)))
+    if artifact.signing != "signed-declared":
+        issues.append("invalid-signing-declaration")
+    if artifact.requested_route not in ROUTES:
+        issues.append("invalid-distribution-route")
+    team = review.team_id
+    if not isinstance(team, str) or not re.fullmatch(r"[A-Z0-9]{10}", team):
+        issues.append("invalid-reviewed-team")
+    if artifact.team_id != team:
+        issues.append("mismatch-team")
+    if review.role not in ROLES:
+        issues.append("unaccepted-role-declaration")
+    if review.history_reviewed is not True:
+        issues.append("history-not-reviewed")
+    if review.history_team_id != team or review.history_bundle != BUNDLE:
+        issues.append("history-identity-mismatch")
+    if not _hex(review.history_digest, 64):
+        issues.append("invalid-history-digest")
+    try:
+        version = _version(actual.marketing)
+        build = _version(actual.build, build=True)
+        history = [(_version(v), _version(b, build=True)) for (v, b) in review.previous]
+        if len(set(history)) != len(history): issues.append("duplicate-history-entry")
+        if version < _version(BASE_MARKETING): issues.append("marketing-below-reviewed-baseline")
+        if build <= _version(BASE_BUILD, build=True): issues.append("build-not-above-compile-baseline")
+        if any(version < v for v, _ in history): issues.append("marketing-below-reviewed-history")
+        # Intentionally conservative project policy: global monotonically increasing
+        # normalized build numbers even across marketing versions, not an Apple rule.
+        if any(build <= b for _, b in history): issues.append("build-not-above-reviewed-history")
+    except (ValueError, TypeError):
+        issues.append("invalid-history-or-version")
+    return Verdict("REJECT_DECLARATION" if issues else "METADATA_COHERENT_RELEASE_HOLD", tuple(dict.fromkeys(issues)))

@@ -142,6 +142,31 @@
       "path": "patches/ios/truthful-copy-synthetic-test.swift.txt",
       "bytes": 1557,
       "sha256": "319607f30f65a3bbaf2e5aeebd5be15a4f76b39d87814897d2004d5e041323ad"
+    },
+    {
+      "path": "patches/android/release-metadata-validator-r2.py.txt",
+      "bytes": 7311,
+      "sha256": "78a66828364f4f3c8700e092020686dfbcb53f89610f6fb357bf4f028745de3f"
+    },
+    {
+      "path": "patches/android/release-metadata-validator-r2-tests.py.txt",
+      "bytes": 7477,
+      "sha256": "6490602d40efbe925682899786511caee10e44eedc44f64af9d7188119d04e79"
+    },
+    {
+      "path": "patches/ios/release-metadata-validator.py.txt",
+      "bytes": 5509,
+      "sha256": "f50f0e24bab02d86b1c961b5d69d4f3a52e9e3500c51051a65205ede4d034d6e"
+    },
+    {
+      "path": "patches/ios/release-metadata-validator-tests.py.txt",
+      "bytes": 4997,
+      "sha256": "33df3b6719a1aef8b85d3f2f0b3442edc25f685d7d9017cb31d85a01d68e0f2e"
+    },
+    {
+      "path": "patches/windows/vc-prerequisite-synthetic-policy.patch",
+      "bytes": 6467,
+      "sha256": "a3a9b6b0fa25e7e68461e90e56e021ee99b8cd2ebb0fd7e633d613e57bfe1fea"
     }
   ],
   "checks": {
@@ -177,6 +202,20 @@
       "ios_truthful_copy_unsigned_compile": "Unsigned iOS commercial scheme compile only; archived pure localized-copy test is not a native UI or device proof.",
       "macos_synthetic_qt_bundle": "Synthetic native Qt bundle build and smoke only; not a commercial application or installer.",
       "macos_responsive_component": "Isolated two-wheel offscreen native component tests only; not commercial Darwin startup acceptance."
+    },
+    "local_synthetic_metadata_only": {
+      "android_release_metadata_r2": {
+        "test_methods_passed": 19,
+        "scope": "Pure metadata consistency only; not a signer, verified artifact, allocation/history or production release."
+      },
+      "ios_release_metadata": {
+        "test_methods_passed": 16,
+        "scope": "Pure declaration coherence only; no signed IPA, provisioning, allocation, history verification or distribution authority; every result remains nonauthorizing."
+      },
+      "windows_vc_prerequisite": {
+        "test_methods_passed": 12,
+        "scope": "Nonshipping synthetic metadata only; no registry, DLL loader, installer ordering, runtime installation or actual Windows acceptance."
+      }
     }
   }
 }
