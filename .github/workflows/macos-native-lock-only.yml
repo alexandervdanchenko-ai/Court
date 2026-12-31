@@ -1,0 +1,183 @@
+# R2: exact previous hosted image and its cached nonshipping fixture runtime only.
+# Native same-process QLockFile hygiene only; no application, IPC or startup admission.
+name: macOS native lock-only fixture
+'on':
+  push:
+    branches: ['review/macos-native-lock-only-r2-20261231']
+    paths: ['.github/workflows/macos-native-lock-only.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'alexandervdanchenko-ai/Court' && github.event_name == 'push' && github.ref == 'refs/heads/review/macos-native-lock-only-r2-20261231' && github.event.created == false && github.event.deleted == false && github.event.forced == false
+    runs-on: macos-15
+    timeout-minutes: 12
+    env:
+      CM_SOURCE_COMMIT: 'bc34f559fa714041c547dcfc280b58dc9fbd4f47'
+    steps:
+      - name: Checkout exact event
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify isolated source and dependency pins
+        shell: bash
+        run: |
+          set -euo pipefail
+          /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin GITHUB_ACTIONS=true \
+            GITHUB_SHA="$GITHUB_SHA" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" \
+            GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" GITHUB_EVENT_PATH="$GITHUB_EVENT_PATH" GITHUB_REF="$GITHUB_REF" \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" RUNNER_TEMP="$RUNNER_TEMP" RUNNER_TOOL_CACHE="$RUNNER_TOOL_CACHE" ImageVersion="${ImageVersion:-}" \
+            CM_SOURCE_COMMIT="$CM_SOURCE_COMMIT" \
+            /bin/bash --noprofile --norc -s <<'SH'
+          set -euo pipefail
+          trap 'echo "HOLD: isolated lock fixture refused"' ERR
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$(/usr/bin/uname -s)" == Darwin && "$(/usr/bin/uname -m)" == arm64 ]]
+          [[ "${ImageVersion:-}" == 20261215.0602.1 ]] || { echo "HOLD: exact admitted image version unavailable"; exit 1; }
+          [[ "$RUNNER_TEMP" == /* && -d "$RUNNER_TEMP" && ! -L "$RUNNER_TEMP" ]]
+          [[ "$RUNNER_TOOL_CACHE" == /* && -d "$RUNNER_TOOL_CACHE" && ! -L "$RUNNER_TOOL_CACHE" ]]
+          # No setup-python download: exact previously approved framework and cache only.
+          # If the runner no longer has it, fail closed without acquiring another runtime.
+          py="$RUNNER_TOOL_CACHE/Python/3.12.10/arm64/bin/python3"
+          [[ -e "$py" && -x "$py" ]] || { echo "HOLD: exact cached fixture interpreter unavailable"; exit 1; }
+          "$py" -I -B -S - <<'PY'
+          import hashlib, json, os, pathlib, re, stat, subprocess, sys
+          def require(ok):
+              if not ok:
+                  raise ValueError("fixture refused")
+          def git(*args):
+              return subprocess.check_output(['/usr/bin/git',*args],stderr=subprocess.DEVNULL)
+          def one(*args):
+              return git(*args).decode('ascii').strip()
+          def parents(commit):
+              return [row[7:].decode('ascii') for row in git('cat-file','-p',commit).split(b'\n\n',1)[0].splitlines() if row.startswith(b'parent ')]
+          def files(commit):
+              result={}
+              for item in git('ls-tree','-r','-z','--full-tree',commit).split(b'\0'):
+                  if not item:
+                      continue
+                  info,path=item.split(b'\t',1)
+                  mode,kind,oid=info.decode('ascii').split()
+                  path=path.decode('ascii')
+                  require(mode=='100644' and kind=='blob' and path not in result and re.fullmatch(r'[a-f0-9]{40}',oid))
+                  result[path]=oid
+              return result
+          root='edaac761ab9155cc6e4d33ee49d4e087703fe1dc'
+          root_tree='7c1be4ca49ffc3511f6ab436260fc399a5c1cc66'
+          source_tree='0da6600794b9d1921e1ee49e2cd80990a50fc9b7'
+          expected_ref='refs/heads/review/macos-native-lock-only-r2-20261231'
+          workflow='.github/workflows/macos-native-lock-only.yml'
+          fixture='tests/test_macos_native_lock_only_fixture.py'
+          pin='1bd25960759bde87446f8c8bee68fb67390953ef'
+          try:
+              require(sys.platform=='darwin' and os.uname().machine=='arm64' and sys.version_info[:3]==(3,12,10))
+              require(os.getuid()==os.geteuid() and os.getuid()!=0)
+              version=tuple(map(int,subprocess.check_output(['/usr/bin/sw_vers','-productVersion'],stderr=subprocess.DEVNULL).decode('ascii').strip().split('.')))
+              require(version>=(14,4))
+              cache=pathlib.Path(os.environ['RUNNER_TOOL_CACHE'])/'Python/3.12.10/arm64'
+              framework=pathlib.Path('/Library/Frameworks/Python.framework/Versions/3.12')
+              require(cache.is_dir() and cache.resolve(strict=True)==cache and framework.is_dir() and framework.resolve(strict=True)==framework)
+              for basename in ('bin','include','share','lib'):
+                  link=cache/basename
+                  require(link.is_symlink() and link.readlink()==framework/basename and link.resolve(strict=True)==framework/basename)
+              approved=(framework/'bin/python3.12').resolve(strict=True)
+              require(approved.is_file() and approved.is_relative_to(framework) and pathlib.Path(sys.executable).resolve(strict=True)==approved)
+              base=pathlib.Path(sys.base_prefix).resolve(strict=True)
+              require(base in (framework,cache) and pathlib.Path(sys.prefix).resolve(strict=True)==base and pathlib.Path(sys.base_exec_prefix).resolve(strict=True)==base)
+              require(os.environ['RUNNER_ENVIRONMENT']=='github-hosted' and os.environ['GITHUB_ACTIONS']=='true' and os.environ['ImageVersion']=='20261215.0602.1')
+              require(os.environ['GITHUB_EVENT_NAME']=='push' and os.environ['GITHUB_REPOSITORY']=='alexandervdanchenko-ai/Court' and os.environ['GITHUB_REF']==expected_ref)
+              source=os.environ['CM_SOURCE_COMMIT'];head=os.environ['GITHUB_SHA']
+              require(re.fullmatch(r'[a-f0-9]{40}',source) and re.fullmatch(r'[a-f0-9]{40}',head))
+              event=json.loads(pathlib.Path(os.environ['GITHUB_EVENT_PATH']).read_bytes())
+              require(event.get('ref')==expected_ref and event.get('before')==source and event.get('after')==head)
+              require(all(event.get(k) is False for k in ('created','deleted','forced')))
+              require(one('rev-parse','HEAD')==head and parents(head)==[source] and parents(source)==[root] and parents(root)==[])
+              require(one('rev-parse',root+'^{tree}')==root_tree and one('rev-parse',source+'^{tree}')==source_tree)
+              require(files(source)=={fixture:pin})
+              actual=files(head)
+              require(set(actual)=={fixture,workflow} and actual[fixture]==pin)
+              require(git('diff-tree','--no-commit-id','--name-status','-r','-z','--no-renames',source,head)==b'A\0'+workflow.encode('ascii')+b'\0')
+              require(not git('status','--porcelain','--untracked-files=all') and not git('clean','-ndx'))
+              for path,oid in actual.items():
+                  p=pathlib.Path(path)
+                  require(stat.S_ISREG(p.lstat().st_mode) and not any(q.is_symlink() for q in p.parents))
+                  require(one('hash-object','--no-filters','--',path)==oid)
+              data=pathlib.Path(fixture).read_bytes()
+              require(len(data)==4250 and hashlib.sha256(data).hexdigest()=='2fa1d308a5869303780c02def66e516094c2bd91ac605e188f105aaa7fbeb78b' and data==git('cat-file','blob',pin))
+              print('PASS exact one-file fixture source and admitted image cached Python identity pinned')
+          except Exception:
+              raise SystemExit('HOLD: source or interpreter refused') from None
+          PY
+          umask 077
+          scratch="$(/usr/bin/mktemp -d "$RUNNER_TEMP/cm-native-lock-ci-XXXXXX")"
+          [[ "$scratch" == "$RUNNER_TEMP"/cm-native-lock-ci-* && -d "$scratch" && ! -L "$scratch" ]]
+          trap '/bin/rm -rf -- "$scratch"' EXIT
+          /bin/mkdir -m 700 "$scratch/home" "$scratch/tmp" "$scratch/wheels" "$scratch/fixture-temp"
+          /bin/cp tests/test_macos_native_lock_only_fixture.py "$scratch/fixture.py"
+          clean() {
+            /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$scratch/home" TMPDIR="$scratch/tmp" LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 PIP_CONFIG_FILE=/dev/null PIP_NO_INDEX=1 PIP_DISABLE_PIP_VERSION_CHECK=1 "$@"
+          }
+          # Only two direct immutable official file URLs, no redirect, index, resolver or replacement.
+          essentials=pyside6_essentials-6.12.1-cp310-abi3-macosx_14_0_universal2.whl
+          shiboken=shiboken6-6.12.1-cp310-abi3-macosx_14_0_universal2.whl
+          clean /usr/bin/curl --disable --fail --silent --proto '=https' --tlsv1.2 --connect-timeout 20 --max-time 180 --max-redirs 0 --output "$scratch/wheels/$essentials" "https://files.pythonhosted.org/packages/5b/3e/1ed44e5d0a6eb2b075b18cd66095f735989310d4c566909c3a5f8b5a2f82/$essentials"
+          clean /usr/bin/curl --disable --fail --silent --proto '=https' --tlsv1.2 --connect-timeout 20 --max-time 60 --max-redirs 0 --output "$scratch/wheels/$shiboken" "https://files.pythonhosted.org/packages/d2/b6/f9ae48ca4831a5c22527453da80348537ef86b418dd6febac4e29d0a317d/$shiboken"
+          clean "$py" -I -B -S - "$scratch" <<'PY'
+          import hashlib,pathlib,stat,sys
+          root=pathlib.Path(sys.argv[1])
+          pins={
+              'pyside6_essentials-6.12.1-cp310-abi3-macosx_14_0_universal2.whl':(116204328,'57145211a3d42fef0e03053e2e95558e9f46e719a7144533b04d50820666c66c'),
+              'shiboken6-6.12.1-cp310-abi3-macosx_14_0_universal2.whl':(498476,'65674daaf4722d392c7d01859bf26a38e878a7a7d9d49ae2a8eba49ff70df084'),
+          }
+          try:
+              wheels=root/'wheels'
+              if {p.name for p in wheels.iterdir()}!=set(pins):
+                  raise ValueError()
+              for name,(size,digest) in pins.items():
+                  p=wheels/name
+                  st=p.lstat()
+                  if not stat.S_ISREG(st.st_mode) or st.st_nlink!=1 or st.st_size!=size:
+                      raise ValueError()
+                  with p.open('rb') as f:
+                      actual=hashlib.file_digest(f,'sha256').hexdigest()
+                  if actual!=digest:
+                      raise ValueError()
+              fixture=(root/'fixture.py').read_bytes()
+              if len(fixture)!=4250 or hashlib.sha256(fixture).hexdigest()!='2fa1d308a5869303780c02def66e516094c2bd91ac605e188f105aaa7fbeb78b':
+                  raise ValueError()
+              print('PASS exactly two official macOS wheel archives and staged fixture hash')
+          except Exception:
+              raise SystemExit('HOLD: wheel or fixture hash refused') from None
+          PY
+          clean "$py" -I -B -m venv --symlinks "$scratch/venv" >"$scratch/venv.log" 2>&1
+          vpy="$scratch/venv/bin/python"
+          clean "$vpy" -I -B - "$scratch/venv" <<'PY'
+          import pathlib,sys
+          root=pathlib.Path(sys.argv[1]).resolve(strict=True)
+          framework=pathlib.Path('/Library/Frameworks/Python.framework/Versions/3.12')
+          expected=(framework/'bin/python3.12').resolve(strict=True)
+          if sys.version_info[:3]!=(3,12,10) or sys.platform!='darwin' or pathlib.Path(sys.prefix).resolve(strict=True)!=root or pathlib.Path(sys.executable).resolve(strict=True)!=expected:
+              raise SystemExit('HOLD: isolated interpreter refused')
+          PY
+          clean "$vpy" -I -B -m pip --disable-pip-version-check install --no-index --no-deps --only-binary=:all: --no-cache-dir --no-compile "$scratch/wheels/$essentials" "$scratch/wheels/$shiboken" >"$scratch/install.log" 2>&1
+          clean "$vpy" -I -B - "$scratch" <<'PY'
+          import hashlib,os,pathlib,subprocess,sys
+          root=pathlib.Path(sys.argv[1])
+          fixture=root/'fixture.py'
+          try:
+              data=fixture.read_bytes()
+              if len(data)!=4250 or hashlib.sha256(data).hexdigest()!='2fa1d308a5869303780c02def66e516094c2bd91ac605e188f105aaa7fbeb78b':
+                  raise ValueError()
+              env={'PATH':'/usr/bin:/bin:/usr/sbin:/sbin','HOME':str(root/'home'),'TMPDIR':str(root/'tmp'),'GITHUB_ACTIONS':'true','RUNNER_ENVIRONMENT':'github-hosted','RUNNER_TEMP':str(root/'fixture-temp')}
+              result=subprocess.run([sys.executable,'-I','-B',str(fixture)],env=env,cwd=root,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=30,check=False)
+              expected=b'PASS synthetic bounded duplicate lock refusal\nPASS synthetic clean release and reacquisition\nPASS native synthetic lock-only fixture; actual profile, cross-process authority and startup HOLD\n'
+              if result.returncode or result.stderr or result.stdout!=expected:
+                  raise ValueError()
+              print('PASS native Qt 6.12.1 ARM64 same-process lock-only fixture; no IPC, actual startup HOLD')
+          except Exception:
+              raise SystemExit('HOLD: lock-only fixture refused; no raw diagnostics') from None
+          PY
+          SH
