@@ -1,0 +1,305 @@
+name: Android hearing label synthetic JVM tests (review only)
+
+'on':
+  push:
+    branches:
+      - 'review/android-hearing-label-junit-20261231'
+
+permissions:
+  contents: read
+
+jobs:
+  hearing-label-junit:
+    if: >-
+      github.event_name == 'push' &&
+      github.repository == 'alexandervdanchenko-ai/Court' &&
+      github.ref == 'refs/heads/review/android-hearing-label-junit-20261231' &&
+      github.event.created == false &&
+      github.event.deleted == false &&
+      github.event.forced == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      SOURCE_COMMIT: 'ee3a4af94a23f4dcd0ff31222a397c36a095e640'
+    steps:
+      - name: Checkout the event commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 4
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify the reviewed source snapshot
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import hashlib, json, os, re, subprocess, sys
+          from pathlib import Path
+
+          def require(value):
+              if not value:
+                  raise ValueError('gate')
+
+          def git(*args):
+              return subprocess.check_output(['git', *args], stderr=subprocess.DEVNULL)
+
+          def verify():
+              safe_root = 'edaac761ab9155cc6e4d33ee49d4e087703fe1dc'
+              source = os.environ['SOURCE_COMMIT']
+              old_source = '435f2cb61d75e440612c1a5d35dbe82f18e80d6c'
+              old_tree = '75d5f7fa1783c872085e0a6baec85141989c1612'
+              old_android = '0ecad1b9009b9079ac6169f0629dacd930e827e1'
+              source_tree = '859f6ad308042f41bb0aa4549b0195832ef469d0'
+              android_tree = 'daa15a0f8bb987f4d232d67640e8e122e72c7c8c'
+              fileset = 'f75027054b75835e5d2668a9521505294d3f774a92397347b8890c8c63a6559a'
+              workflow = '.github/workflows/android-hearing-label-junit.yml'
+              require(re.fullmatch(r'[0-9a-f]{40}', source))
+              require(os.environ['GITHUB_EVENT_NAME'] == 'push')
+              require(os.environ['GITHUB_REF'] == 'refs/heads/review/android-hearing-label-junit-20261231')
+              require(os.environ['GITHUB_REPOSITORY'] == 'alexandervdanchenko-ai/Court')
+              event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_bytes())
+              require(event['created'] is False and event['deleted'] is False and event['forced'] is False)
+              require(event['ref'] == os.environ['GITHUB_REF'])
+              require(event['before'] == source and event['after'] == os.environ['GITHUB_SHA'])
+              require(git('rev-parse', 'HEAD').decode().strip() == os.environ['GITHUB_SHA'])
+              require(git('show', '-s', '--format=%P', 'HEAD').decode().strip() == source)
+              require(git('show', '-s', '--format=%P', source).decode().strip() == old_source)
+              require(git('show', '-s', '--format=%P', old_source).decode().strip() == safe_root)
+              require(git('show', '-s', '--format=%P', safe_root).decode().strip() == '')
+              require(git('rev-parse', safe_root + '^{tree}').decode().strip() == '7c1be4ca49ffc3511f6ab436260fc399a5c1cc66')
+              require(git('rev-parse', old_source + '^{tree}').decode().strip() == old_tree)
+              require(git('rev-parse', old_source + ':android').decode().strip() == old_android)
+              require(git('rev-parse', source + '^{tree}').decode().strip() == source_tree)
+              require(git('rev-parse', 'HEAD:android').decode().strip() == android_tree)
+              activity = 'android/app/src/main/java/ru/danchenko/courtmonitor/CommercialReaderActivity.kt'
+              core = 'android/core/src/main/kotlin/ru/danchenko/courtmonitor/core/CommercialPublicAgenda.kt'
+              test = 'android/core/src/test/kotlin/ru/danchenko/courtmonitor/core/CommercialHearingLabelTest.kt'
+              changed = git('diff-tree', '--no-commit-id', '--name-status', '--no-renames', '-r', '-z', old_source, source)
+              require(changed == b'M\0' + activity.encode('ascii') + b'\0M\0' + core.encode('ascii') + b'\0A\0' + test.encode('ascii') + b'\0')
+              require(git('rev-parse', old_source + ':' + activity).decode().strip() == '9a38a2cba55d3b8629483c813a42156bf13b5a7f')
+              require(git('rev-parse', source + ':' + activity).decode().strip() == 'f1bffa311c159f12f6fbb10fa3fdbfe9b49532a5')
+              require(git('rev-parse', old_source + ':' + core).decode().strip() == 'd8028624525dc0c28da81be471eac5072fb970ec')
+              require(git('rev-parse', source + ':' + core).decode().strip() == 'cb8050a0f4817a632f8e4f7368281ea7b5d06615')
+              require(git('rev-parse', source + ':' + test).decode().strip() == 'c664a9421b507fa78177332188b567ef45d9bbd5')
+              expected_change = b'A\0' + workflow.encode('ascii') + b'\0'
+              require(git('diff-tree', '--no-commit-id', '--name-status', '--no-renames', '-r', '-z', source, 'HEAD') == expected_change)
+              require(not git('status', '--porcelain', '--untracked-files=all'))
+              require(not git('clean', '-ndx'))  # preview only, includes ignored leftovers
+              rows = {}
+              workflow_seen = False
+              for record in git('ls-tree', '-r', '-z', '--full-tree', 'HEAD').split(b'\0'):
+                  if not record:
+                      continue
+                  meta, raw_path = record.split(b'\t', 1)
+                  mode, kind, oid = meta.decode('ascii').split(' ')
+                  path = raw_path.decode('utf-8', 'strict')
+                  require(re.fullmatch(r'[A-Za-z0-9._/-]+', path))
+                  require(all(p not in ('', '.', '..', '.git') for p in path.split('/')))
+                  require(kind == 'blob' and mode in ('100644', '100755'))
+                  require(re.fullmatch(r'[0-9a-f]{40}', oid))
+                  file = Path(path)
+                  require(file.is_file() and not file.is_symlink())
+                  raw = file.read_bytes()
+                  require(len(raw) == int(git('cat-file', '-s', oid)))
+                  require(raw == git('cat-file', 'blob', oid))
+                  require(git('hash-object', '--no-filters', '--', path).decode().strip() == oid)
+                  if path == workflow:
+                      require(not workflow_seen and mode == '100644')
+                      workflow_seen = True
+                  else:
+                      require(path.startswith('android/') and path not in rows)
+                      rows[path] = f'{mode} {len(raw)} {hashlib.sha256(raw).hexdigest()}  {path}\n'
+              require(workflow_seen and len(rows) == 91)
+              canonical = ''.join(rows[p] for p in sorted(rows)).encode('utf-8')
+              require(hashlib.sha256(canonical).hexdigest() == fileset)
+
+          try:
+              verify()
+          except Exception:
+              print('Source provenance gate failed.', file=sys.stderr)
+              sys.exit(1)
+          print('Reviewed source provenance gate passed.')
+          PY
+
+      - name: Verify the installed toolchain and Gradle wrapper
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -x "${JAVA_HOME_17_X64:?}/bin/java"
+          "${JAVA_HOME_17_X64}/bin/java" -version 2>&1 | grep -Eq '(openjdk|java) version "17\.'
+          test -x "${JAVA_HOME_17_X64}/bin/javac"
+          test "${ANDROID_HOME:?}" = '/usr/local/lib/android/sdk'
+          test "${ANDROID_SDK_ROOT:?}" = "$ANDROID_HOME"
+          test -r "$ANDROID_HOME/platforms/android-36/android.jar"
+          test -x "$ANDROID_HOME/build-tools/36.0.0/aapt2"
+          printf '%s  %s\n' '81a82aaea5abcc8ff68b3dfcb58b3c3c429378efd98e7433460610fecd7ae45f' 'android/gradle/wrapper/gradle-wrapper.jar' | sha256sum --check --status
+          grep -Fqx 'distributionUrl=https\://services.gradle.org/distributions/gradle-8.13-bin.zip' android/gradle/wrapper/gradle-wrapper.properties
+          grep -Fqx 'distributionSha256Sum=20f1b1176237254a6fc204d8434196fa11a4cfb387567519c61556e8710aed78' android/gradle/wrapper/gradle-wrapper.properties
+          printf '%s\n' 'Pinned toolchain and wrapper checks passed.'
+
+      - name: Compile core and run exactly the six synthetic hearing-label tests in scratch
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! scratch="$(mktemp -d "${RUNNER_TEMP:?}/courtmonitor-hearing-junit.XXXXXX" 2>/dev/null)"; then
+              printf '%s\n' 'HOLD_SCRATCH_SOURCE' >&2
+              exit 1
+          fi
+          trap 'rm -rf -- "$scratch" 2>/dev/null || true' EXIT
+          if ! mkdir -p "$scratch/source" "$scratch/home" "$scratch/gradle" 2>/dev/null; then
+              printf '%s\n' 'HOLD_SCRATCH_SOURCE' >&2
+              exit 1
+          fi
+          if ! git archive --format=tar "$SOURCE_COMMIT" 2>/dev/null | /usr/bin/tar -xf - -C "$scratch/source" 2>/dev/null; then
+              printf '%s\n' 'HOLD_SCRATCH_SOURCE' >&2
+              exit 1
+          fi
+          # The exact core build script declares these four input directories for
+          # other fixture-driven tests. The selected synthetic class needs no
+          # fixture contents. Create only empty directories in this scratch tree.
+          python3 -I - "$scratch/source" "$SOURCE_COMMIT" <<'PY'
+          import hashlib, re, subprocess, sys
+          from pathlib import Path
+          D=('tests/fixtures/mobile_relay',
+             'ios/CourtCore/Tests/CourtCoreTests/Fixtures',
+             'android/app/src/androidTest/assets/test_tls',
+             'tests/fixtures/signed_access')
+          try:
+              root=Path(sys.argv[1]).resolve(strict=True)
+              commit=sys.argv[2]
+              if not re.fullmatch(r'[0-9a-f]{40}',commit): raise ValueError('gate')
+              def git(*args):
+                  return subprocess.check_output(['git', *args],stderr=subprocess.DEVNULL)
+              rows={}
+              for record in git('ls-tree','-r','-z','--full-tree',commit).split(b'\0'):
+                  if not record: continue
+                  meta,raw_path=record.split(b'\t',1)
+                  mode,kind,oid=meta.decode('ascii').split(' ')
+                  rel=raw_path.decode('utf-8','strict')
+                  if (kind!='blob' or mode not in ('100644','100755') or not rel.startswith('android/') or rel in rows or
+                      not re.fullmatch(r'[A-Za-z0-9._/-]+',rel) or any(x in ('','.','..','.git') for x in rel.split('/'))):
+                      raise ValueError('gate')
+                  p=root/rel
+                  if not p.is_relative_to(root) or p.resolve()!=p or not p.is_file() or p.is_symlink():
+                      raise ValueError('gate')
+                  raw=p.read_bytes()
+                  if raw!=git('cat-file','blob',oid): raise ValueError('gate')
+                  rows[rel]=f'{mode} {len(raw)} {hashlib.sha256(raw).hexdigest()}  {rel}\n'
+              canonical=''.join(rows[k] for k in sorted(rows)).encode()
+              if len(rows)!=91 or hashlib.sha256(canonical).hexdigest()!='f75027054b75835e5d2668a9521505294d3f774a92397347b8890c8c63a6559a':
+                  raise ValueError('gate')
+              for rel in D:
+                  p=root/rel
+                  if p.exists() or p.is_symlink() or p.resolve()!=p or not p.is_relative_to(root):
+                      raise ValueError('gate')
+              for rel in D:
+                  p=root/rel
+                  p.mkdir(parents=True,exist_ok=False)
+                  if p.is_symlink() or not p.is_dir() or p.resolve()!=p or any(p.iterdir()):
+                      raise ValueError('gate')
+          except Exception:
+              raise SystemExit('HOLD_EMPTY_FIXTURE_INPUTS')
+          print('Four isolated fixture input directories empty; no fixture contents.')
+          PY
+          cat >"$scratch/review.init.gradle" <<'GROOVY'
+          gradle.taskGraph.whenReady { graph ->
+              def allowed = [
+                  ':core:checkKotlinGradlePluginConfigurationErrors',
+                  ':core:compileKotlin',
+                  ':core:compileJava',
+                  ':core:processResources',
+                  ':core:classes',
+                  ':core:compileTestKotlin',
+                  ':core:compileTestJava',
+                  ':core:processTestResources',
+                  ':core:testClasses',
+                  ':core:test'
+              ] as Set
+              def paths = graph.allTasks*.path
+              if (paths.count(':core:test') != 1 || paths.size() > allowed.size() ||
+                  !allowed.containsAll(paths)) {
+                  throw new GradleException('Unexpected hearing-label test task graph.')
+              }
+          }
+          GROOVY
+          java_home="${JAVA_HOME_17_X64:?}"
+          (
+            cd "$scratch/source/android"
+            if ! env -i HOME="$scratch/home" GRADLE_USER_HOME="$scratch/gradle" JAVA_HOME="$java_home" PATH="$java_home/bin:/usr/bin:/bin" ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" LC_ALL=C.UTF-8 bash ./gradlew --no-daemon --no-build-cache --no-configuration-cache --console=plain --quiet --warning-mode=none -Pandroid.builder.sdkDownload=false -Porg.gradle.java.installations.auto-download=false --init-script "$scratch/review.init.gradle" :core:test --tests 'ru.danchenko.courtmonitor.core.CommercialHearingLabelTest' >"$scratch/gradle.log" 2>&1; then
+              printf '%s\n' 'HOLD_HEARING_JUNIT_EXECUTION' >&2
+              exit 1
+            fi
+          )
+          # Never display raw Gradle output, XML test messages, paths or source text.
+          python3 -I - "$scratch/source" "$SOURCE_COMMIT" <<'PY'
+          import hashlib, pathlib, re, subprocess, sys
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          D=('tests/fixtures/mobile_relay',
+             'ios/CourtCore/Tests/CourtCoreTests/Fixtures',
+             'android/app/src/androidTest/assets/test_tls',
+             'tests/fixtures/signed_access')
+          C='ru.danchenko.courtmonitor.core.CommercialHearingLabelTest'
+          N=('explicitMidnightRemainsKnownAndTimezoneIsNotInferred',
+             'existingDotDateAndOneDigitHourRetainCivilClock',
+             'dateOnlyDoesNotBecomeMidnightOrKnownClock',
+             'malformedClockKeepsKnownDateButDoesNotGuessTime',
+             'missingAndUnrecognizedDatesRemainDistinct',
+             'explicitOffsetIsNeverConvertedOrEchoedAsConfirmedTime')
+          def need(v):
+              if not v: raise ValueError('gate')
+          def git(*args):
+              return subprocess.check_output(['git', *args],stderr=subprocess.DEVNULL)
+          try:
+              root=Path(sys.argv[1]).resolve(strict=True)
+              commit=sys.argv[2]
+              need(re.fullmatch(r'[0-9a-f]{40}',commit))
+              for rel in D:
+                  p=root/rel
+                  need(p.resolve()==p and p.is_relative_to(root) and p.is_dir() and not p.is_symlink() and not any(p.iterdir()))
+              # Recheck the 91 tracked source files in scratch; no traverse of build output.
+              rows={}
+              for record in git('ls-tree','-r','-z','--full-tree',commit).split(b'\0'):
+                  if not record: continue
+                  meta,raw_path=record.split(b'\t',1)
+                  mode,kind,oid=meta.decode('ascii').split(' ')
+                  rel=raw_path.decode('utf-8','strict')
+                  need(kind=='blob' and mode in ('100644','100755') and rel.startswith('android/') and rel not in rows)
+                  need(re.fullmatch(r'[A-Za-z0-9._/-]+',rel) and all(x not in ('','.','..','.git') for x in rel.split('/')))
+                  p=root/rel
+                  need(p.is_relative_to(root) and p.resolve()==p and p.is_file() and not p.is_symlink())
+                  raw=p.read_bytes()
+                  need(raw==git('cat-file','blob',oid))
+                  rows[rel]=f'{mode} {len(raw)} {hashlib.sha256(raw).hexdigest()}  {rel}\n'
+              need(len(rows)==91 and hashlib.sha256(''.join(rows[k] for k in sorted(rows)).encode()).hexdigest()=='f75027054b75835e5d2668a9521505294d3f774a92397347b8890c8c63a6559a')
+              for rel in ('android/app/build/outputs/apk','android/app/build/outputs/bundle',
+                          'android/app/build/intermediates/merged_manifest','android/app/build/intermediates/merged_manifests'):
+                  p=root/rel
+                  need(not p.exists() and not p.is_symlink())
+              results=root/'android/core/build/test-results/test'
+              need(results.resolve()==results and results.is_relative_to(root) and results.is_dir() and not results.is_symlink())
+              reports=list(results.glob('TEST-*.xml'))
+              expected=results/('TEST-'+C+'.xml')
+              need(len(reports)==1 and reports[0]==expected and expected.resolve()==expected and expected.is_file() and not expected.is_symlink())
+              need(0<expected.stat().st_size<=262144)
+              raw=expected.read_bytes()
+              need(0<len(raw)<=262144 and b'<!DOCTYPE' not in raw.upper() and b'<!ENTITY' not in raw.upper())
+              suite=ET.fromstring(raw)
+              need(suite.tag=='testsuite' and all(suite.get(k)==v for k,v in [('tests','6'),('failures','0'),('errors','0'),('skipped','0')]))
+              cases=suite.findall('testcase')
+              need(len(cases)==6 and sorted(c.get('name') for c in cases)==sorted(N))
+              need(all(c.get('classname')==C and not list(c) for c in cases))
+          except Exception:
+              raise SystemExit('HOLD_HEARING_JUNIT_RESULT')
+          PY
+          if ! git diff --quiet HEAD -- 2>/dev/null; then
+              printf '%s\n' 'HOLD_SOURCE_CHANGED' >&2
+              exit 1
+          fi
+          if ! tracked="$(git status --porcelain --untracked-files=no 2>/dev/null)" || [[ -n "$tracked" ]]; then
+              printf '%s\n' 'HOLD_SOURCE_CHANGED' >&2
+              exit 1
+          fi
+          printf '%s\n' 'HEARING_LABEL_JUNIT: 6 exact synthetic JVM tests passed; 0 failed/errors/skipped; NO_APK_APP_OR_PROVIDER_ACCEPTANCE'
