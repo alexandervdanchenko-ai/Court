@@ -1,0 +1,72 @@
+name: Android independent phone status synthetic JVM
+on:
+  push:
+    branches:
+      - ci/android-phone-status-synthetic-v1
+permissions:
+  contents: read
+jobs:
+  phone-status-junit:
+    if: github.repository == 'alexandervdanchenko-ai/Court' && github.ref == 'refs/heads/ci/android-phone-status-synthetic-v1'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout isolated synthetic root
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Verify exact sources before any build code executes
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib, os, pathlib, subprocess
+          expected = {'android/build.gradle.kts': ['442e65ec18dd9e5a6607eed65ed2344f56006c2c', 633, 'b4071452ad71eefd5b74667f81bca407e725642c8f23754cc2904ef20d19e52d'], 'android/core/src/main/kotlin/ru/danchenko/courtmonitor/core/IndependentPhoneStatusDisplay.kt': ['1f7061bf6d02b0ec7d6981344e8991ba986c8059', 10277, '12942cf2cb426be7ae3dbcd1f37fd52044d889624acfac728f8958626fb675c0'], 'android/core/src/main/kotlin/ru/danchenko/courtmonitor/core/PersistentJson.kt': ['3927c095b9f5dd0b41bd21f4d36fdf8aece02004', 1022, 'ac20d20c609b6f5905223ef592e02279f9c84e69305cb0961b797a99857e61f0'], 'android/core/src/main/kotlin/ru/danchenko/courtmonitor/core/SharedLinkPageReceiver.kt': ['4b895c2e2eaf127a63ae19c67d6628338d320f90', 11808, 'c5c71792c4533fe20abd65884cb4abd1584de3d61bbcfae4de91684208058d77'], 'android/core/src/test/kotlin/ru/danchenko/courtmonitor/core/IndependentPhoneStatusDisplayTest.kt': ['19dbbed684aa6e83747dfbf1a7314bd503d52c60', 11276, '0dd0670e3b75952a1d26484c3c3a79a444946751df0ac73bf16b86b98d373b16'], 'android/gradle/wrapper/LICENSE.gradle': ['7cf0e053a08e1d98601c657ad95b161142b56fd4', 23622, '9536d88ea948603d18e232a13f5958d67807cd80828036b082bff171d2cf0703'], 'android/gradle/wrapper/NOTICE.gradle': ['00a36efcde24d430435211f7e48eeb20d156e7ad', 868, 'c2de5fd9adc7ccc4e1382a0e1f38ec6e14f8ca6e28d3c20289fe80353b019aa1'], 'android/gradle/wrapper/gradle-wrapper.jar': ['9bbc975c742b298b441bfb90dbc124400a3751b9', 43705, '81a82aaea5abcc8ff68b3dfcb58b3c3c429378efd98e7433460610fecd7ae45f'], 'android/gradle/wrapper/gradle-wrapper.properties': ['c99f97449423e41b3d152e2af4cb576b580bb390', 338, '3b6b8df392b92f86332d907707f3d952a32c8d6e1fedabafe2b5ec3d933a78c4'], 'android/settings.gradle.kts': ['da93a0dfee13d7db4abcbabdd8efecda39aebc52', 291, '0d7dfbecbcd02bf194b10c120ca7203c01d391541898f98bea9ba8cf707ca9e9'], 'tests/fixtures/phone_status_display_fixture.json': ['a88ebd3f9dc3a7abb73dc6d6355320425ef488cc', 1524, '620489c86acadda3361798fa16ab211b4475768f8ef35316b11ab4c583140103']}
+          workflow = '.github/workflows/android-phone-status-synthetic.yml'
+          assert subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip() == os.environ['GITHUB_SHA']
+          entries = {}
+          for item in subprocess.check_output(['git','ls-files','--stage','-z']).split(b'\0'):
+              if not item: continue
+              meta, path = item.decode().split('\t',1)
+              mode, git_blob, stage = meta.split()
+              assert mode == '100644' and stage == '0' and path not in entries
+              entries[path] = git_blob
+          assert set(entries) == set(expected) | {workflow}
+          for path,(git_blob,size,raw_hash) in expected.items():
+              p=pathlib.Path(path)
+              assert p.is_file() and not p.is_symlink() and entries[path]==git_blob
+              b=p.read_bytes()
+              assert len(b)==size and hashlib.sha256(b).hexdigest()==raw_hash
+              assert hashlib.sha1(b'blob '+str(size).encode()+b'\0'+b).hexdigest()==git_blob
+          lines=''.join('100644 '+str(size)+' '+raw_hash+'  '+path+'\n' for path,(_,size,raw_hash) in sorted(expected.items()))
+          assert hashlib.sha256(lines.encode()).hexdigest()=='b265e424cbc38c5c0a3c62720254ae9d2fbe235c35f25719225166ca87255ec4'
+          print('PHONE_STATUS_SOURCE_GATE: 11 exact source/config files verified')
+          PY
+      - name: Compile and run pure JVM synthetic tests
+        working-directory: android
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -x "$JAVA_HOME_17_X64/bin/java"
+          "$JAVA_HOME_17_X64/bin/java" -version
+          test -x "$JAVA_HOME_17_X64/bin/javac"
+          mkdir -m 700 "$RUNNER_TEMP/phone-junit-home" "$RUNNER_TEMP/phone-junit-gradle"
+          env -i HOME="$RUNNER_TEMP/phone-junit-home" GRADLE_USER_HOME="$RUNNER_TEMP/phone-junit-gradle" JAVA_HOME="$JAVA_HOME_17_X64" PATH="$JAVA_HOME_17_X64/bin:/usr/bin:/bin" "$JAVA_HOME_17_X64/bin/java" -classpath gradle/wrapper/gradle-wrapper.jar org.gradle.wrapper.GradleWrapperMain --no-daemon --no-build-cache --no-configuration-cache --console=plain -Porg.gradle.java.installations.auto-download=false test
+      - name: Verify exactly twelve tests and no skipped tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib, xml.etree.ElementTree as ET
+          reports=list(pathlib.Path('android/build/test-results/test').glob('TEST-*.xml'))
+          assert len(reports)==1
+          suite=ET.parse(reports[0]).getroot()
+          assert suite.tag=='testsuite'
+          assert all(int(suite.attrib[x])==v for x,v in [('tests',12),('failures',0),('errors',0),('skipped',0)])
+          cases=suite.findall('testcase')
+          expected=['exactExistingFixtureAndConfirmedDisplayOnly', 'offlineClearsDisplayAndPending', 'oldCallbackCannotSpendNewerAndNonceCannotRepeat', 'duplicatesMalformedPrivateFieldsAndUnknownGenerationRejected', 'wrongRecipientNonceSignatureAndVerifierRejected', 'generationChangedDuringVerifyAndRekeyCannotReuseNonce', 'reentrantNewRequestFencesOldResult', 'localExpiryAndClockRollbackNeverExtendStatus', 'replacementAfterConfirmationClearsOldDisplayUntilFreshAuthority', 'pendingStatusExpiresBeforeDeliveryWithoutDisplayingLease', 'uncertainRefreshClearsPriorConfirmedDisplayAndRejectsLateCallback', 'noPhoneConsentOrExpiredContextCannotBegin']
+          assert len(cases)==len(expected) and sorted(c.attrib['name'] for c in cases)==sorted(expected)
+          assert all(c.attrib['classname']=='ru.danchenko.courtmonitor.core.IndependentPhoneStatusDisplayTest' and not list(c) for c in cases)
+          print('PHONE_STATUS_JUNIT: 12 passed; 0 failed/errors/skipped (synthetic JVM only)')
+          PY
