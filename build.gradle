@@ -1,0 +1,29 @@
+plugins {
+    id 'java-gradle-plugin'
+}
+
+repositories {
+    google {
+        content { includeModule('com.android.tools.build', 'gradle-api') }
+    }
+}
+
+dependencies {
+    compileOnly('com.android.tools.build:gradle-api:8.13.2') {
+        transitive = false
+    }
+}
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_17
+    targetCompatibility = JavaVersion.VERSION_17
+}
+
+gradlePlugin {
+    plugins {
+        mergedManifestGraphConsumer {
+            id = 'ru.danchenko.courtmonitor.review.merged-manifest-graph-consumer'
+            implementationClass = 'ru.danchenko.courtmonitor.review.MergedManifestGraphConsumerPlugin'
+        }
+    }
+}
