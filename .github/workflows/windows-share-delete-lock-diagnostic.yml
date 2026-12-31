@@ -1,0 +1,217 @@
+name: Windows SHARE_DELETE lock diagnostic
+on:
+  push:
+    branches:
+      - review/windows-share-delete-lock-diagnostic-20261231
+permissions: {}
+jobs:
+  native-lock-control:
+    if: github.event.repository.private == false && github.event.repository.visibility == 'public' && github.repository == 'alexandervdanchenko-ai/Court' && github.event.created == false && github.event.deleted == false && github.event.forced == false
+    runs-on: windows-2025
+    timeout-minutes: 6
+    env:
+      SOURCE_COMMIT: a36f836b8a91d7d4f1134c51ea30f72286b91759
+    steps:
+      - name: Verify pinned synthetic Windows sharing controls only
+        shell: python -I -B {0}
+        run: |
+          import base64
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import ssl
+          import subprocess
+          import sys
+          import tempfile
+          import urllib.request
+          from urllib.parse import urlsplit
+          
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+          
+          def require(value):
+              if not value:
+                  raise RuntimeError("HOLD")
+          
+          def download(opener, url, expected_size, expected_sha, target, hostname):
+              u = urlsplit(url)
+              require(u.scheme == "https" and u.hostname == hostname and u.port in (None, 443)
+                      and u.username is None and u.password is None and not u.query and not u.fragment)
+              with opener.open(url, timeout=60) as response:
+                  require(response.status == 200 and response.geturl() == url)
+                  with target.open("xb") as stream:
+                      digest = hashlib.sha256()
+                      total = 0
+                      while True:
+                          data = response.read(min(1024 * 1024, expected_size + 1 - total))
+                          if not data:
+                              break
+                          total += len(data)
+                          require(total <= expected_size)
+                          digest.update(data)
+                          stream.write(data)
+              require(total == expected_size and digest.hexdigest() == expected_sha)
+          
+          def git_oid(kind, data):
+              return hashlib.sha1((kind + " " + str(len(data)) + "\0").encode() + data).hexdigest()
+          
+          def tree_oid(entries):
+              data = b"".join((mode + " " + name + "\0").encode() + bytes.fromhex(oid)
+                              for mode, name, oid in entries)
+              return git_oid("tree", data)
+          
+          def api_json(opener, kind, oid, recursive=False):
+              require(kind in ("commits", "trees", "blobs")
+                      and re.fullmatch(r"[a-f0-9]{40}", oid) is not None
+                      and (not recursive or kind == "trees"))
+              url = ("https://api.github.com/repos/alexandervdanchenko-ai/Court/git/"
+                     + kind + "/" + oid + ("?recursive=1" if recursive else ""))
+              request = urllib.request.Request(url, headers={
+                  "Accept": "application/vnd.github+json",
+                  "User-Agent": "courtmonitor-share-delete-diagnostic"})
+              with opener.open(request, timeout=20) as response:
+                  require(response.status == 200 and response.geturl() == url)
+                  data = response.read(262145)
+              require(len(data) <= 262144)
+              value = json.loads(data)
+              require(type(value) is dict and value.get("sha") == oid)
+              return value
+          
+          def source_preflight(opener, source):
+              branch = "refs/heads/review/windows-share-delete-lock-diagnostic-20261231"
+              workflow_path = ".github/workflows/windows-share-delete-lock-diagnostic.yml"
+              fixture_path = "fixture/windows_share_delete_lock_diagnostic.py"
+              source_root = "6a4004eb4b1b8151839332aa56ab824161bfedb4"
+              source_parent = "edaac761ab9155cc6e4d33ee49d4e087703fe1dc"
+              fixture_blob = "842968dbe5baa10b7e0b5fae85d709d993c366e9"
+              head = os.environ["GITHUB_SHA"]
+              require(re.fullmatch(r"[a-f0-9]{40}", head) is not None and head != source
+                      and os.environ.get("GITHUB_WORKFLOW_SHA") == head
+                      and os.environ.get("GITHUB_WORKFLOW_REF")
+                      == "alexandervdanchenko-ai/Court/" + workflow_path + "@" + branch
+                      and os.environ.get("GITHUB_RUN_ATTEMPT") == "1")
+              event_path = Path(os.environ["GITHUB_EVENT_PATH"])
+              require(event_path.is_file() and not event_path.is_symlink())
+              with event_path.open("rb") as stream:
+                  raw = stream.read(1048577)
+              require(len(raw) <= 1048576)
+              event = json.loads(raw)
+              require(event.get("ref") == branch and event.get("before") == source
+                      and event.get("after") == head
+                      and all(event.get(k) is False for k in ("created", "deleted", "forced"))
+                      and event["repository"]["full_name"] == "alexandervdanchenko-ai/Court"
+                      and event["repository"].get("private") is False
+                      and event["repository"].get("visibility") == "public"
+                      and event["head_commit"]["id"] == head
+                      and len(event["commits"]) == 1 and event["commits"][0]["id"] == head)
+              base = api_json(opener, "commits", source)
+              top = api_json(opener, "commits", head)
+              require(base["tree"]["sha"] == source_root
+                      and [p["sha"] for p in base["parents"]] == [source_parent]
+                      and [p["sha"] for p in top["parents"]] == [source])
+              message = base["message"].removesuffix("\n")
+              match = re.fullmatch(
+                  r"WINDOWS_SHARE_DELETE_LOCK_DIAGNOSTIC_SOURCE\n\nWORKFLOW_TEMPLATE_SHA256=([a-f0-9]{64})", message)
+              require(match is not None)
+              root = top["tree"]["sha"]
+              tree = api_json(opener, "trees", root, recursive=True)
+              require(tree.get("truncated") is False and len(tree["tree"]) == 5)
+              entries = {item["path"]: item for item in tree["tree"]}
+              require(set(entries) == {".github", ".github/workflows", workflow_path,
+                                       "fixture", fixture_path})
+              for path in (".github", ".github/workflows", "fixture"):
+                  require(entries[path]["mode"] == "040000" and entries[path]["type"] == "tree")
+              for path in (workflow_path, fixture_path):
+                  require(entries[path]["mode"] == "100644" and entries[path]["type"] == "blob")
+              fixture = entries[fixture_path]
+              require(fixture["sha"] == fixture_blob and fixture["size"] == 6287)
+              fixture_tree = tree_oid([("100644", "windows_share_delete_lock_diagnostic.py", fixture_blob)])
+              require(entries["fixture"]["sha"] == fixture_tree
+                      and tree_oid([("40000", "fixture", fixture_tree)]) == source_root)
+              workflow = entries[workflow_path]
+              workflow_sha = workflow["sha"]
+              require(type(workflow["size"]) is int and 0 < workflow["size"] <= 32768)
+              workflow_tree = tree_oid([("100644", "windows-share-delete-lock-diagnostic.yml", workflow_sha)])
+              github_tree = tree_oid([("40000", "workflows", workflow_tree)])
+              require(entries[".github/workflows"]["sha"] == workflow_tree
+                      and entries[".github"]["sha"] == github_tree
+                      and tree_oid([("40000", ".github", github_tree),
+                                    ("40000", "fixture", fixture_tree)]) == root)
+              blob = api_json(opener, "blobs", workflow_sha)
+              require(blob["encoding"] == "base64" and blob["size"] == workflow["size"])
+              workflow_bytes = base64.b64decode(blob["content"].replace("\n", ""), validate=True)
+              require(len(workflow_bytes) == workflow["size"]
+                      and git_oid("blob", workflow_bytes) == workflow_sha
+                      and b"\r" not in workflow_bytes and workflow_bytes.endswith(b"\n"))
+              pin_line = b"      SOURCE_COMMIT: " + source.encode("ascii") + b"\n"
+              placeholder_line = b"      SOURCE_COMMIT: SOURCE_COMMIT_" + b"PLACEHOLDER\n"
+              require(workflow_bytes.count(pin_line) == 1 and placeholder_line not in workflow_bytes)
+              normalized = workflow_bytes.replace(pin_line, placeholder_line, 1)
+              require(hashlib.sha256(normalized).hexdigest() == match.group(1))
+              print("LOCK_CONTROL_SOURCE_PREFLIGHT PASS")
+          
+          def main():
+              require(os.environ.get("GITHUB_REPOSITORY") == "alexandervdanchenko-ai/Court"
+                      and os.environ.get("GITHUB_REF") == "refs/heads/review/windows-share-delete-lock-diagnostic-20261231"
+                      and os.environ.get("GITHUB_EVENT_NAME") == "push"
+                      and os.environ.get("RUNNER_OS") == "Windows"
+                      and os.environ.get("RUNNER_ARCH") == "X64"
+                      and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+                      and sys.platform == "win32" and sys.version_info[:3] == (3, 12, 10)
+                      and sys.maxsize > 2**32)
+              expected_python = Path(os.environ["RUNNER_TOOL_CACHE"]) / "Python" / "3.12.10" / "x64" / "python.exe"
+              require(Path(sys.executable).resolve(strict=True) == expected_python.resolve(strict=True))
+              commit = os.environ["SOURCE_COMMIT"]
+              require(re.fullmatch(r"[a-f0-9]{40}", commit) is not None)
+              opener = urllib.request.build_opener(NoRedirect,
+                                                  urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+              source_preflight(opener, commit)
+              source_url = ("https://raw.githubusercontent.com/alexandervdanchenko-ai/Court/"
+                            + commit + "/fixture/windows_share_delete_lock_diagnostic.py")
+              with tempfile.TemporaryDirectory(prefix="share-delete-diagnostic-", dir=os.environ["RUNNER_TEMP"]) as d:
+                  root = Path(d)
+                  source = root / "windows_share_delete_lock_diagnostic.py"
+                  download(opener, source_url, 6287, "cbd67bb5745fc243bbb48793641d314f984470ed5d46ea1df1a4c46bf259e207",
+                           source, "raw.githubusercontent.com")
+                  data = source.read_bytes()
+                  require(hashlib.sha1(("blob " + str(len(data)) + "\0").encode() + data).hexdigest()
+                          == "842968dbe5baa10b7e0b5fae85d709d993c366e9")
+                  for name in ("home", "appdata", "localappdata", "tmp"):
+                      (root / name).mkdir()
+                  env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "COMSPEC", "PATH", "PATHEXT")
+                         if k in os.environ}
+                  env.update({"HOME": str(root / "home"), "USERPROFILE": str(root / "home"),
+                              "APPDATA": str(root / "appdata"), "LOCALAPPDATA": str(root / "localappdata"),
+                              "TEMP": str(root / "tmp"), "TMP": str(root / "tmp"),
+                          "RUNNER_TEMP": str(root), "RUNNER_OS": "Windows",
+                          "RUNNER_ARCH": "X64", "RUNNER_ENVIRONMENT": "github-hosted"})
+                  child = subprocess.run(
+                      [sys.executable, "-I", "-B", str(source)],
+                      cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                      stderr=subprocess.DEVNULL, timeout=60, check=False)
+                  marker = child.stdout.strip()
+                  pattern = (rb"LOCK_CONTROL_RESULT drive=(?:NA|FIXED|NOT_FIXED)"
+                             rb" before=(?:NA|PASS|FAIL) handle=(?:NA|OPEN|ERR32|ERR5|OTHER)"
+                             rb" delete=(?:NA|ERR32|ERR5|OTHER|UNEXPECTED_OPEN|CLOSE_FAIL)"
+                             rb" replace=(?:NA|ERR32|ERR5|OTHER|UNEXPECTED_SUCCESS)"
+                             rb" bytes=(?:NA|PASS|FAIL) close=(?:NA|PASS|FAIL)"
+                             rb" after=(?:NA|PASS|FAIL) cleanup=(?:NA|PASS|FAIL)"
+                             rb" outcome=(?:PASS|HOLD)")
+                  require(re.fullmatch(pattern, marker) is not None)
+                  expected = (b"LOCK_CONTROL_RESULT drive=FIXED before=PASS handle=OPEN"
+                              b" delete=ERR32 replace=ERR32 bytes=PASS close=PASS"
+                              b" after=PASS cleanup=PASS outcome=PASS")
+                  passed = child.returncode == 0 and marker == expected
+                  require(passed or (child.returncode == 2 and marker.endswith(b" outcome=HOLD")))
+              print(marker.decode("ascii"))
+              if not passed:
+                  raise SystemExit(2)
+
+          try:
+              main()
+          except Exception:
+              print("HOLD_LOCK_CONTROL_WORKFLOW")
+              raise SystemExit(2)
