@@ -1,0 +1,183 @@
+diff --git a/tools/packaging/render_windows_version_info.py b/tools/packaging/render_windows_version_info.py
+new file mode 100644
+index 0000000..a0d770b
+--- /dev/null
++++ b/tools/packaging/render_windows_version_info.py
+@@ -0,0 +1,81 @@
++"""Pure renderer for a Windows version resource; no release authority.
++
++The caller must validate the actual release reservation and bind the resulting
++SHA-256 using the existing commercial preflight/spec. This helper neither
++allocates a build nor derives identity from an unverified environment.
++"""
++from __future__ import annotations
++
++import re
++import unicodedata
++
++_VERSION = re.compile(r"(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})")
++_FILENAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,126}\.exe", re.ASCII)
++
++
++def _label(name: str, value: str) -> str:
++    if (
++        type(value) is not str
++        or not 1 <= len(value) <= 128
++        or value != value.strip()
++        or not value.isprintable()
++        or any(unicodedata.category(ch).startswith("C") for ch in value)
++        or any(ord(ch) > 0xFFFF for ch in value)
++    ):
++        raise ValueError(f"{name} must be a nonempty printable release label")
++    return value
++
++
++def render_windows_version_info(
++    *,
++    version: str,
++    build: int,
++    release_id: str,
++    company_name: str,
++    product_name: str,
++    file_description: str,
++    original_filename: str,
++) -> str:
++    """Return deterministic LF text from explicit, already-reviewed inputs."""
++    if type(version) is not str or (match := _VERSION.fullmatch(version)) is None:
++        raise ValueError("version must be canonical major.minor.patch")
++    parts = tuple(int(part) for part in match.groups())
++    if any(part > 65535 for part in parts):
++        raise ValueError("version components must fit the Windows resource")
++    if type(build) is not int or not 1 <= build <= 65535:
++        raise ValueError("build must fit the reserved Windows resource range")
++    expected = f"{version}-b{build}"
++    if type(release_id) is not str or release_id != expected:
++        raise ValueError("release_id must match version and reserved build")
++    labels = [
++        ("CompanyName", _label("company_name", company_name)),
++        ("ProductName", _label("product_name", product_name)),
++        ("FileDescription", _label("file_description", file_description)),
++    ]
++    if (
++        type(original_filename) is not str
++        or _FILENAME.fullmatch(original_filename) is None
++        or ".." in original_filename
++    ):
++        raise ValueError("original_filename must be an unambiguous .exe basename")
++    labels.extend(
++        [
++            ("OriginalFilename", original_filename),
++            ("FileVersion", expected),
++            ("ProductVersion", expected),
++        ]
++    )
++    fixed = (*parts, build)
++    fields = "\n".join(f"        StringStruct({key!r}, {value!r})," for key, value in labels)
++    return (
++        "VSVersionInfo(\n"
++        "  ffi=FixedFileInfo(\n"
++        f"    filevers={fixed!r}, prodvers={fixed!r},\n"
++        "    mask=0x3f, flags=0x0, OS=0x40004, fileType=0x1,\n"
++        "    subtype=0x0, date=(0, 0)\n"
++        "  ),\n"
++        "  kids=[StringFileInfo([StringTable('040904B0', [\n"
++        f"{fields}\n"
++        "  ])]), VarFileInfo([VarStruct('Translation', [1033, 1200])])]\n"
++        ")\n"
++    )
+diff --git a/tests/test_render_windows_version_info.py b/tests/test_render_windows_version_info.py
+new file mode 100644
+index 0000000..c49b5e6
+--- /dev/null
++++ b/tests/test_render_windows_version_info.py
+@@ -0,0 +1,90 @@
++"""Synthetic source-only tests; no production identity or reservation."""
++import ast
++import importlib.util
++import pathlib
++import unittest
++
++_PATH = pathlib.Path(__file__).resolve().parents[1] / "tools/packaging/render_windows_version_info.py"
++_SPEC = importlib.util.spec_from_file_location("version_resource_fixture", _PATH)
++_MODULE = importlib.util.module_from_spec(_SPEC)
++_SPEC.loader.exec_module(_MODULE)
++render = _MODULE.render_windows_version_info
++
++FIXTURE = {
++    "version": "1.2.3",
++    "build": 42,
++    "release_id": "1.2.3-b42",
++    "company_name": "Synthetic Company",
++    "product_name": "Synthetic Product",
++    "file_description": "Synthetic description",
++    "original_filename": "Synthetic-1.2.3-b42.exe",
++}
++
++
++class ResourceTests(unittest.TestCase):
++    def test_exact_determinism_and_lf(self):
++        text = render(**FIXTURE)
++        self.assertEqual(text, render(**FIXTURE))
++        self.assertTrue(text.endswith("\n"))
++        self.assertNotIn("\r", text)
++
++    def test_ast_fixed_tuple_and_string_fields(self):
++        expression = ast.parse(render(**FIXTURE), mode="eval").body
++        self.assertEqual(expression.func.id, "VSVersionInfo")
++        ffi = next(x.value for x in expression.keywords if x.arg == "ffi")
++        fields = {x.arg: ast.literal_eval(x.value) for x in ffi.keywords}
++        self.assertEqual(fields["filevers"], (1, 2, 3, 42))
++        self.assertEqual(fields["prodvers"], fields["filevers"])
++        strings = {
++            ast.literal_eval(x.args[0]): ast.literal_eval(x.args[1])
++            for x in ast.walk(expression)
++            if isinstance(x, ast.Call) and getattr(x.func, "id", None) == "StringStruct"
++        }
++        self.assertEqual(strings["FileVersion"], FIXTURE["release_id"])
++        self.assertEqual(strings["ProductVersion"], FIXTURE["release_id"])
++        self.assertEqual(strings["OriginalFilename"], FIXTURE["original_filename"])
++        self.assertEqual(strings["CompanyName"], FIXTURE["company_name"])
++
++    def test_quote_in_label_remains_literal(self):
++        text = render(**dict(FIXTURE, company_name="Synthetic 'quoted' label"))
++        tree = ast.parse(text, mode="eval")
++        found = [x for x in ast.walk(tree) if isinstance(x, ast.Constant)]
++        self.assertIn("Synthetic 'quoted' label", [x.value for x in found])
++
++    def test_invalid_version(self):
++        for value in ("01.2.3", "1.2.3.4", "1.2.3-rc1", "65536.0.1", "", None):
++            with self.subTest(value=value), self.assertRaises(ValueError):
++                render(**dict(FIXTURE, version=value))
++
++    def test_invalid_build(self):
++        for value in (0, -1, 65536, True, 4.2, "42", None):
++            with self.subTest(value=value), self.assertRaises(ValueError):
++                render(**dict(FIXTURE, build=value))
++
++    def test_boundary_build(self):
++        text = render(**dict(FIXTURE, version="65535.0.0", build=65535,
++                             release_id="65535.0.0-b65535"))
++        self.assertIn("filevers=(65535, 0, 0, 65535)", text)
++
++    def test_inconsistent_release_id(self):
++        for value in ("1.2.3-b0042", "1.2.3-b43", "", None):
++            with self.subTest(value=value), self.assertRaises(ValueError):
++                render(**dict(FIXTURE, release_id=value))
++
++    def test_reject_bad_labels(self):
++        for value in ("", " leading", "line\nfeed", "x\u202ey", "a" * 129, None):
++            with self.subTest(value=value), self.assertRaises(ValueError):
++                render(**dict(FIXTURE, company_name=value))
++
++    def test_reject_non_bmp_label(self):
++        with self.assertRaises(ValueError):
++            render(**dict(FIXTURE, company_name="Synthetic \U0001f600"))
++
++    def test_reject_paths(self):
++        for value in ("../a.exe", "C:\\a.exe", "a..exe", "a.dll", "a\n.exe", None):
++            with self.subTest(value=value), self.assertRaises(ValueError):
++                render(**dict(FIXTURE, original_filename=value))
++
++
++if __name__ == "__main__":
++    unittest.main()

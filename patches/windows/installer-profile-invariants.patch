@@ -1,0 +1,178 @@
+diff --git a/tools/packaging/installer_unchanged_policy.py b/tools/packaging/installer_unchanged_policy.py
+new file mode 100644
+index 0000000..35ed907
+--- /dev/null
++++ b/tools/packaging/installer_unchanged_policy.py
+@@ -0,0 +1,78 @@
++"""Conservative source-only gate: unchanged reviewed installer/profile scope.
++
++This is a metadata contract for a release with no installer/profile-policy
++changes. It does not inspect a live machine, permit a modified installer,
++prove native deletion safety, or validate generated commercial configuration.
++A deliberate change requires separate review and new admitted pins.
++"""
++from __future__ import annotations
++
++from dataclasses import dataclass
++from typing import Mapping
++from types import MappingProxyType
++
++
++@dataclass(frozen=True)
++class SourcePin:
++    mode: str
++    size_bytes: int
++    git_blob_sha1: str
++    sha256: str
++
++
++REVIEWED_TREE = "729ed4016771deaefca49115a79050b2db6d0aa5"
++COMMERCIAL_ROOT_TEMPLATE = r"{localappdata}\CourtMonitor-commercial"
++
++# Exact reviewed baseline metadata; no user files or generated secrets.
++EXPECTED_PINS: Mapping[str, SourcePin] = MappingProxyType({
++    "installer/CourtMonitor.iss": SourcePin(
++        "100644", 25811, "69fef1a83b7861461f8f0a6e72522991dd017917",
++        "99f3e5a8879271e8704609c1011094dc0f5a8255333b08c518f22269ddb6cc76",
++    ),
++    "courtmon/layout.py": SourcePin(
++        "100644", 40988, "ef4d1654866f24cbd88dce07620969c05a764647",
++        "534a2858aaf805cbcc619de65600283c6cf4334c7b23795fb653a16de3c635a0",
++    ),
++    "courtmon/paths.py": SourcePin(
++        "100644", 10686, "6b9dc3ddd26c1719cdc42922396b98962f6b66c1",
++        "74cc691cb1af2dbd85568ce2652b0d9fbc5baf185d3b2cba87a03edcefe43b6a",
++    ),
++    "courtmon/product_scope.py": SourcePin(
++        "100644", 1881, "272f32633bfd09334963aa7c19768a8979537439",
++        "bbc39985ac6e434b9c33fa5037e2b698803b8a4827a32fb24e63781237b184ba",
++    ),
++    "courtmon/commercial_profile_selection.py": SourcePin(
++        "100644", 16601, "3f5af3c3a204eaafdfe705fd31758bce6fa0f140",
++        "13ba7ab5d52e63af827b461dee70e29cfbc3175fe89ec643d658aa56ee75ef82",
++    ),
++})
++
++
++def validate_unchanged_scope(
++    *,
++    observed: Mapping[str, SourcePin],
++    root_template: str,
++    preserve_existing_profile: bool,
++    delete_user_data: bool,
++    install_default_changes: tuple[str, ...],
++) -> str:
++    """Compare independently collected pins and explicit release declarations."""
++    if set(observed) != set(EXPECTED_PINS):
++        raise ValueError("Installer/profile metadata scope differs")
++    for path, expected in EXPECTED_PINS.items():
++        pin = observed[path]
++        if (
++            type(pin) is not SourcePin
++            or type(pin.size_bytes) is not int
++            or pin != expected
++        ):
++            raise ValueError(f"Unreviewed installer/profile source: {path}")
++    if type(root_template) is not str or root_template != COMMERCIAL_ROOT_TEMPLATE:
++        raise ValueError("Commercial install root template changed")
++    if preserve_existing_profile is not True:
++        raise ValueError("Existing selected profile must be preserved")
++    if delete_user_data is not False:
++        raise ValueError("User data deletion is not admitted")
++    if type(install_default_changes) is not tuple or install_default_changes:
++        raise ValueError("Installer configuration defaults must not change")
++    return "UNCHANGED_SCOPE_METADATA_ONLY_NATIVE_ACCEPTANCE_REQUIRED"
+diff --git a/tests/test_installer_unchanged_policy.py b/tests/test_installer_unchanged_policy.py
+new file mode 100644
+index 0000000..eaf3a1b
+--- /dev/null
++++ b/tests/test_installer_unchanged_policy.py
+@@ -0,0 +1,88 @@
++"""Synthetic metadata tests; no installation, filesystem or profile access."""
++import importlib.util
++import pathlib
++import sys
++import unittest
++from dataclasses import replace
++
++_PATH = pathlib.Path(__file__).resolve().parents[1] / "tools/packaging/installer_unchanged_policy.py"
++_SPEC = importlib.util.spec_from_file_location("installer_policy_fixture", _PATH)
++_MODULE = importlib.util.module_from_spec(_SPEC)
++sys.modules[_SPEC.name] = _MODULE
++_SPEC.loader.exec_module(_MODULE)
++
++
++def fixture(**changes):
++    values = dict(
++        observed=dict(_MODULE.EXPECTED_PINS),
++        root_template=_MODULE.COMMERCIAL_ROOT_TEMPLATE,
++        preserve_existing_profile=True,
++        delete_user_data=False,
++        install_default_changes=(),
++    )
++    return values | changes
++
++
++class InstallerInvariantTests(unittest.TestCase):
++    def test_exact_pins_metadata_only(self):
++        self.assertEqual(
++            _MODULE.validate_unchanged_scope(**fixture()),
++            "UNCHANGED_SCOPE_METADATA_ONLY_NATIVE_ACCEPTANCE_REQUIRED",
++        )
++
++    def test_installer_hash_changes(self):
++        pins = dict(_MODULE.EXPECTED_PINS)
++        path = "installer/CourtMonitor.iss"
++        pins[path] = replace(pins[path], sha256="0" * 64)
++        with self.assertRaises(ValueError):
++            _MODULE.validate_unchanged_scope(**fixture(observed=pins))
++
++    def test_changed_profile_source(self):
++        for path in _MODULE.EXPECTED_PINS:
++            if path == "installer/CourtMonitor.iss":
++                continue
++            with self.subTest(path=path):
++                pins = dict(_MODULE.EXPECTED_PINS)
++                pins[path] = replace(pins[path], git_blob_sha1="0" * 40)
++                with self.assertRaises(ValueError):
++                    _MODULE.validate_unchanged_scope(**fixture(observed=pins))
++
++    def test_changed_source_mode_or_size(self):
++        path = "courtmon/layout.py"
++        for change in ({"mode": "120000"}, {"size_bytes": 1}, {"size_bytes": True}):
++            pins = dict(_MODULE.EXPECTED_PINS)
++            pins[path] = replace(pins[path], **change)
++            with self.assertRaises(ValueError):
++                _MODULE.validate_unchanged_scope(**fixture(observed=pins))
++
++    def test_missing_or_unreviewed_scope(self):
++        pins = dict(_MODULE.EXPECTED_PINS)
++        pins.pop("courtmon/paths.py")
++        with self.assertRaises(ValueError):
++            _MODULE.validate_unchanged_scope(**fixture(observed=pins))
++        pins = dict(_MODULE.EXPECTED_PINS)
++        pins["synthetic-extra-policy.py"] = next(iter(pins.values()))
++        with self.assertRaises(ValueError):
++            _MODULE.validate_unchanged_scope(**fixture(observed=pins))
++
++    def test_profile_or_root_change(self):
++        for changes in ({"root_template": r"{localappdata}\CourtMonitor"},
++                        {"root_template": "synthetic-other-root"},
++                        {"preserve_existing_profile": False},
++                        {"preserve_existing_profile": 1}):
++            with self.assertRaises(ValueError):
++                _MODULE.validate_unchanged_scope(**fixture(**changes))
++
++    def test_delete_not_allowed(self):
++        for value in (True, 0, None):
++            with self.assertRaises(ValueError):
++                _MODULE.validate_unchanged_scope(**fixture(delete_user_data=value))
++
++    def test_no_new_configuration_defaults(self):
++        for value in (("synthetic-default",), [], None):
++            with self.assertRaises(ValueError):
++                _MODULE.validate_unchanged_scope(**fixture(install_default_changes=value))
++
++
++if __name__ == "__main__":
++    unittest.main()

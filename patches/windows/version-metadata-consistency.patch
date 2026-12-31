@@ -1,0 +1,174 @@
+diff --git a/tools/packaging/check_windows_version_metadata.py b/tools/packaging/check_windows_version_metadata.py
+new file mode 100644
+index 0000000..737365e
+--- /dev/null
++++ b/tools/packaging/check_windows_version_metadata.py
+@@ -0,0 +1,66 @@
++"""Nonshipping metadata consistency gate; never a signature/reservation check.
++
++Format evidence: exact reviewed layout.py vid_for/exe_name, package manifest
++schema 1 and commercial_release_contract.py release tag. The generic version
++contract is wider than a Windows PE resource's 16-bit numeric fields. This
++additional check is intended only for reviewed Windows release evidence.
++"""
++from __future__ import annotations
++
++import re
++
++_VERSION = re.compile(r"(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})\.(0|[1-9][0-9]{0,4})", re.ASCII)
++
++
++def check_windows_version_metadata(
++    *,
++    version: str,
++    build: int,
++    manifest: dict,
++    file_version_parts: tuple[int, int, int, int],
++    product_version_parts: tuple[int, int, int, int],
++    file_version: str,
++    product_version: str,
++    original_filename: str,
++    release_tag: str,
++) -> str:
++    """Compare explicit metadata only; caller independently verifies trusted origin."""
++    match = _VERSION.fullmatch(version) if type(version) is str else None
++    if match is None:
++        raise ValueError("Noncanonical Windows semantic version")
++    parts = tuple(int(part) for part in match.groups())
++    if any(part > 65535 for part in parts) or type(build) is not int or not 1 <= build <= 65535:
++        raise ValueError("Windows PE version components must fit 16-bit fields")
++    numeric = (*parts, build)
++    vid = f"{version}-b{build}"
++    exe = f"CourtMonitor-{vid}.exe"
++    expected_manifest = {
++        "schema": 1,
++        "app": "CourtMonitor",
++        "channel": "commercial-windows-x64",
++        "version": version,
++        "build": build,
++        "vid": vid,
++        "exe": exe,
++    }
++    if type(manifest) is not dict:
++        raise ValueError("Missing version manifest metadata")
++    for field, expected in expected_manifest.items():
++        value = manifest.get(field)
++        if type(value) is not type(expected) or value != expected:
++            raise ValueError(f"Inconsistent package manifest field: {field}")
++    files = manifest.get("files")
++    if type(files) is not dict or exe not in files:
++        raise ValueError("Manifest lacks its expected executable entry")
++    for candidate in (file_version_parts, product_version_parts):
++        if type(candidate) is not tuple or len(candidate) != 4 or any(type(x) is not int for x in candidate) or candidate != numeric:
++            raise ValueError("Inconsistent numeric PE version")
++    for value, expected in (
++        (file_version, vid),
++        (product_version, vid),
++        (original_filename, exe),
++        (release_tag, f"commercial-windows-v{version}-build{build}"),
++    ):
++        if type(value) is not str or value != expected:
++            raise ValueError("Inconsistent display/path/release version")
++    return "WINDOWS_VERSION_METADATA_CONSISTENT_ONLY"
+diff --git a/tests/test_check_windows_version_metadata.py b/tests/test_check_windows_version_metadata.py
+new file mode 100644
+index 0000000..af4dbbe
+--- /dev/null
++++ b/tests/test_check_windows_version_metadata.py
+@@ -0,0 +1,96 @@
++"""Synthetic values only; not a real reservation, package, PE or signature."""
++import importlib.util
++import pathlib
++import unittest
++
++_PATH = pathlib.Path(__file__).resolve().parents[1] / "tools/packaging/check_windows_version_metadata.py"
++_SPEC = importlib.util.spec_from_file_location("windows_metadata_fixture", _PATH)
++_MODULE = importlib.util.module_from_spec(_SPEC)
++_SPEC.loader.exec_module(_MODULE)
++check = _MODULE.check_windows_version_metadata
++
++
++def fixture(version="1.2.3", build=42, **updates):
++    vid = f"{version}-b{build}"
++    exe = f"CourtMonitor-{vid}.exe"
++    numeric = tuple(int(x) for x in version.split(".")) + (build,)
++    data = dict(
++        version=version,
++        build=build,
++        manifest={
++            "schema": 1,
++            "app": "CourtMonitor",
++            "channel": "commercial-windows-x64",
++            "version": version,
++            "build": build,
++            "vid": vid,
++            "exe": exe,
++            "files": {exe: [1, "0" * 64]},  # Synthetic metadata; never verified as a file.
++        },
++        file_version_parts=numeric,
++        product_version_parts=numeric,
++        file_version=vid,
++        product_version=vid,
++        original_filename=exe,
++        release_tag=f"commercial-windows-v{version}-build{build}",
++    )
++    return data | updates
++
++
++class VersionMetadataTests(unittest.TestCase):
++    def test_exact_consistent_metadata(self):
++        self.assertEqual(check(**fixture()), "WINDOWS_VERSION_METADATA_CONSISTENT_ONLY")
++
++    def test_pe_boundaries(self):
++        self.assertEqual(check(**fixture("65535.0.0", 65535)), "WINDOWS_VERSION_METADATA_CONSISTENT_ONLY")
++        for version, build in (("65536.0.0", 42), ("999999.0.0", 42), ("1.2.3", 65536), ("1.2.3", 2147483647)):
++            with self.subTest(version=version, build=build), self.assertRaises(ValueError):
++                check(**fixture(version, build))
++
++    def test_noncanonical_semantic_version(self):
++        for version in ("01.2.3", "1.2.3-rc1", "1.2.3.4", "１.2.3"):
++            values = fixture()
++            values["version"] = version
++            with self.assertRaises(ValueError):
++                check(**values)
++
++    def test_manifest_field_mismatch(self):
++        for field, value in (("schema", True), ("app", "Synthetic"), ("channel", "personal"),
++                             ("version", "1.2.4"), ("build", True), ("build", 43),
++                             ("vid", "1.2.3-b43"), ("exe", "CourtMonitor-1.2.3-b43.exe"),
++                             ("files", {})):
++            values = fixture()
++            values["manifest"][field] = value
++            with self.subTest(field=field), self.assertRaises(ValueError):
++                check(**values)
++
++    def test_numeric_version_mismatch(self):
++        for field in ("file_version_parts", "product_version_parts"):
++            for value in ((1, 2, 3, 43), (True, 2, 3, 42), [1, 2, 3, 42]):
++                with self.assertRaises(ValueError):
++                    check(**fixture(**{field: value}))
++
++    def test_display_not_numeric_or_tag(self):
++        for field in ("file_version", "product_version"):
++            for value in ("1.2.3.42", "1.2.3", "commercial-windows-v1.2.3-build42", "1.2.3-b0042"):
++                with self.assertRaises(ValueError):
++                    check(**fixture(**{field: value}))
++
++    def test_release_tag_and_filename(self):
++        for values in ({"release_tag": "v1.2.3-build42"},
++                       {"release_tag": "commercial-windows-v1.2.3-build43"},
++                       {"original_filename": "CourtMonitor.exe"},
++                       {"original_filename": "CourtMonitor-1.2.3-b43.exe"}):
++            with self.assertRaises(ValueError):
++                check(**fixture(**values))
++
++    def test_invalid_build_type(self):
++        for value in (True, "42", 0, -1):
++            values = fixture()
++            values["build"] = value
++            with self.assertRaises(ValueError):
++                check(**values)
++
++
++if __name__ == "__main__":
++    unittest.main()

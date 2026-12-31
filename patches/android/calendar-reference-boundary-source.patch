@@ -1,0 +1,184 @@
+diff --git a/android/core/src/main/kotlin/ru/danchenko/courtmonitor/core/CommercialPublicAgenda.kt b/android/core/src/main/kotlin/ru/danchenko/courtmonitor/core/CommercialPublicAgenda.kt
+--- a/android/core/src/main/kotlin/ru/danchenko/courtmonitor/core/CommercialPublicAgenda.kt
++++ b/android/core/src/main/kotlin/ru/danchenko/courtmonitor/core/CommercialPublicAgenda.kt
+@@ -12,6 +12,25 @@
+  * A caller must separately prove a current foreground admission; no caller is wired. */
+ enum class CommercialAgendaPeriod { CASES, DAY, WEEK, MONTH }
+ enum class CommercialAgendaClock { PROVIDED, NOT_PROVIDED, UNCONFIRMED }
++
++/** Default calendar anchor follows the Moscow reference day until explicit navigation. */
++data class CommercialAgendaAnchor private constructor(val date: LocalDate, val followsReference: Boolean) {
++    fun refreshed(now: Instant): CommercialAgendaAnchor {
++        if (!followsReference) return this
++        val day = CommercialPublicAgenda.referenceDate(now)
++        return if (day == date) this else CommercialAgendaAnchor(day, true)
++    }
++
++    fun shifted(period: CommercialAgendaPeriod, delta: Long, now: Instant): CommercialAgendaAnchor {
++        val base = refreshed(now)
++        val moved = CommercialPublicAgenda.shift(period, base.date, delta)
++        return if (moved == base.date) base else CommercialAgendaAnchor(moved, false)
++    }
++
++    companion object {
++        fun current(now: Instant) = CommercialAgendaAnchor(CommercialPublicAgenda.referenceDate(now), true)
++    }
++}
+ 
+ data class CommercialPublicCaseRow internal constructor(
+     val number: String, val court: String, val instance: String,
+@@ -32,12 +51,7 @@
+ 
+     fun select(period: CommercialAgendaPeriod, anchor: LocalDate): CommercialAgendaSelection {
+         if (anchor.year !in 1900..9998) return CommercialAgendaSelection(emptyList(), 0)
+-        val (first,last) = when(period) {
+-            CommercialAgendaPeriod.CASES -> anchor to anchor
+-            CommercialAgendaPeriod.DAY -> anchor to anchor
+-            CommercialAgendaPeriod.WEEK -> anchor.minusDays((anchor.dayOfWeek.value-1).toLong()).let { it to it.plusDays(6) }
+-            CommercialAgendaPeriod.MONTH -> anchor.withDayOfMonth(1) to anchor.withDayOfMonth(anchor.lengthOfMonth())
+-        }
++        val (first,last) = periodRange(period, anchor)
+         val visible = if (period == CommercialAgendaPeriod.CASES) cases else cases
+             .filter { it.hearingDate?.let { day -> !day.isBefore(first) && !day.isAfter(last) } == true }
+             .sortedWith(compareBy<CommercialPublicCaseRow>{it.hearingDate}.thenBy{it.hearingTime == null}
+@@ -54,6 +68,28 @@
+             .withResolverStyle(ResolverStyle.STRICT)
+         private val referenceZone = ZoneId.of("Europe/Moscow")
+         fun referenceDate(now: Instant): LocalDate = now.atZone(referenceZone).toLocalDate()
++
++        private fun periodRange(period: CommercialAgendaPeriod, anchor: LocalDate): Pair<LocalDate, LocalDate> =
++            when(period) {
++                CommercialAgendaPeriod.CASES, CommercialAgendaPeriod.DAY -> anchor to anchor
++                CommercialAgendaPeriod.WEEK -> anchor.minusDays((anchor.dayOfWeek.value-1).toLong()).let { it to it.plusDays(6) }
++                CommercialAgendaPeriod.MONTH -> anchor.withDayOfMonth(1) to anchor.withDayOfMonth(anchor.lengthOfMonth())
++            }
++
++        /** Labels share the exact filter range; hearing dates/clocks remain civil source values. */
++        fun periodLabel(period: CommercialAgendaPeriod, anchor: LocalDate): String {
++            if (period == CommercialAgendaPeriod.CASES) return ""
++            val (first,last) = periodRange(period, anchor)
++            val date = DateTimeFormatter.ofPattern("dd.MM.uuuu", Locale.ROOT)
++            val label = when(period) {
++                CommercialAgendaPeriod.CASES -> ""
++                CommercialAgendaPeriod.DAY -> first.format(date)
++                CommercialAgendaPeriod.WEEK -> "${first.format(date)} – ${last.format(date)}"
++                CommercialAgendaPeriod.MONTH -> first.format(DateTimeFormatter.ofPattern("MM.uuuu", Locale.ROOT))
++            }
++            return "$label (период МСК)"
++        }
++
+         fun shift(period: CommercialAgendaPeriod, anchor: LocalDate, delta: Long): LocalDate =
+             runCatching { when(period) {
+                 CommercialAgendaPeriod.CASES -> anchor
+diff --git a/android/app/src/main/java/ru/danchenko/courtmonitor/CommercialReaderActivity.kt b/android/app/src/main/java/ru/danchenko/courtmonitor/CommercialReaderActivity.kt
+--- a/android/app/src/main/java/ru/danchenko/courtmonitor/CommercialReaderActivity.kt
++++ b/android/app/src/main/java/ru/danchenko/courtmonitor/CommercialReaderActivity.kt
+@@ -21,12 +21,12 @@
+ import android.widget.RadioGroup
+ import android.widget.TextView
+ import java.time.Instant
+-import java.time.LocalDate
+ import java.time.format.DateTimeFormatter
+ import java.util.Locale
+ import java.util.concurrent.Executors
+ import java.util.concurrent.Future
+ import java.util.concurrent.atomic.AtomicLong
++import ru.danchenko.courtmonitor.core.CommercialAgendaAnchor
+ import ru.danchenko.courtmonitor.core.CommercialAgendaClock
+ import ru.danchenko.courtmonitor.core.CommercialAgendaPeriod
+ import ru.danchenko.courtmonitor.core.CommercialPublicAgenda
+@@ -60,7 +60,7 @@
+     private lateinit var dateLabel: TextView
+     private lateinit var summary: TextView
+     private var period = CommercialAgendaPeriod.CASES
+-    private var anchor = CommercialPublicAgenda.referenceDate(Instant.now())
++    private var anchor = CommercialAgendaAnchor.current(Instant.now())
+     private var detail: AlertDialog? = null
+     private val expire = object : Runnable {
+         override fun run() {
+@@ -72,8 +72,12 @@
+                     status.setText(R.string.commercial_reader_expired)
+                     return
+                 }
+-                CommercialReaderDisplay.CURRENT, CommercialReaderDisplay.STALE ->
+-                    updateSnapshotStatus(state, value.snapshot?.cases?.size ?: 0)
++                CommercialReaderDisplay.CURRENT, CommercialReaderDisplay.STALE -> {
++                    if (synchronizeAgendaDate()) {
++                        detail?.dismiss(); detail = null
++                        render()
++                    } else updateSnapshotStatus(state, value.snapshot?.cases?.size ?: 0)
++                }
+                 CommercialReaderDisplay.NO_SNAPSHOT -> Unit
+             }
+             ui.postDelayed(this, 1000L)
+@@ -143,7 +147,10 @@
+             text = "‹"; contentDescription = "Предыдущий период"; minHeight = dp(48)
+             setOnClickListener { shiftDate(-1) }
+         }
+-        dateLabel = label("", 14f).apply { gravity = android.view.Gravity.CENTER; isSaveEnabled = false }
++        dateLabel = label("", 14f).apply {
++            gravity = android.view.Gravity.CENTER; isSaveEnabled = false
++            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
++        }
+         val next = Button(this).apply {
+             text = "›"; contentDescription = "Следующий период"; minHeight = dp(48)
+             setOnClickListener { shiftDate(1) }
+@@ -236,11 +243,13 @@
+         val agenda = CommercialPublicAgenda.create(source) ?: run {
+             clearSession(); status.setText(R.string.commercial_reader_failed); return
+         }
+-        val selection = agenda.select(period, anchor)
++        synchronizeAgendaDate()
++        val selection = agenda.select(period, anchor.date)
+         val rowsData = selection.rows
+         modes.visibility = View.VISIBLE
+         dateBar.visibility = if (period == CommercialAgendaPeriod.CASES) View.GONE else View.VISIBLE
+-        dateLabel.text = periodLabel()
++        val dateText = CommercialPublicAgenda.periodLabel(period, anchor.date)
++        if (dateLabel.text.toString() != dateText) dateLabel.text = dateText
+         summary.text = "Записей: ${rowsData.size} • Дата не подтверждена: ${selection.unknownDateCount}"
+         summary.visibility = View.VISIBLE
+         rows.adapter = object : BaseAdapter() {
+@@ -296,16 +305,14 @@
+             case.instance.ifBlank { unspecified }, whenText)
+     }
+ 
+-    private fun periodLabel(): String {
+-        val format = DateTimeFormatter.ofPattern("dd.MM.uuuu", Locale.ROOT)
+-        return when (period) {
+-            CommercialAgendaPeriod.CASES -> ""
+-            CommercialAgendaPeriod.DAY -> anchor.format(format)
+-            CommercialAgendaPeriod.WEEK -> anchor.minusDays((anchor.dayOfWeek.value - 1).toLong()).let {
+-                "${it.format(format)} – ${it.plusDays(6).format(format)}"
+-            }
+-            CommercialAgendaPeriod.MONTH -> anchor.format(DateTimeFormatter.ofPattern("MM.uuuu", Locale.ROOT))
+-        } + " (МСК)"
++    // Only a changed visible date range warrants a new render or accessibility announcement.
++    private fun synchronizeAgendaDate(): Boolean {
++        val next = anchor.refreshed(Instant.now())
++        if (next == anchor) return false
++        val previousDate = anchor.date
++        anchor = next
++        return CommercialPublicAgenda.periodLabel(period, previousDate) !=
++            CommercialPublicAgenda.periodLabel(period, anchor.date)
+     }
+ 
+     private fun viewAdmitted(): Boolean =
+@@ -313,7 +320,7 @@
+ 
+     private fun shiftDate(delta: Long) {
+         if (!viewAdmitted()) return
+-        anchor = CommercialPublicAgenda.shift(period, anchor, delta)
++        anchor = anchor.shifted(period, delta, Instant.now())
+         render()
+     }
+ 
+@@ -341,7 +348,7 @@
+         if (!allowed || !::rows.isInitialized) return
+         hideRows()
+         period = CommercialAgendaPeriod.CASES
+-        anchor = CommercialPublicAgenda.referenceDate(Instant.now())
++        anchor = CommercialAgendaAnchor.current(Instant.now())
+         modes.check(modes.getChildAt(0).id)
+         input.text.clear()
+         setButtons(false)

@@ -72,6 +72,36 @@
       "path": "patches/ios/fail-closed-presentation.patch",
       "bytes": 10560,
       "sha256": "96929b3a1aa5ff106bdf468eb0ff1ee55d664d41a257e63f7a71006ab7e3243d"
+    },
+    {
+      "path": "patches/android/calendar-reference-boundary-source.patch",
+      "bytes": 9987,
+      "sha256": "786b71dff0e06b0c0ebfda39991d3a1e91039f2c821bfcf95e6b74aa7240a3fb"
+    },
+    {
+      "path": "patches/android/calendar-reference-boundary-tests.patch",
+      "bytes": 3825,
+      "sha256": "a56bc37f04f6374134379808a10e3168edf2a15ce5b092e5f475632400c06179"
+    },
+    {
+      "path": "patches/ios/calendar-midnight.patch",
+      "bytes": 6622,
+      "sha256": "4b3969160dc11efdf862c37e953f991e137c9a264abffc23583f5f14a2a4ace0"
+    },
+    {
+      "path": "patches/windows/version-resource-helper-r2.patch",
+      "bytes": 7654,
+      "sha256": "bb7c2a214c203a7162bc72a2f1d5983e3322530619ec0fbcbab30027c4a79864"
+    },
+    {
+      "path": "patches/windows/installer-profile-invariants.patch",
+      "bytes": 7398,
+      "sha256": "21769c6248a6681b3ff0b9fd5da21b41d06949368c7ed951789c3ff081fdd9fb"
+    },
+    {
+      "path": "patches/windows/version-metadata-consistency.patch",
+      "bytes": 7423,
+      "sha256": "88fdd18aeba695dd303a4dc1950f0d898c38ebfd939805982d8a5513b54250a6"
     }
   ],
   "checks": {
@@ -82,7 +112,15 @@
       "ios_unsigned_compile": 52893817299,
       "macos_fixture_stage4": 52893216364,
       "macos_fixture_stage5": 52894202605,
-      "macos_fixture_stage6": 52895060324
+      "macos_fixture_stage6": 52895060324,
+      "android_calendar_unsigned_compile": 52896306894,
+      "ios_presentation_unsigned_compile": 52896425097,
+      "windows_synthetic_versioninfo_r3": 52896519373
+    },
+    "latest_native_proof_scope": {
+      "android_calendar_unsigned_compile": "Release-variant unsigned compile only; no APK uploaded, no device acceptance.",
+      "ios_presentation_unsigned_compile": "Unsigned presentation compile only; no device acceptance or App Store release.",
+      "windows_synthetic_versioninfo_r3": "Synthetic PE version resource only; no commercial executable or installer."
     }
   }
 }

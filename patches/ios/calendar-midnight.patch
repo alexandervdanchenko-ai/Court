@@ -1,0 +1,114 @@
+diff --git a/ios/CourtCore/Sources/CourtCore/PersonalReader.swift b/ios/CourtCore/Sources/CourtCore/PersonalReader.swift
+--- a/ios/CourtCore/Sources/CourtCore/PersonalReader.swift
++++ b/ios/CourtCore/Sources/CourtCore/PersonalReader.swift
+@@ -143,4 +143,7 @@
+     case today, nextSevenDays, upcoming
+ }
++public enum PersonalAgendaDayRelation: Equatable {
++    case past, today, tomorrow, later
++}
+ public struct PersonalAgendaDay {
+     public let day:Date
+@@ -161,4 +164,16 @@
+         calendar.locale=Locale(identifier:"ru_RU")
+         return calendar
++    }
++
++    /// Relative date labels share the exact same Moscow-date anchor as filtering.
++    /// A court wall-clock date remains synthetic: never convert its unknown zone.
++    public static func dayRelation(_ date:Date,relativeTo reference:Date) -> PersonalAgendaDayRelation {
++        let calendar=Self.calendar
++        let day=calendar.startOfDay(for:date)
++        let today=calendar.startOfDay(for:reference)
++        if day<today { return .past }
++        if day==today { return .today }
++        if let tomorrow=calendar.date(byAdding:.day,value:1,to:today),day==tomorrow { return .tomorrow }
++        return .later
+     }
+ 
+diff --git a/ios/CourtMobile/Sources/PersonalMobileViews.swift b/ios/CourtMobile/Sources/PersonalMobileViews.swift
+--- a/ios/CourtMobile/Sources/PersonalMobileViews.swift
++++ b/ios/CourtMobile/Sources/PersonalMobileViews.swift
+@@ -58,17 +58,18 @@
+         switch value {
+         case .today: return "Сегодня (МСК)"
+-        case .nextSevenDays: return "7 дней (МСК)"
+-        case .upcoming: return "Все будущие"
+-        }
+-    }
+-
+-    private func dayTitle(_ date:Date) -> String {
+-        let calendar=PersonalAgenda.calendar
+-        if calendar.isDateInToday(date) { return "Сегодня (МСК) · "+PersonalAgenda.dateText(date) }
+-        if calendar.isDateInTomorrow(date) { return "Завтра (МСК) · "+PersonalAgenda.dateText(date) }
+-        return PersonalAgenda.dateText(date)
+-    }
+-
+-    private func row(_ c:PersonalReaderCase,agenda:Bool) -> some View {
++        case .nextSevenDays: return "7 календарных дней (МСК)"
++        case .upcoming: return "Сегодня и далее (МСК)"
++        }
++    }
++
++    private func dayTitle(_ date:Date,reference:Date) -> String {
++        switch PersonalAgenda.dayRelation(date,relativeTo:reference) {
++        case .today: return "Сегодня (МСК) · "+PersonalAgenda.dateText(date)
++        case .tomorrow: return "Завтра (МСК) · "+PersonalAgenda.dateText(date)
++        case .past,.later: return PersonalAgenda.dateText(date)
++        }
++    }
++
++    private func row(_ c:PersonalReaderCase,agenda:Bool,reference:Date) -> some View {
+         VStack(alignment:.leading,spacing:5) {
+             Text("№ "+(c.number.isEmpty ? "не указан" : c.number)).font(.headline).foregroundStyle(CourtDesign.text)
+@@ -79,8 +80,8 @@
+                 let d=hearing.date
+                 let known=hearing.hasKnownTime
+-                let past=PersonalAgenda.calendar.startOfDay(for:d)<PersonalAgenda.calendar.startOfDay(for:Date())
+-                let label=PersonalAgenda.dateText(d)+(known ? " "+PersonalAgenda.timeText(d)+" · пояс не указан" : " · время не указано")
++                let past=PersonalAgenda.dayRelation(d,relativeTo:reference) == .past
++                let label=PersonalAgenda.dateText(d)+(known ? " "+PersonalAgenda.timeText(d)+" · местное время суда, пояс не указан" : " · время не указано")
+                 if agenda {
+-                    CourtStatusLabel(icon:"clock",title:known ? PersonalAgenda.timeText(d)+" · пояс не указан" : "Время не указано",emphasis:known)
++                    CourtStatusLabel(icon:"clock",title:known ? PersonalAgenda.timeText(d)+" · местное время суда, пояс не указан" : "Время не указано",emphasis:known)
+                 } else {
+                     CourtStatusLabel(icon:"calendar",title:(past ? "Прошедшая дата в снимке: " : "")+label,emphasis:!past)
+@@ -97,5 +98,7 @@
+     @ViewBuilder
+     private func agenda(_ cases:[PersonalReaderCase]) -> some View {
+-        let result=PersonalAgenda.build(cases:cases,period:period)
++        // Capture once, so filtering, headings and rows agree even at midnight.
++        let reference=Date()
++        let result=PersonalAgenda.build(cases:cases,period:period,now:reference)
+         HStack {
+             Text("Период").foregroundStyle(CourtDesign.text)
+@@ -109,5 +112,5 @@
+         }.padding(16).background(CourtDesign.surface)
+         CourtSectionHeading(title:"Назначения в снимке",detail:String(result.count))
+-        Text("Периоды считаются по дате Москвы. Время по данным суда; часовой пояс не указан.")
++        Text("Периоды считаются по календарной дате Москвы, включая сегодня. Время указано по данным суда; его часовой пояс неизвестен.")
+             .font(.caption).foregroundStyle(CourtDesign.muted).padding(.horizontal,16).padding(.bottom,8)
+         if result.days.isEmpty {
+@@ -116,7 +119,7 @@
+         }
+         ForEach(result.days,id:\.day) { day in
+-            CourtSectionHeading(title:dayTitle(day.day),detail:String(day.cases.count))
++            CourtSectionHeading(title:dayTitle(day.day,reference:reference),detail:String(day.cases.count))
+             ForEach(Array(day.cases.enumerated()),id:\.offset) { _,c in
+-                row(c,agenda:true)
++                row(c,agenda:true,reference:reference)
+                 Divider().overlay(CourtDesign.line).padding(.leading,16)
+             }
+@@ -147,4 +150,5 @@
+                             agenda(matching)
+                         } else {
++                            let reference=Date()
+                             let entries=matching.map { c in
+                                 (record:c,date:PersonalHearingDate.parse(c.next_hearing)?.date ?? .distantFuture)
+@@ -158,5 +162,5 @@
+                             }
+                             ForEach(Array(entries.enumerated()),id:\.offset) { _,c in
+-                                row(c,agenda:false)
++                                row(c,agenda:false,reference:reference)
+                                 Divider().overlay(CourtDesign.line).padding(.leading,16)
+                             }
