@@ -405,6 +405,12 @@
         "bytes": 5335,
         "sha256": "f6e192812cb9cb1d19334880ebb0c395892714dd6b984d9aba6da7499bbe4468",
         "scope": "Public CI evidence only; not a release or deliverable binary."
+      },
+      {
+        "path": "evidence/native-macos-20261231.md",
+        "bytes": 2071,
+        "sha256": "1d1996b712a8f832337bd69b1114cdbf6e34c5c0a4835e8eee246174ead7bce1",
+        "scope": "Public isolated native fixture recovery evidence only; not a full app or a release."
       }
     ]
   }
