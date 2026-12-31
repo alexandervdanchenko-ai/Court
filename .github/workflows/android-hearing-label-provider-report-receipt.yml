@@ -1,0 +1,600 @@
+name: Android Activity compile with provider report receipt (review only)
+
+'on':
+  push:
+    branches:
+      - 'review/android-hearing-label-provider-report-receipt-20261231'
+
+permissions:
+  contents: read
+
+jobs:
+  hearing-label-provider-report-receipt:
+    if: >-
+      github.event_name == 'push' &&
+      github.repository == 'alexandervdanchenko-ai/Court' &&
+      github.ref == 'refs/heads/review/android-hearing-label-provider-report-receipt-20261231' &&
+      github.event.created == false &&
+      github.event.deleted == false &&
+      github.event.forced == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      SOURCE_COMMIT: 'ee3a4af94a23f4dcd0ff31222a397c36a095e640'
+    steps:
+      - name: Checkout the event commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 4
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify the reviewed source snapshot
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import hashlib, json, os, re, subprocess, sys
+          from pathlib import Path
+
+          def require(value):
+              if not value:
+                  raise ValueError('gate')
+
+          def git(*args):
+              return subprocess.check_output(['git', *args], stderr=subprocess.DEVNULL)
+
+          def verify():
+              safe_root = 'edaac761ab9155cc6e4d33ee49d4e087703fe1dc'
+              source = os.environ['SOURCE_COMMIT']
+              old_source = '435f2cb61d75e440612c1a5d35dbe82f18e80d6c'
+              old_tree = '75d5f7fa1783c872085e0a6baec85141989c1612'
+              old_android = '0ecad1b9009b9079ac6169f0629dacd930e827e1'
+              source_tree = '859f6ad308042f41bb0aa4549b0195832ef469d0'
+              android_tree = 'daa15a0f8bb987f4d232d67640e8e122e72c7c8c'
+              fileset = 'f75027054b75835e5d2668a9521505294d3f774a92397347b8890c8c63a6559a'
+              workflow = '.github/workflows/android-hearing-label-provider-report-receipt.yml'
+              require(re.fullmatch(r'[0-9a-f]{40}', source))
+              require(os.environ['GITHUB_EVENT_NAME'] == 'push')
+              require(os.environ['GITHUB_REF'] == 'refs/heads/review/android-hearing-label-provider-report-receipt-20261231')
+              require(os.environ['GITHUB_REPOSITORY'] == 'alexandervdanchenko-ai/Court')
+              event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_bytes())
+              require(event['created'] is False and event['deleted'] is False and event['forced'] is False)
+              require(event['ref'] == os.environ['GITHUB_REF'])
+              require(event['before'] == source and event['after'] == os.environ['GITHUB_SHA'])
+              require(git('rev-parse', 'HEAD').decode().strip() == os.environ['GITHUB_SHA'])
+              require(git('show', '-s', '--format=%P', 'HEAD').decode().strip() == source)
+              require(git('show', '-s', '--format=%P', source).decode().strip() == old_source)
+              require(git('show', '-s', '--format=%P', old_source).decode().strip() == safe_root)
+              require(git('show', '-s', '--format=%P', safe_root).decode().strip() == '')
+              require(git('rev-parse', safe_root + '^{tree}').decode().strip() == '7c1be4ca49ffc3511f6ab436260fc399a5c1cc66')
+              require(git('rev-parse', old_source + '^{tree}').decode().strip() == old_tree)
+              require(git('rev-parse', old_source + ':android').decode().strip() == old_android)
+              require(git('rev-parse', source + '^{tree}').decode().strip() == source_tree)
+              require(git('rev-parse', 'HEAD:android').decode().strip() == android_tree)
+              activity = 'android/app/src/main/java/ru/danchenko/courtmonitor/CommercialReaderActivity.kt'
+              core = 'android/core/src/main/kotlin/ru/danchenko/courtmonitor/core/CommercialPublicAgenda.kt'
+              test = 'android/core/src/test/kotlin/ru/danchenko/courtmonitor/core/CommercialHearingLabelTest.kt'
+              changed = git('diff-tree', '--no-commit-id', '--name-status', '--no-renames', '-r', '-z', old_source, source)
+              require(changed == b'M\0' + activity.encode('ascii') + b'\0M\0' + core.encode('ascii') + b'\0A\0' + test.encode('ascii') + b'\0')
+              require(git('rev-parse', old_source + ':' + activity).decode().strip() == '9a38a2cba55d3b8629483c813a42156bf13b5a7f')
+              require(git('rev-parse', source + ':' + activity).decode().strip() == 'f1bffa311c159f12f6fbb10fa3fdbfe9b49532a5')
+              require(git('rev-parse', old_source + ':' + core).decode().strip() == 'd8028624525dc0c28da81be471eac5072fb970ec')
+              require(git('rev-parse', source + ':' + core).decode().strip() == 'cb8050a0f4817a632f8e4f7368281ea7b5d06615')
+              require(git('rev-parse', source + ':' + test).decode().strip() == 'c664a9421b507fa78177332188b567ef45d9bbd5')
+              expected_change = b'A\0' + workflow.encode('ascii') + b'\0'
+              require(git('diff-tree', '--no-commit-id', '--name-status', '--no-renames', '-r', '-z', source, 'HEAD') == expected_change)
+              require(not git('status', '--porcelain', '--untracked-files=all'))
+              require(not git('clean', '-ndx'))  # preview only, includes ignored leftovers
+              rows = {}
+              workflow_seen = False
+              for record in git('ls-tree', '-r', '-z', '--full-tree', 'HEAD').split(b'\0'):
+                  if not record:
+                      continue
+                  meta, raw_path = record.split(b'\t', 1)
+                  mode, kind, oid = meta.decode('ascii').split(' ')
+                  path = raw_path.decode('utf-8', 'strict')
+                  require(re.fullmatch(r'[A-Za-z0-9._/-]+', path))
+                  require(all(p not in ('', '.', '..', '.git') for p in path.split('/')))
+                  require(kind == 'blob' and mode in ('100644', '100755'))
+                  require(re.fullmatch(r'[0-9a-f]{40}', oid))
+                  file = Path(path)
+                  require(file.is_file() and not file.is_symlink())
+                  raw = file.read_bytes()
+                  require(len(raw) == int(git('cat-file', '-s', oid)))
+                  require(raw == git('cat-file', 'blob', oid))
+                  require(git('hash-object', '--no-filters', '--', path).decode().strip() == oid)
+                  if path == workflow:
+                      require(not workflow_seen and mode == '100644')
+                      workflow_seen = True
+                  else:
+                      require(path.startswith('android/') and path not in rows)
+                      rows[path] = f'{mode} {len(raw)} {hashlib.sha256(raw).hexdigest()}  {path}\n'
+              require(workflow_seen and len(rows) == 91)
+              canonical = ''.join(rows[p] for p in sorted(rows)).encode('utf-8')
+              require(hashlib.sha256(canonical).hexdigest() == fileset)
+
+          try:
+              verify()
+          except Exception:
+              print('Source provenance gate failed.', file=sys.stderr)
+              sys.exit(1)
+          print('Reviewed source provenance gate passed.')
+          PY
+
+      - name: Verify the installed toolchain and Gradle wrapper
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -x "${JAVA_HOME_17_X64:?}/bin/java"
+          "${JAVA_HOME_17_X64}/bin/java" -version 2>&1 | grep -Eq '(openjdk|java) version "17\.'
+          test -x "${JAVA_HOME_17_X64}/bin/javac"
+          test "${ANDROID_HOME:?}" = '/usr/local/lib/android/sdk'
+          test "${ANDROID_SDK_ROOT:?}" = "$ANDROID_HOME"
+          test -r "$ANDROID_HOME/platforms/android-36/android.jar"
+          test -x "$ANDROID_HOME/build-tools/36.0.0/aapt2"
+          printf '%s  %s\n' '81a82aaea5abcc8ff68b3dfcb58b3c3c429378efd98e7433460610fecd7ae45f' 'android/gradle/wrapper/gradle-wrapper.jar' | sha256sum --check --status
+          grep -Fqx 'distributionUrl=https\://services.gradle.org/distributions/gradle-8.13-bin.zip' android/gradle/wrapper/gradle-wrapper.properties
+          grep -Fqx 'distributionSha256Sum=20f1b1176237254a6fc204d8434196fa11a4cfb387567519c61556e8710aed78' android/gradle/wrapper/gradle-wrapper.properties
+          printf '%s\n' 'Pinned toolchain and wrapper checks passed.'
+
+      - name: Compile the release Kotlin source and verify Activity class only
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          if ! scratch="$(mktemp -d "${RUNNER_TEMP:?}/courtmonitor-activity-compile.XXXXXX" 2>/dev/null)"; then
+              echo HOLD_ACTIVITY_SOURCE
+              exit 1
+          fi
+          trap 'rm -rf -- "$scratch" 2>/dev/null || true' EXIT
+          if ! mkdir -p "$scratch/source" "$scratch/home" "$scratch/gradle" 2>/dev/null ||
+             ! git archive --format=tar "$SOURCE_COMMIT" 2>/dev/null | /usr/bin/tar -xf - -C "$scratch/source" 2>/dev/null; then
+              echo HOLD_ACTIVITY_SOURCE
+              exit 1
+          fi
+          verify_snapshot() {
+              python3 -I - "$scratch/source" "$SOURCE_COMMIT" "$1" <<'PY'
+          import hashlib, pathlib, re, subprocess, sys
+          try:
+              root=pathlib.Path(sys.argv[1]).resolve(strict=True)
+              commit=sys.argv[2]
+              phase=sys.argv[3]
+              assert commit=='ee3a4af94a23f4dcd0ff31222a397c36a095e640' and phase in ('before','after')
+              raw=subprocess.check_output(['git','ls-tree','-r','-z','--full-tree',commit],stderr=subprocess.DEVNULL)
+              rows={}
+              for record in raw.split(b'\0'):
+                  if not record: continue
+                  meta,p=record.split(b'\t',1)
+                  mode,kind,oid=meta.decode('ascii').split(' ')
+                  name=p.decode('ascii')
+                  assert name.startswith('android/') and re.fullmatch(r'[A-Za-z0-9._/-]+',name)
+                  assert all(x not in ('','.','..','.git') for x in name.split('/'))
+                  assert kind=='blob' and mode=='100644' and name not in rows
+                  f=root/name
+                  assert f.is_file() and not f.is_symlink() and f.resolve()==f.absolute()
+                  b=f.read_bytes()
+                  assert b==subprocess.check_output(['git','cat-file','blob',oid],stderr=subprocess.DEVNULL)
+                  rows[name]=f'{mode} {len(b)} {hashlib.sha256(b).hexdigest()}  {name}\n'
+              assert len(rows)==91 and hashlib.sha256(''.join(rows[k] for k in sorted(rows)).encode()).hexdigest()=='f75027054b75835e5d2668a9521505294d3f774a92397347b8890c8c63a6559a'
+              if phase=='before':
+                  assert {str(f.relative_to(root)) for f in root.rglob('*') if f.is_file()}==set(rows)
+                  assert not (root/'android/app/build').exists() and not (root/'android/core/build').exists()
+              for p in ('tests/fixtures/mobile_relay','ios/CourtCore/Tests/CourtCoreTests/Fixtures','android/app/src/androidTest/assets/test_tls','tests/fixtures/signed_access'):
+                  # Never fabricate fixture dirs; any real tracked files remain as admitted source.
+                  assert not (root/p).exists()
+          except Exception:
+              print('HOLD_ACTIVITY_SOURCE',file=sys.stderr)
+              sys.exit(1)
+          PY
+          }
+          verify_snapshot before
+          cat > "$scratch/compile-gate.gradle" <<'GROOVY'
+          import org.gradle.api.Action
+          import org.gradle.api.GradleException
+          import org.gradle.api.artifacts.ProjectDependency
+          import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+          import org.gradle.api.artifacts.component.ProjectComponentIdentifier
+          import org.gradle.api.artifacts.result.ResolvedDependencyResult
+          import groovy.json.JsonOutput
+          import java.nio.file.Files
+          import java.nio.file.LinkOption
+
+          def fixedTarget = ':app:compileReleaseKotlin'
+          // Exact graph sets from successful public producer metadata proof.
+          def appPaths=[
+              ':app:checkKotlinGradlePluginConfigurationErrors',
+              ':app:checkReleaseAarMetadata',
+              fixedTarget,
+              ':app:compileReleaseNavigationResources',
+              ':app:createReleaseCompatibleScreenManifests',
+              ':app:extractDeepLinksRelease',
+              ':app:generateReleaseBuildConfig',
+              ':app:generateReleaseResValues',
+              ':app:generateReleaseResources',
+              ':app:mapReleaseSourceSetPaths',
+              ':app:mergeReleaseResources',
+              ':app:packageReleaseResources',
+              ':app:parseReleaseLocalResources',
+              ':app:preBuild',
+              ':app:preReleaseBuild',
+              ':app:processReleaseMainManifest',
+              ':app:processReleaseManifest',
+              ':app:processReleaseManifestForPackage',
+              ':app:processReleaseNavigationResources',
+              ':app:processReleaseResources'
+          ] as Set
+          def corePaths=[
+              ':core:checkKotlinGradlePluginConfigurationErrors',
+              ':core:classes',
+              ':core:compileJava',
+              ':core:compileKotlin',
+              ':core:jar',
+              ':core:processResources'
+          ] as Set
+          def allPaths=(appPaths+corePaths) as Set
+          def configurations=[]
+          def runtimeConfigurations=[]
+          def types = [
+              ':app:packageReleaseResources': 'com.android.build.gradle.tasks.MergeResources',
+              ':app:mergeReleaseResources': 'com.android.build.gradle.tasks.MergeResources',
+              ':app:processReleaseManifestForPackage': 'com.android.build.gradle.tasks.ProcessPackagedManifestTask',
+              ':app:processReleaseManifest': 'com.android.build.gradle.tasks.ProcessMultiApkApplicationManifest',
+              ':app:processReleaseResources': 'com.android.build.gradle.internal.res.LinkApplicationAndroidResourcesTask',
+              ':app:compileReleaseKotlin': 'org.jetbrains.kotlin.gradle.tasks.KotlinCompile',
+              ':core:compileKotlin': 'org.jetbrains.kotlin.gradle.tasks.KotlinCompile',
+              ':core:jar': 'org.gradle.api.tasks.bundling.Jar'
+          ]
+          def hasType = { task, expected ->
+              Class c=task.getClass()
+              while(c != null) {
+                  if(c.name == expected) return true
+                  c=c.superclass
+              }
+              return false
+          }
+          def guard = { ok ->
+              if (!ok) throw new GradleException('HOLD_ACTIVITY_GRAPH')
+          }
+          def scope = new File(System.getenv('ACTIVITY_SCOPE')).canonicalFile
+          def appBuild = new File(scope,'source/android/app/build').canonicalFile
+          def coreBuild = new File(scope,'source/android/core/build').canonicalFile
+          def graphReceipt = new File(scope,'graph-ok')
+          def compileReceipt = new File(scope,'compile-ok')
+          def below = { file, root -> file.toPath().startsWith(root.toPath()) }
+          // Official AGP Component.compileConfiguration, captured exactly
+          // once for the release variant. No mutation of model or tasks.
+          gradle.beforeProject { project ->
+              if (project.path == ':app') {
+                  project.pluginManager.withPlugin('com.android.application') {
+                      def components=project.extensions.getByName('androidComponents')
+                      guard(components.pluginVersion.version=='8.13.2')
+                      components.onVariants(components.selector().withName('release'), { variant ->
+                          guard(variant.name=='release' && variant.buildType=='release')
+                          configurations.add(variant.compileConfiguration)
+                          guard(configurations.size()==1)
+                          runtimeConfigurations.add(variant.runtimeConfiguration)
+                          guard(runtimeConfigurations.size()==1)
+                      } as Action)
+                  }
+              }
+          }
+          gradle.taskGraph.whenReady { graph ->
+              try {
+                  guard(!gradle.startParameter.dryRun)
+                  guard(gradle.startParameter.taskNames == [fixedTarget])
+                  guard(!gradle.startParameter.configurationCacheRequested)
+                  guard(gradle.includedBuilds.isEmpty())
+                  guard(gradle.rootProject.rootDir.canonicalFile == new File(scope,'source/android').canonicalFile)
+                  guard(gradle.rootProject.allprojects*.path.toSet() == [':',':app',':core'].toSet())
+                  def app=gradle.rootProject.project(':app')
+                  guard(app.extensions.getByName('androidComponents').pluginVersion.version == '8.13.2')
+                  def cfg=app.configurations.getByName('releaseCompileClasspath')
+                  guard(configurations.size()==1 && configurations[0].is(cfg))
+                  guard(cfg.name=='releaseCompileClasspath' && cfg.canBeResolved && !cfg.canBeConsumed)
+                  def declared=app.configurations.getByName('implementation').dependencies.withType(ProjectDependency)
+                  guard(declared.size()==1 && declared.iterator().next().getPath()==':core')
+                  def inherited=cfg.allDependencies.withType(ProjectDependency)
+                  guard(inherited.size()==1 && inherited.iterator().next().getPath()==':core')
+                  def tasks=graph.allTasks
+                  guard(tasks.size()==26 && tasks*.path.toSet()==allPaths)
+                  def desired=tasks.find { it.path==fixedTarget }
+                  def jar=tasks.find { it.path==':core:jar' }
+                  guard(desired!=null && jar!=null && jar instanceof org.gradle.api.tasks.bundling.Jar)
+                  guard(tasks.every{it.getFinalizedBy().getDependencies(it).isEmpty()})
+                  def closure={ seed ->
+                      def reached=[] as Set
+                      def pending=[seed]
+                      while(!pending.isEmpty()) {
+                          def task=pending.remove(pending.size()-1)
+                          guard(task in tasks)
+                          if(reached.add(task)) {
+                              guard(reached.size()<=26)
+                              pending.addAll(graph.getDependencies(task))
+                          }
+                      }
+                      return reached
+                  }
+                  def direct=closure(desired)
+                  guard(direct*.path.toSet()==appPaths)
+                  // Public producer metadata only, not cfg.files, resolve(),
+                  // artifact files, transforms, classpath values or contents.
+                  def roots=cfg.getBuildDependencies().getDependencies(null)
+                  guard(roots.size()==1 && roots.contains(jar))
+                  def producer=closure(jar)
+                  guard(producer*.path.toSet()==corePaths)
+                  guard(direct.intersect(producer).isEmpty())
+                  guard((direct+producer).toSet()==tasks.toSet())
+                  for (task in tasks) {
+                      guard(task.getFinalizedBy().getDependencies(task).isEmpty())
+                      if (types.containsKey(task.path)) guard(hasType(task,types[task.path]))
+                      for (output in task.outputs.files.files) {
+                          def dest=output.canonicalFile
+                          guard(below(dest,appBuild) || below(dest,coreBuild))
+                          guard(!(dest.name.toLowerCase(java.util.Locale.ROOT) ==~ /.*[.](apk|aab|apks|aar)/))
+                          guard(!below(dest,new File(appBuild,'outputs/apk').canonicalFile))
+                          guard(!below(dest,new File(appBuild,'outputs/bundle').canonicalFile))
+                      }
+                  }
+                  guard(!graphReceipt.exists() && !compileReceipt.exists())
+                  graphReceipt.text='GRAPH_OK\n'
+              } catch(Exception ignored) {
+                  throw new GradleException('HOLD_ACTIVITY_GRAPH')
+              }
+          }
+          gradle.taskGraph.afterTask { task, state ->
+              if (task.path != fixedTarget) return
+              try {
+                  if (!state.executed || !state.didWork || state.skipped || state.noSource || state.failure != null)
+                      throw new GradleException('HOLD_ACTIVITY_EXECUTION')
+                  def dest=task.destinationDirectory.get().asFile.canonicalFile
+                  if (!below(dest,appBuild)) throw new GradleException('HOLD_ACTIVITY_CLASS')
+                  def file=new File(dest,'ru/danchenko/courtmonitor/CommercialReaderActivity.class')
+                  if (!file.isFile() || Files.isSymbolicLink(file.toPath()) || file.canonicalFile!=file.absoluteFile ||
+                      file.length()<8 || file.length()>1048576)
+                      throw new GradleException('HOLD_ACTIVITY_CLASS')
+                  def relative=scope.toPath().relativize(file.toPath()).toString()
+                  if (!(relative ==~ /source\/android\/app\/build\/[A-Za-z0-9._\/-]+\/ru\/danchenko\/courtmonitor\/CommercialReaderActivity[.]class/))
+                      throw new GradleException('HOLD_ACTIVITY_CLASS')
+                  compileReceipt.text=relative+'\n'
+              } catch(Exception ignored) {
+                  throw new GradleException('HOLD_ACTIVITY_CLASS')
+              }
+          }
+          // Distinct execution-time metadata receipt. No artifact collection,
+          // artifact downloads, source paths or arbitrary displayName values.
+          gradle.taskGraph.afterTask { task, state ->
+              if (task.path != fixedTarget || !state.executed || !state.didWork ||
+                  state.skipped || state.noSource || state.failure != null) return
+              try {
+                  def app=gradle.rootProject.project(':app')
+                  def cfg=app.configurations.getByName('releaseRuntimeClasspath')
+                  guard(runtimeConfigurations.size()==1 && runtimeConfigurations[0].is(cfg))
+                  guard(cfg.name=='releaseRuntimeClasspath' && cfg.canBeResolved && !cfg.canBeConsumed)
+                  def graph=cfg.incoming.resolutionResult
+                  def edges=graph.allDependencies
+                  guard(edges.size()<=1024 && edges.every{it instanceof ResolvedDependencyResult})
+                  def components=graph.allComponents
+                  guard(components.size()>2 && components.size()<=152)
+                  def projects=[] as Set
+                  def coords=[]
+                  def safeG={ s -> s instanceof String && s==~ /[A-Za-z0-9][A-Za-z0-9_.-]{0,119}/ }
+                  def safeA={ s -> s instanceof String && s==~ /[A-Za-z0-9][A-Za-z0-9_.-]{0,79}/ }
+                  def safeV={ s -> s instanceof String && s==~ /[0-9][A-Za-z0-9_.-]{0,47}/ && !s.toUpperCase(java.util.Locale.ROOT).contains('SNAPSHOT') }
+                  for (component in components) {
+                      def id=component.id
+                      if (id instanceof ModuleComponentIdentifier) {
+                          def g=id.group; def a=id.module; def v=id.version
+                          guard(safeG(g) && safeA(a) && safeV(v))
+                          coords.add([g,a,v])
+                      } else if (id instanceof ProjectComponentIdentifier) {
+                          guard(id.projectPath in [':app',':core'])
+                          guard(projects.add(id.projectPath))
+                      } else {
+                          throw new GradleException('HOLD_PROVIDER_RUNTIME_METADATA')
+                      }
+                  }
+                  guard(projects==[':app',':core'].toSet())
+                  guard(coords.size()>0 && coords.size()<=150 && coords.toSet().size()==coords.size())
+                  guard(coords.contains(['androidx.core','core-ktx','1.17.0']))
+                  def receipt=new File(scope,'runtime-coordinates.json')
+                  guard(!receipt.exists())
+                  receipt.text=JsonOutput.toJson(coords.sort{it.join(':')})+'\n'
+                  guard(receipt.length()>0 && receipt.length()<=65536)
+              } catch(Exception ignored) {
+                  // R3 compilation acceptance is independent of this receipt.
+                  // A missing bounded receipt causes diagnostic HOLD below.
+                  def f=new File(scope,'runtime-coordinates.json')
+                  if(f.exists()) f.delete()
+              }
+          }
+          GROOVY
+          if ! (
+              cd "$scratch/source/android"
+              java_home="${JAVA_HOME_17_X64:?}"
+              env -i HOME="$scratch/home" GRADLE_USER_HOME="$scratch/gradle" JAVA_HOME="$java_home" PATH="$java_home/bin:/usr/bin:/bin" ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" ACTIVITY_SCOPE="$scratch" LC_ALL=C.UTF-8 "$java_home/bin/java" -classpath gradle/wrapper/gradle-wrapper.jar org.gradle.wrapper.GradleWrapperMain --no-daemon --no-build-cache --no-configuration-cache --no-parallel --rerun-tasks --console=plain --quiet --warning-mode=none -Pandroid.builder.sdkDownload=false -Porg.gradle.java.installations.auto-download=false --init-script "$scratch/compile-gate.gradle" :app:compileReleaseKotlin
+          ) > "$scratch/gradle.log" 2>&1; then
+              if ! test -f "$scratch/graph-ok"; then
+                  echo HOLD_ACTIVITY_GRAPH
+              elif ! test -f "$scratch/compile-ok"; then
+                  echo HOLD_ACTIVITY_EXECUTION_OR_CLASS
+              else
+                  echo HOLD_ACTIVITY_POST_EXECUTION
+              fi
+              exit 1
+          fi
+          verify_snapshot after
+          python3 -I - "$scratch" "${JAVA_HOME_17_X64:?}" <<'PY'
+          import os, pathlib, re, subprocess, sys
+          try:
+              scratch=pathlib.Path(sys.argv[1]).resolve(strict=True)
+              graph=scratch/'graph-ok'
+              done=scratch/'compile-ok'
+              assert graph.is_file() and not graph.is_symlink() and graph.read_bytes()==b'GRAPH_OK\n'
+              assert done.is_file() and not done.is_symlink() and 0<done.stat().st_size<=512
+              rel=done.read_text(encoding='ascii').removesuffix('\n')
+              assert re.fullmatch(r'source/android/app/build/[A-Za-z0-9._/-]+/ru/danchenko/courtmonitor/CommercialReaderActivity[.]class',rel)
+              assert all(x not in ('','.','..') for x in rel.split('/'))
+              cls=scratch/rel
+              assert cls.is_file() and not cls.is_symlink() and cls.resolve()==cls.absolute()
+              assert 8<=cls.stat().st_size<=1048576
+              with cls.open('rb') as f: assert f.read(4)==b'\xca\xfe\xba\xbe'
+              # javap reads the exact class file only; it does not run the app.
+              # Capture bounded output privately and require the compiled invocation.
+              with (scratch/'class-readback').open('wb') as out:
+                  r=subprocess.run([sys.argv[2]+'/bin/javap','-p','-c',str(cls)],stdout=out,stderr=subprocess.DEVNULL,timeout=30)
+              f=scratch/'class-readback'
+              assert r.returncode==0 and 0<f.stat().st_size<=1048576
+              data=f.read_bytes()
+              assert b'CommercialReaderActivity' in data
+              assert re.search(rb'invokevirtual[^\r\n]{0,255}CommercialPublicAgenda\$Companion[.]hearingLabel:\(Lru/danchenko/courtmonitor/core/CommercialPublicCaseRow;\)Ljava/lang/String;',data)
+              # Metadata-only bounded walk of the two build directories; no outputs exported.
+              count=0
+              for module in ('app','core'):
+                  root=scratch/'source/android'/module/'build'
+                  assert root.is_dir() and not root.is_symlink() and root.resolve()==root.absolute()
+                  for current, dirs, files in os.walk(root,followlinks=False):
+                      d=pathlib.Path(current)
+                      assert len(d.relative_to(root).parts)<=30
+                      count+=len(dirs)+len(files)
+                      assert count<=30000
+                      for name in dirs+files:
+                          p=d/name
+                          assert not p.is_symlink()
+                          assert p.suffix.lower() not in ('.apk','.aab','.apks','.aar')
+                  assert not (root/'outputs/apk').exists() and not (root/'outputs/bundle').exists()
+          except Exception:
+              print('HOLD_ACTIVITY_READBACK',file=sys.stderr)
+              sys.exit(1)
+          print('HEARING_LABEL_ACTIVITY_COMPILE: exact release Kotlin source and Activity invocation compiled; NO_APP_APK_PROVIDER_OR_DEVICE_ACCEPTANCE')
+          PY
+          python3 -I - "$scratch" <<'PY'
+          import json, pathlib, re, sys
+          
+          HEADER='-- Merging decision tree log ---'
+          CLASS=re.compile(r'androidx(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+')
+          GROUP=re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,119}')
+          ARTIFACT=re.compile(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,79}')
+          VERSION=re.compile(r'[0-9][A-Za-z0-9_.-]{0,47}')
+          ACTION=r'(ADDED|INJECTED|MERGED|REJECTED|IMPLIED|CONVERTED)'
+          NODE_ACTION=re.compile(ACTION+r' from .+')
+          RECORD=re.compile(ACTION+r' from \[([A-Za-z0-9_.-]+):([A-Za-z0-9_.-]+):([A-Za-z0-9_.-]+)\] (.+)')
+          LOCATION=re.compile(r'(/[^\t\r\n]+/AndroidManifest[.]xml)(:[0-9]{1,6}(?::[0-9]{1,6})?(?:-[0-9]{1,6}(?::[0-9]{1,6})?)?)')
+          ATTRIBUTE=re.compile(r'\t[A-Za-z][A-Za-z0-9_.:-]{0,160}')
+          ATTR_ACTION=re.compile(r'\t\t'+ACTION+r' from .+')
+          NODE_HEADER=re.compile(r'[A-Za-z][A-Za-z0-9_.:-]*(?:#[\x20-\x7e]{1,512})?')
+          
+          class Hold(Exception):
+              pass
+          
+          def require(cond):
+              if not cond:
+                  raise Hold()
+          
+          def coordinate(row):
+              require(isinstance(row,list) and len(row)==3 and all(isinstance(x,str) for x in row))
+              g,a,v=row
+              require(GROUP.fullmatch(g) and ARTIFACT.fullmatch(a) and VERSION.fullmatch(v) and 'SNAPSHOT' not in v.upper())
+              return (g,a,v)
+          
+          def runtime_set(raw):
+              require(0<len(raw)<=65536)
+              try:
+                  rows=json.loads(raw.decode('ascii','strict'))
+              except (ValueError,UnicodeError):
+                  raise Hold()
+              require(isinstance(rows,list) and 1<=len(rows)<=150)
+              coords=[coordinate(row) for row in rows]
+              require(len(set(coords))==len(coords) and coords==sorted(coords,key=lambda x: ':'.join(x)))
+              require(('androidx.core','core-ktx','1.17.0') in coords)
+              return set(coords)
+          
+          def safe_record(line, coords, gradle_root):
+              match=RECORD.fullmatch(line)
+              require(match is not None)
+              coord=coordinate(list(match.group(2,3,4)))
+              require(coord in coords)
+              loc=LOCATION.fullmatch(match.group(5))
+              require(loc is not None)
+              # Lexical check only: NEVER open or dereference a report-supplied path.
+              path=loc.group(1)
+              require(path.startswith(gradle_root+'/') and len(path)<=4096)
+              require(all(p not in ('','.','..') for p in path[1:].split('/')))
+              return match.group(1), ':'.join(coord)
+          
+          def provider_records(raw,coords,gradle_root):
+              require(0<len(raw)<=512*1024)
+              try:
+                  data=raw.decode('utf-8','strict')
+              except UnicodeError:
+                  raise Hold()
+              require(all(c in '\t\n' or '\x20'<=c<='\x7e' for c in data))
+              lines=data.splitlines()
+              require(2<=len(lines)<=10000 and lines[0]==HEADER and lines.count(HEADER)==1)
+              require(all(len(s)<=8192 for s in lines))
+              headers=[i for i,line in enumerate(lines) if line.startswith('provider#')]
+              require(len(headers)==1)
+              i=headers[0]
+              name=lines[i][len('provider#'):]
+              require(len(name)<=160 and CLASS.fullmatch(name))
+              j=i+1
+              nodes=[]
+              while j<len(lines) and NODE_ACTION.fullmatch(lines[j]):
+                  nodes.append(safe_record(lines[j],coords,gradle_root))
+                  require(len(nodes)<=16)
+                  j+=1
+              require(len(nodes)>=1)
+              attrs=[]
+              block=0
+              while j<len(lines) and lines[j].startswith('\t'):
+                  require(ATTRIBUTE.fullmatch(lines[j]))
+                  block+=1
+                  require(block<=32)
+                  j+=1
+                  count=0
+                  while j<len(lines) and ATTR_ACTION.fullmatch(lines[j]):
+                      action,coord=safe_record(lines[j][2:],coords,gradle_root)
+                      attrs.append((block,action,coord))
+                      require(len(attrs)<=64)
+                      count+=1
+                      j+=1
+                  require(count>0)
+              if j<len(lines):
+                  require(not NODE_ACTION.fullmatch(lines[j]) and NODE_HEADER.fullmatch(lines[j]))
+              return name,nodes,attrs
+          
+          def bounded_file(file,base,limit):
+              require(file.is_absolute() and file.is_relative_to(base) and '..' not in file.parts)
+              canonical=file.resolve(strict=True)
+              require(canonical==file and canonical.is_relative_to(base) and not file.is_symlink() and file.is_file())
+              require(0<file.stat().st_size<=limit)
+              raw=file.read_bytes()
+              require(0<len(raw)<=limit)
+              return raw
+          
+          def receipt(root):
+              root=root.resolve(strict=True)
+              app_build=root/'source/android/app/build'
+              require(app_build.is_dir() and app_build.resolve(strict=True)==app_build and not app_build.is_symlink())
+              gradle_root=root/'gradle'
+              require(gradle_root.is_dir() and gradle_root.resolve(strict=True)==gradle_root and not gradle_root.is_symlink())
+              coords=runtime_set(bounded_file(root/'runtime-coordinates.json',root,65536))
+              report=bounded_file(app_build/'outputs/logs/manifest-merger-release-report.txt',app_build,512*1024)
+              name,nodes,attrs=provider_records(report,coords,str(gradle_root))
+              lines=['PROVIDER_REPORT_RECORDS_DISCOVERED_NOT_ACCEPTED: report only; surviving merged manifest identity not rechecked',
+                     'REPORT_PROVIDER_CLASS '+name]
+              lines.extend('RUNTIME_COORDINATE '+':'.join(x) for x in sorted(coords))
+              lines.extend('NODE_RECORD '+str(i)+' '+action+' '+coord for i,(action,coord) in enumerate(nodes,1))
+              lines.extend('ATTRIBUTE_RECORD '+str(i)+' BLOCK_'+str(block)+' '+action+' '+coord for i,(block,action,coord) in enumerate(attrs,1))
+              lines.append('PROVIDER_REPORT_RECEIPT_END')
+              result='\n'.join(lines)+'\n'
+              require(len(result.encode('ascii'))<=65536)
+              return result
+          try:
+              result=receipt(pathlib.Path(sys.argv[1]))
+          except Exception:
+              print('HOLD_PROVIDER_REPORT_RECEIPT',file=sys.stderr)
+              sys.exit(1)
+          print(result,end='')
+          PY
