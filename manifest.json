@@ -212,6 +212,16 @@
       "path": "patches/server/test_desktop_payment_provider_visibility.py.txt",
       "bytes": 9793,
       "sha256": "c4c6eaeb8bba9ac1b21f43c1bd3a65fcb0decafd4140dfa7aa35dba0b36e36fe"
+    },
+    {
+      "path": "patches/server/robokassa-invoice-binding-fixture.py.txt",
+      "bytes": 8609,
+      "sha256": "114a9d528bde4492432cd5000ab814b0e9b388e076a37682b43d081f1c92f8bb"
+    },
+    {
+      "path": "patches/server/robokassa-invoice-binding-test.py.txt",
+      "bytes": 8284,
+      "sha256": "cd8972feebc56c0bcc99951ce7a842f88e789db58eaffb8011b44ea2a3655bec"
     }
   ],
   "checks": {
@@ -269,7 +279,8 @@
       "ios_search_scope_copy_r2": "Filtered-selection titles and messages; source-only review, no new native/device proof claimed.",
       "windows_client_directory_empty_state": "Synthetic test-only revised 7/7 local checks; no Qt, real client records, profile or actual commercial build.",
       "windows_client_directory_edit_focus": "Seven exact synthetic tests independent pass; whole private source derivative not independently reconstructed, no Qt or commercial build/native proof. Test-only R2 real clear delta depends on empty-state patch.",
-      "v2_payment_provider_visibility": "Synthetic Flask route regression: baseline 9/12, revised 12/12; six existing YooKassa selection/status checks and two ownership/final-lease guard checks preserved. No live provider, payment, license, real account or production deployment verified."
+      "v2_payment_provider_visibility": "Synthetic Flask route regression: baseline 9/12, revised 12/12; six existing YooKassa selection/status checks and two ownership/final-lease guard checks preserved. No live provider, payment, license, real account or production deployment verified.",
+      "robokassa_invoice_binding_fixture": "Nonshipping synthetic invoice binding only. Author 20/20 incl file/reopen/concurrent; independently exact bytes checked and 17 methods run against separate in-memory subclass, plus 11 invalid-input negatives; no independent repeat of 3 actual file/reopen/concurrency tests. Not migration, real Robokassa integration or authority, payment/license/SBP/fiscal acceptance."
     }
   }
 }

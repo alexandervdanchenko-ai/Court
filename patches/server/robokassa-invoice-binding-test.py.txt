@@ -1,0 +1,183 @@
+"""Only disposable synthetic SQLite tests; no project DB or network."""
+import dataclasses
+import json
+import sqlite3
+import subprocess
+import sys
+import threading
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from invoice_binding_fixture import (BindingError, FixtureRegistry, SyntheticOrder,
+                                     ENV, MAX_ID, PROVIDER)
+
+def make(n, firm=1, provider=PROVIDER, merchant="fixture-alpha"):
+    return SyntheticOrder(f"00000000-0000-4000-8000-{n:012d}", firm, provider, merchant)
+
+class FixtureBindingTests(unittest.TestCase):
+    def setUp(self):
+        self.r = FixtureRegistry()
+        self.addCleanup(self.r.close)
+        self.a, self.b = make(1), make(2, 2)
+        self.yk = make(3, 3, "yookassa")
+        for order in (self.a, self.b, self.yk):
+            self.r.seed(order)
+        self.yk_before = self.yk_bytes()
+
+    def yk_bytes(self):
+        return json.dumps((self.r.orders("yookassa"),self.r.prior_history()), ensure_ascii=True,
+                          separators=(",", ":")).encode("ascii")
+
+    def tearDown(self):
+        self.assertEqual(self.yk_bytes(), self.yk_before)
+
+    def test_exact_replay(self):
+        self.assertEqual(self.r.bind(self.a, 1), "bound")
+        self.assertEqual(self.r.bind(self.a, 1), "same-binding")
+        self.assertEqual(len(self.r.bindings()), 1)
+        self.assertEqual(self.r.bindings()[0], (*self.a.fields(), 1))
+
+    def test_rebind_rejected(self):
+        self.r.bind(self.a, 7)
+        with self.assertRaises(BindingError):
+            self.r.bind(self.a, 8)
+        self.assertEqual(self.r.bindings(), [(*self.a.fields(), 7)])
+
+    def test_same_namespace_collision(self):
+        self.r.bind(self.a, 31)
+        with self.assertRaises(BindingError):
+            self.r.bind(self.b, 31)
+        self.assertEqual(self.r.bindings(), [(*self.a.fields(), 31)])
+
+    def test_fixture_merchant_namespace(self):
+        other = make(4, 2, merchant="fixture-beta")
+        self.r.seed(other)
+        self.r.bind(self.a, 31)
+        self.r.bind(other, 31)
+        self.assertEqual(len(self.r.bindings()), 2)
+
+    def test_owner_mismatch(self):
+        with self.assertRaises(BindingError):
+            self.r.bind(dataclasses.replace(self.a, firm_id=999), 1)
+        self.assertEqual(self.r.bindings(), [])
+
+    def test_provider_mismatch(self):
+        with self.assertRaises(BindingError):
+            self.r.bind(dataclasses.replace(self.a, provider="yookassa"), 1)
+        with self.assertRaises(BindingError):
+            self.r.bind(self.yk, 2)
+        self.assertEqual(self.r.bindings(), [])
+
+    def test_merchant_mismatch(self):
+        with self.assertRaises(BindingError):
+            self.r.bind(dataclasses.replace(self.a, merchant="fixture-beta"), 1)
+        self.assertEqual(self.r.bindings(), [])
+
+    def test_environment_mismatch(self):
+        with self.assertRaises(BindingError):
+            self.r.bind(dataclasses.replace(self.a, environment="live"), 1)
+        self.assertEqual(self.r.bindings(), [])
+
+    def test_amount_mismatch(self):
+        with self.assertRaises(BindingError):
+            self.r.bind(dataclasses.replace(self.a, amount_minor=200001), 1)
+        self.assertEqual(self.r.bindings(), [])
+
+    def test_currency_mismatch(self):
+        with self.assertRaises(BindingError):
+            self.r.bind(dataclasses.replace(self.a, currency="USD"), 1)
+        self.assertEqual(self.r.bindings(), [])
+
+    def test_creation_time_frozen(self):
+        with self.assertRaises(BindingError):
+            self.r.bind(dataclasses.replace(self.a, created_at="2026-01-01 00:00:01"), 7)
+        with self.assertRaises(BindingError):
+            self.r.bind(dataclasses.replace(self.a, created_at="2026-1-1 0:0:0"), 7)
+        self.r.bind(self.a, 7)
+        self.assertEqual(self.r.bindings()[0][-2], self.a.created_at)
+
+    def test_signed64_bounds(self):
+        self.assertEqual(self.r.bind(self.a, 1), "bound")
+        self.assertEqual(self.r.bind(self.b, MAX_ID), "bound")
+        self.assertEqual([x[-1] for x in self.r.bindings()], [1, MAX_ID])
+
+    def test_invalid_integer_identity(self):
+        for value in (0,-1,MAX_ID+1,True,False,1.0,1.1,"1","01"," 1",None):
+            with self.subTest(value=value), self.assertRaises(BindingError):
+                self.r.bind(self.a, value)
+        self.assertEqual(self.r.bindings(), [])
+
+    def test_unknown_order(self):
+        with self.assertRaises(BindingError):
+            self.r.bind(make(99), 1)
+        self.assertEqual(self.r.bindings(), [])
+
+    def test_atomic_rollback(self):
+        with self.assertRaises(RuntimeError):
+            with self.r.transaction() as c:
+                self.assertEqual(self.r._bind_locked(c, self.a, 8), "bound")
+                raise RuntimeError("synthetic transaction failure")
+        self.assertEqual(self.r.bindings(), [])
+        self.assertEqual(self.r.bind(self.b, 8), "bound")
+
+    def test_reopen_new_connections(self):
+        self.r.bind(self.a, 42)
+        # Each bind/read closes its connection. A fresh SQLite connection must
+        # retain exact binding and refuse another order's same invoice.
+        self.assertEqual(self.r.bindings(), [(*self.a.fields(), 42)])
+        self.assertEqual(self.r.bind(self.a, 42), "same-binding")
+        with self.assertRaises(BindingError):
+            self.r.bind(self.b, 42)
+
+    def test_readonly_process_reopen(self):
+        self.r.bind(self.a, 58)
+        # New interpreter reads only the fixture-owned temporary path.
+        probe = ("import json,sqlite3,sys; "
+                 "c=sqlite3.connect(sys.argv[1],uri=True); "
+                 "c.execute('PRAGMA query_only=ON'); "
+                 "print(json.dumps(c.execute('SELECT * FROM fixture_invoice_bindings').fetchall())); "
+                 "c.close()")
+        result = subprocess.run([sys.executable, "-I", "-B", "-c", probe,
+                                 self.r._path.as_uri() + "?mode=ro"],
+                                capture_output=True, text=True, timeout=10, check=True)
+        self.assertEqual(json.loads(result.stdout), [list((*self.a.fields(), 58))])
+        self.assertEqual(self.r.bind(self.a, 58), "same-binding")
+
+    def test_concurrent_collision(self):
+        barrier = threading.Barrier(2)
+        def attempt(order):
+            barrier.wait(timeout=5)
+            try:
+                return self.r.bind(order, 25)
+            except BindingError:
+                return "denied"
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            result = [pool.submit(attempt, order) for order in (self.a, self.b)]
+            self.assertCountEqual([future.result(timeout=10) for future in result], ["bound", "denied"])
+        self.assertEqual(len(self.r.bindings()), 1)
+
+    def test_direct_sql_cannot_replace_or_rebind(self):
+        self.r.bind(self.a, 19)
+        attempts = [
+            ("UPDATE fixture_invoice_bindings SET invoice_id=20 WHERE order_id=?", (self.a.order_id,)),
+            ("DELETE FROM fixture_invoice_bindings WHERE order_id=?", (self.a.order_id,)),
+            ("INSERT OR REPLACE INTO fixture_invoice_bindings VALUES (?,?,?,?,?,?,?,?,?)", (*self.a.fields(), 20)),
+            ("INSERT OR REPLACE INTO fixture_invoice_bindings VALUES (?,?,?,?,?,?,?,?,?)", (*self.b.fields(), 19)),
+            ("UPDATE fixture_orders SET amount_minor=1 WHERE order_id=?", (self.a.order_id,)),
+            ("DELETE FROM fixture_orders WHERE order_id=?", (self.a.order_id,)),
+            ("INSERT OR REPLACE INTO fixture_orders VALUES (?,?,?,?,?,?,?,?)", self.a.fields()),
+        ]
+        for sql, args in attempts:
+            with self.subTest(sql=sql), self.assertRaises(sqlite3.IntegrityError):
+                with self.r.transaction() as c:
+                    c.execute(sql, args)
+        self.assertEqual(self.r.bindings(), [(*self.a.fields(), 19)])
+
+    def test_direct_sql_composite_fk(self):
+        with self.assertRaises(sqlite3.IntegrityError):
+            with self.r.transaction() as c:
+                c.execute("INSERT INTO fixture_invoice_bindings VALUES (?,?,?,?,?,?,?,?,?)",
+                          (*dataclasses.replace(self.a, firm_id=888).fields(), 17))
+        self.assertEqual(self.r.bindings(), [])
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

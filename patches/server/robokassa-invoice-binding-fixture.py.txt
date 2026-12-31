@@ -1,0 +1,201 @@
+"""NONSHIPPING SYNTHETIC INVOICE BINDING MODEL.
+
+Only builds its own temporary SQLite database; cannot open external paths.
+No provider integration, invoice allocation, credentials, payment evidence,
+credit, license, callback, or modification of CourtMonitor V2.
+V2 has TEXT order_id, firm_id, provider, shop_id, amount TEXT, currency.
+The fixture adds environment and integer amount_minor; these are model-only.
+"""
+import contextlib
+import sqlite3
+import tempfile
+import uuid
+from datetime import datetime
+from dataclasses import dataclass
+from pathlib import Path
+
+MAX_ID = 9223372036854775807
+ENV = "synthetic-only"
+PROVIDER = "robokassa"
+CURRENCY = "RUB"
+FIXTURE_TIMESTAMP = "2026-01-01 00:00:00"
+
+SCHEMA = """
+CREATE TABLE fixture_orders(
+ order_id TEXT PRIMARY KEY NOT NULL,
+ firm_id INTEGER NOT NULL,
+ provider TEXT NOT NULL,
+ merchant TEXT NOT NULL,
+ environment TEXT NOT NULL CHECK(environment='synthetic-only'),
+ amount_minor INTEGER NOT NULL CHECK(typeof(amount_minor)='integer' AND amount_minor>0),
+ currency TEXT NOT NULL CHECK(currency='RUB'),
+ created_at TEXT NOT NULL,
+ UNIQUE(order_id,firm_id,provider,merchant,environment,amount_minor,currency,created_at)
+);
+CREATE TABLE fixture_invoice_bindings(
+ order_id TEXT PRIMARY KEY NOT NULL,
+ firm_id INTEGER NOT NULL,
+ provider TEXT NOT NULL CHECK(provider='robokassa'),
+ merchant TEXT NOT NULL,
+ environment TEXT NOT NULL CHECK(environment='synthetic-only'),
+ amount_minor INTEGER NOT NULL CHECK(typeof(amount_minor)='integer' AND amount_minor>0),
+ currency TEXT NOT NULL CHECK(currency='RUB'),
+ created_at TEXT NOT NULL,
+ invoice_id INTEGER NOT NULL CHECK(typeof(invoice_id)='integer' AND invoice_id>0),
+ UNIQUE(provider,merchant,environment,invoice_id),
+ FOREIGN KEY(order_id,firm_id,provider,merchant,environment,amount_minor,currency,created_at)
+ REFERENCES fixture_orders(order_id,firm_id,provider,merchant,environment,amount_minor,currency,created_at)
+);
+-- Inert pre-existing synthetic history rows, no settlement/entitlement API.
+CREATE TABLE fixture_prior_payments(provider TEXT, external_id TEXT, amount_minor INTEGER);
+INSERT INTO fixture_prior_payments VALUES('yookassa','fixture-prior',200000);
+CREATE TABLE fixture_prior_entitlements(firm_id INTEGER, status TEXT);
+INSERT INTO fixture_prior_entitlements VALUES(3,'fixture-unchanged');
+CREATE TRIGGER fixture_binding_no_update BEFORE UPDATE ON fixture_invoice_bindings
+BEGIN SELECT RAISE(ABORT,'immutable fixture binding'); END;
+CREATE TRIGGER fixture_binding_no_delete BEFORE DELETE ON fixture_invoice_bindings
+BEGIN SELECT RAISE(ABORT,'immutable fixture binding'); END;
+CREATE TRIGGER fixture_binding_no_replace BEFORE INSERT ON fixture_invoice_bindings
+WHEN EXISTS(SELECT 1 FROM fixture_invoice_bindings WHERE order_id=NEW.order_id
+ OR (provider=NEW.provider AND merchant=NEW.merchant AND environment=NEW.environment AND invoice_id=NEW.invoice_id))
+BEGIN SELECT RAISE(ABORT,'immutable fixture binding'); END;
+CREATE TRIGGER fixture_bound_order_no_update BEFORE UPDATE ON fixture_orders
+WHEN EXISTS(SELECT 1 FROM fixture_invoice_bindings WHERE order_id=OLD.order_id)
+BEGIN SELECT RAISE(ABORT,'immutable fixture order'); END;
+CREATE TRIGGER fixture_bound_order_no_delete BEFORE DELETE ON fixture_orders
+WHEN EXISTS(SELECT 1 FROM fixture_invoice_bindings WHERE order_id=OLD.order_id)
+BEGIN SELECT RAISE(ABORT,'immutable fixture order'); END;
+CREATE TRIGGER fixture_bound_order_no_replace BEFORE INSERT ON fixture_orders
+WHEN EXISTS(SELECT 1 FROM fixture_invoice_bindings WHERE order_id=NEW.order_id)
+BEGIN SELECT RAISE(ABORT,'immutable fixture order'); END;
+"""
+
+class BindingError(ValueError):
+    """No mutation permitted."""
+
+@dataclass(frozen=True)
+class SyntheticOrder:
+    order_id: str
+    firm_id: int
+    provider: str
+    merchant: str
+    environment: str = ENV
+    amount_minor: int = 200000
+    currency: str = CURRENCY
+    created_at: str = FIXTURE_TIMESTAMP
+
+    def fields(self):
+        return (self.order_id, self.firm_id, self.provider, self.merchant,
+                self.environment, self.amount_minor, self.currency, self.created_at)
+
+def synthetic_uuid(value):
+    try:
+        return type(value) is str and str(uuid.UUID(value)) == value
+    except (ValueError, AttributeError, TypeError):
+        return False
+
+def canonical_time(value):
+    try:
+        return type(value) is str and datetime.strptime(value,"%Y-%m-%d %H:%M:%S").strftime("%Y-%m-%d %H:%M:%S") == value
+    except (ValueError,TypeError):
+        return False
+
+def synthetic_order(order):
+    return (type(order) is SyntheticOrder and synthetic_uuid(order.order_id)
+            and type(order.firm_id) is int and 0 < order.firm_id <= MAX_ID
+            and order.provider in (PROVIDER, "yookassa")
+            and type(order.merchant) is str and order.merchant.startswith("fixture-")
+            and 8 < len(order.merchant) <= 64 and order.merchant.isascii()
+            and order.environment == ENV and type(order.amount_minor) is int
+            and 0 < order.amount_minor <= MAX_ID and order.currency == CURRENCY
+            and canonical_time(order.created_at))
+
+def valid_invoice(value):
+    return type(value) is int and 1 <= value <= MAX_ID
+
+class FixtureRegistry:
+    """Owns its own disposable database; never accepts a caller's database."""
+    def __init__(self):
+        self._tmp = tempfile.TemporaryDirectory(prefix="invoice-binding-fixture-")
+        self._path = Path(self._tmp.name) / "fixture.sqlite3"
+        self._closed = False
+        with self._connection() as c:
+            c.executescript(SCHEMA)
+
+    @contextlib.contextmanager
+    def _connection(self):
+        if self._closed:
+            raise BindingError("fixture closed")
+        c = sqlite3.connect(self._path, isolation_level=None, timeout=5)
+        try:
+            c.execute("PRAGMA foreign_keys=ON")
+            yield c
+        finally:
+            c.close()
+
+    @contextlib.contextmanager
+    def transaction(self):
+        with self._connection() as c:
+            c.execute("BEGIN IMMEDIATE")
+            try:
+                yield c
+                c.commit()
+            except BaseException:
+                c.rollback()
+                raise
+
+    def seed(self, order):
+        if not synthetic_order(order):
+            raise BindingError("invalid fixture order")
+        with self.transaction() as c:
+            c.execute("INSERT INTO fixture_orders VALUES (?,?,?,?,?,?,?,?)", order.fields())
+
+    @staticmethod
+    def _bind_locked(c, order, invoice_id):
+        # The passed synthetic order is an assertion, not a source of terms.
+        # The exact trusted row supplies all persisted values including creation
+        # time; this model provides no live authentication or handoff.
+        if not c.in_transaction or not synthetic_order(order) or order.provider != PROVIDER or not valid_invoice(invoice_id):
+            raise BindingError("invalid binding request")
+        canonical = c.execute("SELECT * FROM fixture_orders WHERE order_id=?", (order.order_id,)).fetchone()
+        if canonical != order.fields():
+            raise BindingError("order mismatch")
+        existing = c.execute("SELECT * FROM fixture_invoice_bindings WHERE order_id=?", (order.order_id,)).fetchone()
+        identity = (*canonical, invoice_id)
+        if existing is not None:
+            if existing != identity:
+                raise BindingError("rebind forbidden")
+            return "same-binding"
+        try:
+            c.execute("INSERT INTO fixture_invoice_bindings VALUES (?,?,?,?,?,?,?,?,?)", identity)
+        except sqlite3.IntegrityError:
+            raise BindingError("binding conflict") from None
+        return "bound"
+
+    def bind(self, order, invoice_id):
+        with self.transaction() as c:
+            return self._bind_locked(c, order, invoice_id)
+
+    def bindings(self):
+        with self._connection() as c:
+            return c.execute("SELECT * FROM fixture_invoice_bindings ORDER BY order_id").fetchall()
+
+    def orders(self, provider):
+        with self._connection() as c:
+            return c.execute("SELECT * FROM fixture_orders WHERE provider=? ORDER BY order_id", (provider,)).fetchall()
+
+    def prior_history(self):
+        with self._connection() as c:
+            return (c.execute("SELECT * FROM fixture_prior_payments ORDER BY rowid").fetchall(),
+                    c.execute("SELECT * FROM fixture_prior_entitlements ORDER BY rowid").fetchall())
+
+    def close(self):
+        if not self._closed:
+            self._closed = True
+            self._tmp.cleanup()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
