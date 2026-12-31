@@ -127,7 +127,7 @@ PY
   [[ "$(clean /usr/bin/lipo -archs "$exe")" == arm64 ]]
   clean /usr/bin/codesign --verify --deep --strict "$bundle" # ad-hoc integrity only, NOT Developer ID
   clean "$py" -I -B - "$bundle" "$scratch" <<'PY'
-import json, os, pathlib, plistlib, subprocess, sys
+import hashlib, json, os, pathlib, plistlib, re, subprocess, sys
 bundle = pathlib.Path(sys.argv[1]); scratch = pathlib.Path(sys.argv[2]).resolve(strict=True)
 assert bundle == scratch/"dist"/"QtPackagingSmoke.app" and bundle.resolve(strict=True)==bundle
 assert bundle.is_dir() and not bundle.is_symlink()
@@ -179,14 +179,44 @@ def inspect_phase(mode, label):
     if path.stat().st_size != 2:
         return False
     return path.read_bytes()==b"1\n"
+# Names observed in the exact synthetic source or reviewed public
+# PyInstaller v6.11.1 bootstrap/runtime hooks and their documented Qt binding.
+# Unknown identifiers remain SHA256 only; raw exception text is never emitted.
+known_missing_modules={
+    b"json",b"os",b"pathlib",b"platform",b"sys",b"inspect",b"io",b"atexit",
+    b"importlib",b"importlib._bootstrap",b"encodings",b"warnings",
+    b"tokenize",b"_frozen_importlib",b"_thread",b"_imp",
+    b"pyimod01_archive",b"pyimod02_importers",b"pyimod03_ctypes",b"pyimod04_pywin32",
+    b"pyiboot01_bootstrap",b"_pyi_rth_utils",b"_pyi_rth_utils.qt",
+    b"PySide6",b"PySide6.QtCore",b"PySide6.QtGui",b"PySide6.QtWidgets",b"PySide6.QtNetwork",
+    b"PySide6.QtDBus",b"shiboken6",
+}
+def missing_module_labels(raw):
+    # Only a quoted ASCII Python module identifier from a known exception
+    # header. No arbitrary strings, paths, full lines or traceback details.
+    pattern=rb"(?m)^[ \t]*(?:ModuleNotFoundError|ImportError):[ \t]*No module named[ \t]+(['\"])([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*){0,7})\1"
+    result=[]
+    for match in re.finditer(pattern,raw[:65536]):
+        name=match.group(2)
+        if len(name)>128:
+            continue
+        label=("known:"+name.decode("ascii") if name in known_missing_modules
+               else "unknown_sha256:"+hashlib.sha256(name).hexdigest())
+        if label not in result:
+            result.append(label)
+        if len(result)==4:
+            break
+    return ",".join(result) or "unparsed_or_absent"
 def summarize(mode, code, stderr, marker):
-    bounded=(stderr or b"")[:65536].lower()
+    raw=(stderr or b"")[:65536]
+    bounded=raw.lower()
     categories=sorted({label for pattern,label in diagnostics if pattern in bounded})
     phases=[label for label in phase_names if inspect_phase(mode,label)]
     marker_state="symlink" if marker.is_symlink() else "regular" if marker.is_file() else "absent"
     print("SYNTHETIC_LAUNCH_DIAGNOSTIC mode="+mode+" status="+signal_label(code)+
           " phases="+(",".join(phases) or "none")+" marker="+marker_state+
-          " stderr_class="+(",".join(categories) or "none"))
+          " stderr_class="+(",".join(categories) or "none")+
+          " missing_module="+missing_module_labels(raw))
 for plugin in ("libqoffscreen.dylib","libqcocoa.dylib"):
     p=bundle/"Contents/Frameworks/PySide6/Qt/plugins/platforms"/plugin
     present=p.is_file() and p.resolve(strict=True).is_relative_to(bundle)
