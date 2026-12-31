@@ -1,0 +1,271 @@
+# Private proposal. Root must independently review six-file source fixture and
+# exact successful prior native responsive component run before source/workflow refs.
+# Prior run/head pins are external approval evidence, not an API status check.
+# No actual product app, signing, profile or artifacts.
+name: macOS actual calendar component fixture
+'on':
+  push:
+    branches: ['review/macos-calendar-component-20261231']
+    paths: ['.github/workflows/macos-calendar-component.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'alexandervdanchenko-ai/Court' && github.event_name == 'push' && github.ref == 'refs/heads/review/macos-calendar-component-20261231' && github.event.created == false && github.event.deleted == false && github.event.forced == false
+    runs-on: macos-15
+    timeout-minutes: 18
+    env:
+      CM_SOURCE_COMMIT: '7f3d928fa65bbc31474cd1176268e95954773b3e'
+      CM_RESPONSIVE_RUN: '52900090009'
+      CM_RESPONSIVE_HEAD: '5bda61d3fa2c4a1ea6dd3d644c9ec078d4a52fba'
+    steps:
+      - name: Checkout exact event
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 3
+          submodules: false
+          lfs: false
+      - name: Verify externally admitted source and workflow-only addition
+        shell: bash
+        run: |
+          set -euo pipefail
+          /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin GITHUB_REF="$GITHUB_REF" \
+            GITHUB_SHA="$GITHUB_SHA" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" \
+            GITHUB_EVENT_PATH="$GITHUB_EVENT_PATH" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            CM_SOURCE_COMMIT="$CM_SOURCE_COMMIT" CM_RESPONSIVE_RUN="$CM_RESPONSIVE_RUN" CM_RESPONSIVE_HEAD="$CM_RESPONSIVE_HEAD" \
+            /usr/bin/python3 -I -B - <<'PY'
+          import hashlib, json, os, pathlib, re, subprocess, sys
+          def git(*args):
+              return subprocess.check_output(["/usr/bin/git",*args])
+          def one(*args):
+              return git(*args).decode("ascii").strip()
+          def parents(commit):
+              data=git("cat-file","-p",commit).split(b"\n\n",1)[0].splitlines()
+              return [row.split()[1].decode("ascii") for row in data if row.startswith(b"parent ")]
+          def files(commit):
+              result={}
+              for item in git("ls-tree","-r","-z","--full-tree",commit).split(b"\0"):
+                  if not item:
+                      continue
+                  meta,path=item.split(b"\t",1)
+                  mode,kind,oid=meta.decode("ascii").split()
+                  path=path.decode("utf-8")
+                  assert mode=="100644" and kind=="blob" and path not in result
+                  assert re.fullmatch(r"[a-f0-9]{40}",oid)
+                  result[path]=oid
+              return result
+          assert sys.platform=="darwin" and os.uname().machine=="arm64"
+          assert os.environ["RUNNER_ENVIRONMENT"]=="github-hosted"
+          assert os.environ["GITHUB_REPOSITORY"]=="alexandervdanchenko-ai/Court"
+          assert os.environ["GITHUB_REF"]=="refs/heads/review/macos-calendar-component-20261231"
+          # Root independently verifies successful real responsive widget run before publication.
+          assert os.environ["CM_RESPONSIVE_RUN"]=="52900090009"
+          assert os.environ["CM_RESPONSIVE_HEAD"]=="5bda61d3fa2c4a1ea6dd3d644c9ec078d4a52fba"
+          source=os.environ["CM_SOURCE_COMMIT"]
+          head=os.environ["GITHUB_SHA"]
+          root="edaac761ab9155cc6e4d33ee49d4e087703fe1dc"
+          assert re.fullmatch(r"[a-f0-9]{40}",source) and re.fullmatch(r"[a-f0-9]{40}",head)
+          event=json.loads(pathlib.Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+          assert event["before"]==source and event["after"]==head and event["ref"]==os.environ["GITHUB_REF"]
+          assert event.get("created") is False and event.get("deleted") is False and event.get("forced") is False
+          assert one("rev-parse","HEAD")==head
+          assert parents(head)==[source] and parents(source)==[root] and parents(root)==[]
+          assert one("rev-parse",root+"^{tree}")=="7c1be4ca49ffc3511f6ab436260fc399a5c1cc66"
+          assert one("rev-parse",source+"^{tree}")=="5b0df13ffec01a1420798f6933ca86aeec15342f"
+          pins={
+              "courtmon/__init__.py":"42048855b815483cd3d8889733a4cc30162d33b0",
+              "courtmon/internal_calendar.py":"26c44a42adbbef0750b35a728600b43e82822fc8",
+              "courtmon/theme.py":"758dbf58e5414922a3a476d85c382c5bf80e1947",
+              "courtmon/ui_control_style.py":"350c8d4f772901fbdf034b7f52304669b9e81d0b",
+              "courtmon/ui_internal_calendar.py":"04c6fc59d0ff9b387a93dfe2dcd4bcb3af5a428d",
+              "tests/test_actual_calendar_component.py":"684834af94d997f8787bee2165cede140ce9bdab",
+          }
+          workflow=".github/workflows/macos-calendar-component.yml"
+          assert files(source)==pins
+          actual=files(head)
+          assert set(actual)==set(pins)|{workflow}
+          assert all(actual[p]==oid for p,oid in pins.items())
+          assert git("diff-tree","--no-commit-id","--name-status","-z","--no-renames","-r",source,head)==b"A\0"+workflow.encode()+b"\0"
+          rows=[]; total=0
+          for path,oid in sorted(pins.items()):
+              data=git("cat-file","blob",oid)
+              total+=len(data)
+              rows.append(f"100644 {len(data)} {hashlib.sha256(data).hexdigest()}  {path}\n".encode())
+          canonical=b"".join(rows)
+          assert total==153884 and len(canonical)==641
+          assert hashlib.sha256(canonical).hexdigest()=="cd465b90ca7eb9b7a2f25fdf4692bc2c8d059635323cab4e48cda9e029dc41c4"
+          for path,oid in actual.items():
+              p=pathlib.Path(path)
+              assert p.is_file() and not p.is_symlink()
+              assert one("hash-object","--no-filters",path)==oid
+          print("Exact six-file calendar component fixture and one workflow verified")
+          PY
+      - name: Set up exact official Python
+        id: py
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12.3'
+          architecture: arm64
+          check-latest: false
+          update-environment: false
+          token: ''
+      - name: Isolated two-wheel offscreen native component tests
+        env:
+          CM_APPROVED_PYTHON: ${{ steps.py.outputs.python-path }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin RUNNER_TEMP="$RUNNER_TEMP" \
+            RUNNER_TOOL_CACHE="$RUNNER_TOOL_CACHE" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            CM_APPROVED_PYTHON="$CM_APPROVED_PYTHON" CM_SOURCE_COMMIT="$CM_SOURCE_COMMIT" \
+            /bin/bash --noprofile --norc -s <<'SH'
+          set -euo pipefail
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$(/usr/bin/uname -s)" == Darwin && "$(/usr/bin/uname -m)" == arm64 ]]
+          [[ "$RUNNER_TEMP" == /* && -d "$RUNNER_TEMP" && ! -L "$RUNNER_TEMP" ]]
+          [[ "$RUNNER_TOOL_CACHE" == /* && -d "$RUNNER_TOOL_CACHE" && ! -L "$RUNNER_TOOL_CACHE" ]]
+          case "$CM_APPROVED_PYTHON" in
+            "$RUNNER_TOOL_CACHE"/Python/3.12.3/arm64/bin/python|"$RUNNER_TOOL_CACHE"/Python/3.12.3/arm64/bin/python3|"$RUNNER_TOOL_CACHE"/Python/3.12.3/arm64/bin/python3.12) ;;
+            *) echo "HOLD: approved interpreter path unavailable"; exit 2 ;;
+          esac
+          scratch="$(/usr/bin/mktemp -d "$RUNNER_TEMP/cm-calendar-fixture-XXXXXX")"
+          trap '/bin/rm -rf -- "$scratch"' EXIT
+          /bin/mkdir -m 700 "$scratch/home" "$scratch/tmp" "$scratch/wheels" "$scratch/source"
+          /usr/bin/git archive --format=tar "$CM_SOURCE_COMMIT" | /usr/bin/tar -xf - -C "$scratch/source"
+          clean() {
+            /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$scratch/home" TMPDIR="$scratch/tmp" \
+              LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 PIP_CONFIG_FILE=/dev/null QT_QPA_PLATFORM=offscreen "$@"
+          }
+          approved_root="$RUNNER_TOOL_CACHE/Python/3.12.3/arm64"
+          clean "$CM_APPROVED_PYTHON" -I -B - "$approved_root" "$CM_APPROVED_PYTHON" <<'PY'
+          import pathlib, platform, sys
+          root=pathlib.Path(sys.argv[1])
+          framework=pathlib.Path("/Library/Frameworks/Python.framework/Versions/3.12")
+          approved=pathlib.Path(sys.argv[2])
+          assert sys.version_info[:3]==(3,12,3) and sys.platform=="darwin" and platform.machine()=="arm64"
+          assert root.resolve(strict=True)==root and framework.resolve(strict=True)==framework
+          for name in ("bin","include","share","lib"):
+              link=root/name
+              assert link.is_symlink() and link.readlink()==framework/name and link.resolve(strict=True)==framework/name
+          expected=(framework/"bin/python3.12").resolve(strict=True)
+          assert expected.is_file() and expected.is_relative_to(framework)
+          assert approved.resolve(strict=True)==expected and pathlib.Path(sys.executable).resolve(strict=True)==expected
+          base=pathlib.Path(sys.base_prefix).resolve(strict=True)
+          assert base in (framework,root) and pathlib.Path(sys.prefix).resolve(strict=True)==base
+          assert pathlib.Path(sys.base_exec_prefix).resolve(strict=True)==base
+          print("Exact official CPython ARM64 framework links verified")
+          PY
+          clean "$CM_APPROVED_PYTHON" -I -B -m venv --symlinks "$scratch/venv"
+          py="$scratch/venv/bin/python"
+          clean "$py" -I -B - "$approved_root" "$CM_APPROVED_PYTHON" "$scratch/venv" <<'PY'
+          import pathlib, platform, sys
+          root=pathlib.Path(sys.argv[1])
+          framework=pathlib.Path("/Library/Frameworks/Python.framework/Versions/3.12")
+          approved=pathlib.Path(sys.argv[2]).resolve(strict=True)
+          venv=pathlib.Path(sys.argv[3]).resolve(strict=True)
+          assert sys.version_info[:3]==(3,12,3) and sys.platform=="darwin" and platform.machine()=="arm64"
+          expected=(framework/"bin/python3.12").resolve(strict=True)
+          assert approved==expected and expected.is_relative_to(framework)
+          assert pathlib.Path(sys.prefix).resolve(strict=True)==venv
+          assert pathlib.Path(sys.exec_prefix).resolve(strict=True)==venv
+          base=pathlib.Path(sys.base_prefix).resolve(strict=True)
+          assert base in (framework,root) and base!=venv
+          assert pathlib.Path(sys.base_exec_prefix).resolve(strict=True)==base
+          assert pathlib.Path(sys.executable).resolve(strict=True)==expected
+          assert pathlib.Path(sys._base_executable).resolve(strict=True)==expected
+          print("Isolated venv exact base interpreter verified")
+          PY
+          cat > "$scratch/requirements.txt" <<'REQ'
+          PySide6-Essentials==6.8.1 --hash=sha256:bd05155245e3cd1572e68d72772e78fadfd713575bbfdd2c5e060d5278e390e9
+          shiboken6==6.8.1 --hash=sha256:9a2f51d1ddd3b6d193a0f0fdc09f8d41f2092bc664723c9b9efc1056660d0608
+          REQ
+          clean "$py" -I -B -m pip --isolated --disable-pip-version-check download --index-url https://pypi.org/simple \
+            --only-binary=:all: --require-hashes --dest "$scratch/wheels" -r "$scratch/requirements.txt"
+          clean "$py" -I -B - "$scratch/wheels" <<'PY'
+          import hashlib,pathlib,sys
+          root=pathlib.Path(sys.argv[1])
+          pins={
+              "PySide6_Essentials-6.8.1-cp39-abi3-macosx_12_0_universal2.whl":"bd05155245e3cd1572e68d72772e78fadfd713575bbfdd2c5e060d5278e390e9",
+              "shiboken6-6.8.1-cp39-abi3-macosx_12_0_universal2.whl":"9a2f51d1ddd3b6d193a0f0fdc09f8d41f2092bc664723c9b9efc1056660d0608",
+          }
+          assert {p.name for p in root.iterdir()}==set(pins)
+          for name,expected in pins.items():
+              path=root/name
+              assert path.is_file() and not path.is_symlink()
+              with path.open("rb") as f:
+                  assert hashlib.file_digest(f,"sha256").hexdigest()==expected
+          print("Exact Qt wheel archives pinned 2/2")
+          PY
+          clean "$py" -I -B -m pip --isolated --disable-pip-version-check install --no-index --find-links "$scratch/wheels" \
+            --only-binary=:all: --require-hashes -r "$scratch/requirements.txt"
+          clean "$py" -I -B -m pip check
+          cd "$scratch"
+          clean "$py" -I -B - "$scratch/source" <<'PY'
+          import hashlib, importlib.util, io, pathlib, stat, sys, unittest
+          root=pathlib.Path(sys.argv[1]).resolve(strict=True)
+          items=list(root.rglob("*"))
+          assert all(not p.is_symlink() and (p.is_dir() or p.is_file()) for p in items)
+          paths=sorted(p.relative_to(root).as_posix() for p in items if p.is_file())
+          assert len(paths)==6
+          rows=[]
+          for name in paths:
+              data=(root/name).read_bytes()
+              rows.append(f"100644 {len(data)} {hashlib.sha256(data).hexdigest()}  {name}\n".encode())
+          assert hashlib.sha256(b"".join(rows)).hexdigest()=="cd465b90ca7eb9b7a2f25fdf4692bc2c8d059635323cab4e48cda9e029dc41c4"
+          # Isolated Python adds only the independently verified six-file tree.
+          # The product path is a disposable fixture archive, never a user checkout.
+          import contextlib, os, sqlite3, socket
+          from unittest.mock import patch
+          sys.path.insert(0,str(root))
+          # Python-level guard also catches accidental direct calls, not just
+          # those through the fixture's synthetic store. Qt native libraries may
+          # read system fonts/timezones and use the disposable HOME/TMPDIR.
+          def deny(*args, **kwargs):
+              raise AssertionError("fixture forbidden operation")
+          def audit(event, args):
+              if event.startswith("sqlite3.connect") or event.startswith("socket."):
+                  deny()
+              if event in {"os.mkdir","os.remove","os.rmdir","os.rename","os.chmod",
+                           "os.link","os.symlink","os.truncate","os.utime","os.system",
+                           "subprocess.Popen","os.posix_spawn"}:
+                  deny()
+              if event=="open":
+                  flags=args[2]
+                  if flags & (os.O_WRONLY|os.O_RDWR|os.O_CREAT|os.O_TRUNC|os.O_APPEND):
+                      deny()
+          sys.addaudithook(audit)
+          with contextlib.ExitStack() as guard:
+              guard.enter_context(patch.object(sqlite3,"connect",side_effect=deny))
+              from courtmon import theme
+              from courtmon.internal_calendar import PersonalCalendar
+              from courtmon.ui_internal_calendar import InternalCalendarView
+              for name in ("__init__","initialize","create","get","update","delete","for_projection"):
+                  guard.enter_context(patch.object(PersonalCalendar,name,deny))
+              for name in ("apply","_brand_images","_images","_save_wide","_starfield","_load_fonts"):
+                  guard.enter_context(patch.object(theme,name,deny))
+              for name in ("refresh_court","create_record","edit_record","complete_record","delete_record"):
+                  guard.enter_context(patch.object(InternalCalendarView,name,deny))
+              test_path=root/"tests/test_actual_calendar_component.py"
+              spec=importlib.util.spec_from_file_location("actual_calendar_component_fixture",test_path)
+              assert spec is not None and spec.loader is not None
+              mod=importlib.util.module_from_spec(spec);spec.loader.exec_module(mod)
+              suite=unittest.defaultTestLoader.loadTestsFromModule(mod)
+              assert suite.countTestCases()==4
+              output=io.StringIO()
+              result=unittest.TextTestRunner(stream=output,verbosity=0).run(suite)
+              allowed={"test_projection_pure_synthetic_not_db","test_month_grid_cross_year_and_snapshot",
+                       "test_week_day_hour_slots_and_case_actions_denied","test_invalid_snapshot_preserves_last_good"}
+              for test,_ in result.failures+result.errors:
+                  name=test.id().rsplit(".",1)[-1]
+                  print("CALENDAR_FIXTURE_HOLD "+(name if name in allowed else "setup_or_other"))
+              assert result.testsRun==4 and not result.skipped and result.wasSuccessful()
+          from PySide6.QtCore import qVersion
+          from PySide6.QtWidgets import QApplication
+          assert qVersion()=="6.8.1" and QApplication.instance().platformName()=="offscreen"
+          assert {n for n in sys.modules if n.startswith("courtmon.")}=={
+              "courtmon.internal_calendar","courtmon.theme","courtmon.ui_control_style","courtmon.ui_internal_calendar"}
+          print("ACTUAL_CALENDAR_COMPONENT_NATIVE_OFFSCREEN_PASS 4/4")
+          print("COMPONENT_ONLY; STARTUP_NOT_ADMITTED; NO_APP_OR_ARTIFACT")
+          PY
+          SH
