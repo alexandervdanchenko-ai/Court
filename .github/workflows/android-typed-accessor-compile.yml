@@ -1,0 +1,344 @@
+name: Typed AGP accessor standalone compile review
+
+'on':
+  push:
+    branches:
+      - 'review/android-typed-accessor-compile-r2-20261231'
+
+permissions:
+  contents: read
+
+jobs:
+  standalone-accessor-compile:
+    if: >-
+      github.event_name == 'push' &&
+      github.repository == 'alexandervdanchenko-ai/Court' &&
+      github.ref == 'refs/heads/review/android-typed-accessor-compile-r2-20261231' &&
+      github.event.created == false &&
+      github.event.deleted == false &&
+      github.event.forced == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      SOURCE_COMMIT: 'ba690b7cd19b468cf98854096db23f36ec019a6b'
+    steps:
+      - name: Checkout the event commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify the exact standalone source and event
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import hashlib, json, os, re, subprocess, sys
+          from pathlib import Path
+          def git(*args):
+              return subprocess.check_output(['git', *args], stderr=subprocess.DEVNULL)
+          def verify():
+              source=os.environ['SOURCE_COMMIT']
+              safe='edaac761ab9155cc6e4d33ee49d4e087703fe1dc'
+              workflow='.github/workflows/android-typed-accessor-compile.yml'
+              assert re.fullmatch(r'[0-9a-f]{40}', source)
+              assert os.environ['GITHUB_EVENT_NAME']=='push'
+              assert os.environ['GITHUB_REPOSITORY']=='alexandervdanchenko-ai/Court'
+              assert os.environ['GITHUB_REF']=='refs/heads/review/android-typed-accessor-compile-r2-20261231'
+              event=json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_bytes())
+              assert event['created'] is event['deleted'] is event['forced'] is False
+              assert event['ref']==os.environ['GITHUB_REF'] and event['before']==source and event['after']==os.environ['GITHUB_SHA']
+              assert git('rev-parse','HEAD').decode().strip()==os.environ['GITHUB_SHA']
+              assert git('show','-s','--format=%P','HEAD').decode().strip()==source
+              assert git('show','-s','--format=%P',source).decode().strip()==safe
+              assert git('show','-s','--format=%P',safe).decode().strip()==''
+              assert git('rev-parse',safe+'^{tree}').decode().strip()=='7c1be4ca49ffc3511f6ab436260fc399a5c1cc66'
+              assert git('rev-parse',source+'^{tree}').decode().strip()=='d669eccdcf351cca3d71d989f760bb63e1635449'
+              assert git('diff-tree','--no-commit-id','--name-status','--no-renames','-r','-z',source,'HEAD')==b'A\0'+workflow.encode()+b'\0'
+              assert not git('status','--porcelain','--untracked-files=all') and not git('clean','-ndx')
+              rows={}
+              expected={
+                  'build.gradle':(630,'d1fe1e25f954a73c012bd5a182a2f330bcfc7c27664439c0ac0ecc791719f1f7','cfd9e4772888de6d6409b9768c0be0be098cac89'),
+                  'settings.gradle':(59,'172e43709a8e60c3e365a7233a1149a1e4cecdf10ce461d6aebaf9f7e1ccabcb','c2c0f18fdaaf65757d44d6d2b4bfe9444008ba0e'),
+                  'src/main/java/ru/danchenko/courtmonitor/review/MergedManifestAccessorPlugin.java':(1955,'28a51dc54f2857802e5a588a7aa908a25ffb3ce6f51cbe0d9607b0872d8e4439','fdbe48fac84491a1ca115e0c0724ae7249a3ee89')}
+              seen=set()
+              for rec in git('ls-tree','-r','-z','--full-tree','HEAD').split(b'\0'):
+                  if not rec: continue
+                  meta,p=rec.split(b'\t',1)
+                  mode,kind,oid=meta.decode('ascii').split(' ')
+                  name=p.decode('ascii')
+                  assert mode=='100644' and kind=='blob' and name not in seen and name in (set(expected)|{workflow})
+                  seen.add(name)
+                  f=Path(name)
+                  assert f.is_file() and not f.is_symlink() and f.resolve()==f.absolute()
+                  b=f.read_bytes()
+                  assert b==git('cat-file','blob',oid) and git('hash-object','--no-filters','--',name).decode().strip()==oid
+                  if name!=workflow:
+                      assert (len(b),hashlib.sha256(b).hexdigest(),oid)==expected[name]
+                      rows[name]=f'100644 {len(b)} {hashlib.sha256(b).hexdigest()}  {name}\n'
+              assert seen==set(expected)|{workflow}
+              assert hashlib.sha256(''.join(rows[k] for k in sorted(rows)).encode()).hexdigest()=='09db7cf6f51f46f1e0497093369edacc5b873ed8cb488f157f942d146681a92a'
+          try:
+              verify()
+          except Exception:
+              print('HOLD_ACCESSOR_BUILD_SOURCE',file=sys.stderr)
+              sys.exit(1)
+          print('STANDALONE_ACCESSOR_SOURCE_VERIFIED')
+          PY
+      - name: Compile only the standalone plugin and verify exact Jar byte inventory
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          stage=HOLD_ACCESSOR_BUILD_SETUP
+          if ! scratch="$(mktemp -d "${RUNNER_TEMP:?}/courtmonitor-typed-accessor.XXXXXX" 2>/dev/null)"; then
+              echo "$stage"
+              exit 1
+          fi
+          trap 'rm -rf -- "$scratch" 2>/dev/null || true' EXIT
+          trap 'echo "$stage"; exit 1' ERR
+          mkdir -p "$scratch/source" "$scratch/home" "$scratch/gradle" "$scratch/tmp"
+          git archive --format=tar "$SOURCE_COMMIT" 2>/dev/null | /usr/bin/tar -xf - -C "$scratch/source" 2>/dev/null
+          cat >"$scratch/source-check.py" <<'PY'
+          import hashlib, pathlib, sys
+          root=pathlib.Path(sys.argv[1]).resolve(strict=True)
+          expected={
+              'build.gradle':(630,'d1fe1e25f954a73c012bd5a182a2f330bcfc7c27664439c0ac0ecc791719f1f7'),
+              'settings.gradle':(59,'172e43709a8e60c3e365a7233a1149a1e4cecdf10ce461d6aebaf9f7e1ccabcb'),
+              'src/main/java/ru/danchenko/courtmonitor/review/MergedManifestAccessorPlugin.java':(1955,'28a51dc54f2857802e5a588a7aa908a25ffb3ce6f51cbe0d9607b0872d8e4439')}
+          for k,v in expected.items():
+              f=root/k
+              assert f.is_file() and not f.is_symlink() and f.resolve()==f.absolute()
+              b=f.read_bytes()
+              assert (len(b),hashlib.sha256(b).hexdigest())==v
+          if sys.argv[2]=='before':
+              assert {str(f.relative_to(root)) for f in root.rglob('*') if f.is_file()}==set(expected)
+          else:
+              assert {str(f.relative_to(root)) for f in (root/'src').rglob('*') if f.is_file()}=={k for k in expected if k.startswith('src/')}
+          PY
+          python3 -I "$scratch/source-check.py" "$scratch/source" before >/dev/null 2>&1
+          stage=HOLD_ACCESSOR_BUILD_TOOLCHAIN
+          test -x "${JAVA_HOME_17_X64:?}/bin/java"
+          test -x "$JAVA_HOME_17_X64/bin/javac"
+          test -x "$JAVA_HOME_17_X64/bin/javap"
+          "$JAVA_HOME_17_X64/bin/java" -version 2>&1 | grep -Eq '(openjdk|java) version "17\.'
+          "$JAVA_HOME_17_X64/bin/javac" -version 2>&1 | grep -Eq '^javac 17\.'
+          # Only official, checksummed distribution; a non-200 response is a hold.
+          curl --fail --silent --show-error --proto '=https' --tlsv1.2 --connect-timeout 20 --max-time 180 --max-filesize 150000000 \
+              --output "$scratch/gradle.zip" 'https://downloads.gradle.org/distributions/gradle-8.13-bin.zip' >/dev/null 2>&1
+          printf '%s  %s\n' '20f1b1176237254a6fc204d8434196fa11a4cfb387567519c61556e8710aed78' "$scratch/gradle.zip" | sha256sum --check --status
+          /usr/bin/unzip -q "$scratch/gradle.zip" -d "$scratch/distribution" >/dev/null 2>&1
+          test -x "$scratch/distribution/gradle-8.13/bin/gradle"
+          stage=HOLD_ACCESSOR_BUILD_DEPENDENCY
+          module_dir="$scratch/maven/com/android/tools/build/gradle-api/8.13.2"
+          mkdir -p "$module_dir" "$scratch/source/gradle"
+          for entry in \
+              'jar 392742 a8dcdc6f1338f7055f6b1bc265317e14d65833e6c7f72b2102c5568e1df4d792' \
+              'pom 2392 07a7f1b273369ad4fc123a4ccb47fb1e0d968b11a38c73cd45c8533d64cec78b' \
+              'module 4913 1be00181670666873cd0128e9dec6ee99cd2ae207bab909ecc11ff0cf729bc5d'; do
+              read -r ext size digest <<<"$entry"
+              file="$module_dir/gradle-api-8.13.2.$ext"
+              curl --fail --silent --show-error --proto '=https' --tlsv1.2 --connect-timeout 20 --max-time 90 --max-filesize "$size" \
+                  --output "$file" "https://dl.google.com/dl/android/maven2/com/android/tools/build/gradle-api/8.13.2/gradle-api-8.13.2.$ext" >/dev/null 2>&1
+              test "$(wc -c <"$file")" -eq "$size"
+              printf '%s  %s\n' "$digest" "$file" | sha256sum --check --status
+          done
+          # Exact verified metadata, not generated from the downloaded artifacts.
+          cat >"$scratch/source/gradle/verification-metadata.xml" <<'XML'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <verification-metadata xmlns="https://schema.gradle.org/dependency-verification">
+            <configuration>
+              <verify-metadata>true</verify-metadata>
+              <verify-signatures>false</verify-signatures>
+            </configuration>
+            <components>
+              <component group="com.android.tools.build" name="gradle-api" version="8.13.2">
+                <artifact name="gradle-api-8.13.2.jar">
+                  <sha256 value="a8dcdc6f1338f7055f6b1bc265317e14d65833e6c7f72b2102c5568e1df4d792"/>
+                </artifact>
+                <artifact name="gradle-api-8.13.2.pom">
+                  <sha256 value="07a7f1b273369ad4fc123a4ccb47fb1e0d968b11a38c73cd45c8533d64cec78b"/>
+                </artifact>
+                <artifact name="gradle-api-8.13.2.module">
+                  <sha256 value="1be00181670666873cd0128e9dec6ee99cd2ae207bab909ecc11ff0cf729bc5d"/>
+                </artifact>
+              </component>
+            </components>
+          </verification-metadata>
+          XML
+          # The standalone build is offline; only its exact one-module repository
+          # is relocated to the three byte-verified official files.
+          cat >"$scratch/guard.gradle" <<'GROOVY'
+          import org.gradle.api.artifacts.ExternalModuleDependency
+          import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+          import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+          import org.gradle.api.tasks.bundling.Jar
+          import org.gradle.api.tasks.compile.JavaCompile
+          import org.gradle.util.GradleVersion
+          import java.security.MessageDigest
+
+          def require = { boolean ok ->
+              if (!ok) throw new GradleException('Accessor standalone guard failed.')
+          }
+          def graphVerified = false
+          def completed = [] as Set
+          def wanted = [':jar', ':classes', ':compileJava', ':processResources', ':pluginDescriptors'] as Set
+          gradle.projectsEvaluated {
+              require(GradleVersion.current().version == '8.13')
+              require(gradle.startParameter.taskNames == [':jar'])
+              require(gradle.startParameter.offline)
+              require(gradle.includedBuilds.isEmpty())
+              def p = gradle.rootProject
+              require(p.allprojects.size() == 1 && p.path == ':')
+              require(p.name == 'courtmonitor-merged-manifest-accessor')
+              require(p.pluginManager.hasPlugin('java-gradle-plugin'))
+              require(!p.pluginManager.hasPlugin('com.android.application'))
+              require(!p.pluginManager.hasPlugin('ru.danchenko.courtmonitor.review.merged-manifest-accessor'))
+              require(p.repositories.size() == 1)
+              def repo = p.repositories.iterator().next()
+              require(repo instanceof MavenArtifactRepository)
+              require(repo.url.toString() == 'https://dl.google.com/dl/android/maven2/')
+              repo.setUrl(new File(System.getenv('ACCESSOR_MAVEN_MIRROR')).toURI())
+              require(repo.url.scheme == 'file')
+              def declared = p.configurations.getByName('compileOnly').dependencies.findAll { it instanceof ExternalModuleDependency }
+              require(declared.size() == 1)
+              def d = declared.iterator().next()
+              require(d.group == 'com.android.tools.build' && d.name == 'gradle-api' && d.version == '8.13.2' && !d.transitive)
+              def compiler = p.tasks.getByName('compileJava')
+              require(compiler instanceof JavaCompile)
+              require(compiler.sourceCompatibility == '17' && compiler.targetCompatibility == '17')
+              require(compiler.options.annotationProcessorPath.files.isEmpty())
+              compiler.options.compilerArgs.add('-proc:none')
+              compiler.options.release.set(17)
+              def jar = p.tasks.getByName('jar')
+              require(jar instanceof Jar)
+              jar.setPreserveFileTimestamps(false)
+              jar.setReproducibleFileOrder(true)
+          }
+          gradle.taskGraph.whenReady { graph ->
+              def tasks = graph.allTasks
+              require(tasks.size() == wanted.size() && tasks.collect { it.path }.toSet() == wanted)
+              def byPath = tasks.collectEntries { [(it.path):it] }
+              def reached = [] as Set
+              def visit
+              visit = { task ->
+                  if (reached.add(task)) graph.getDependencies(task).each { visit(it) }
+              }
+              visit(byPath[':jar'])
+              require(reached == tasks.toSet())
+              require(tasks.every { it.getFinalizedBy().getDependencies(it).isEmpty() && it.enabled })
+              def p = gradle.rootProject
+              def conf = p.configurations.getByName('compileClasspath')
+              def modules = conf.incoming.resolutionResult.allComponents.collect { it.id }.findAll { it instanceof ModuleComponentIdentifier }
+              require(modules.size() == 1)
+              def m = modules.iterator().next()
+              require(m.group == 'com.android.tools.build' && m.module == 'gradle-api' && m.version == '8.13.2')
+              def artifacts = conf.incoming.artifactView { v -> v.componentFilter { id -> id instanceof ModuleComponentIdentifier } }.artifacts.artifacts
+              require(artifacts.size() == 1)
+              def a = artifacts.iterator().next()
+              require(a.id.componentIdentifier == m)
+              def file = a.file
+              def mirror = new File(System.getenv('ACCESSOR_MAVEN_MIRROR')).canonicalFile
+              require(file.name == 'gradle-api-8.13.2.jar' && file.isFile() && file.canonicalFile == file.absoluteFile)
+              require(file.canonicalPath.startsWith(mirror.canonicalPath + File.separator))
+              require(file.length() == 392742L)
+              require(MessageDigest.getInstance('SHA-256').digest(file.bytes).encodeHex().toString() == 'a8dcdc6f1338f7055f6b1bc265317e14d65833e6c7f72b2102c5568e1df4d792')
+              require(byPath[':compileJava'].classpath.files.contains(file))
+              require(!byPath[':jar'].preserveFileTimestamps && byPath[':jar'].reproducibleFileOrder)
+              graphVerified = true
+          }
+          gradle.taskGraph.afterTask { task, state ->
+              require(graphVerified && task.path in wanted && completed.add(task.path) && state.failure == null)
+              if (task.path in [':compileJava', ':jar', ':pluginDescriptors', ':processResources']) {
+                  require(state.didWork && !state.skipped)
+              }
+          }
+          gradle.buildFinished { result ->
+              if (result.failure == null) {
+                  require(graphVerified && completed == wanted)
+                  println 'ACCESSOR_BUILD_GRAPH_AND_ACTIONS_VERIFIED'
+              }
+          }
+          GROOVY
+          stage=HOLD_ACCESSOR_BUILD_EXECUTION
+          cd "$scratch/source"
+          # No inherited CI credentials or other application environment; no remote repository during Gradle.
+          if ! timeout 600 env -i PATH="$JAVA_HOME_17_X64/bin:/usr/bin:/bin" JAVA_HOME="$JAVA_HOME_17_X64" \
+              HOME="$scratch/home" GRADLE_USER_HOME="$scratch/gradle" TMPDIR="$scratch/tmp" LANG=C.UTF-8 TZ=UTC \
+              ACCESSOR_MAVEN_MIRROR="$scratch/maven" "$scratch/distribution/gradle-8.13/bin/gradle" \
+              --no-daemon --offline --no-build-cache --no-configuration-cache --no-parallel --max-workers=1 \
+              --console=plain --dependency-verification=strict -Dorg.gradle.java.installations.auto-download=false \
+              --init-script "$scratch/guard.gradle" :jar >"$scratch/build.log" 2>&1; then
+              echo "$stage"
+              exit 1
+          fi
+          test "$(grep -Fxc 'ACCESSOR_BUILD_GRAPH_AND_ACTIONS_VERIFIED' "$scratch/build.log")" -eq 1
+          stage=HOLD_ACCESSOR_BUILD_READBACK
+          python3 -I "$scratch/source-check.py" "$scratch/source" after >/dev/null 2>&1
+          python3 -I - "$scratch/source" "$JAVA_HOME_17_X64/bin/javap" <<'PY'
+          import hashlib, pathlib, re, stat, subprocess, sys, zipfile
+          try:
+              root=pathlib.Path(sys.argv[1]).resolve(strict=True)
+              lib=root/'build/libs'
+              jar=lib/'courtmonitor-merged-manifest-accessor.jar'
+              assert lib.is_dir() and not lib.is_symlink() and list(lib.iterdir())==[jar]
+              assert jar.is_file() and not jar.is_symlink() and jar.resolve()==jar.absolute() and 0<jar.stat().st_size<=65536
+              desc='META-INF/gradle-plugins/ru.danchenko.courtmonitor.review.merged-manifest-accessor.properties'
+              name='ru/danchenko/courtmonitor/review/MergedManifestAccessorPlugin'
+              expected={'META-INF/MANIFEST.MF',desc,name+'.class'}
+              dirs={p[:i+1] for p in expected for i,c in enumerate(p) if c=='/'}
+              with zipfile.ZipFile(jar) as z:
+                  info=z.infolist()
+                  assert len(info)<=20 and len({i.filename for i in info})==len(info)
+                  assert {i.filename for i in info if not i.is_dir()}==expected
+                  assert {i.filename for i in info if i.is_dir()}<=dirs
+                  for i in info:
+                      mode=(i.external_attr>>16)&0xffff
+                      assert not stat.S_ISLNK(mode) and not (i.flag_bits&1) and i.file_size<=16384
+                  assert len({i.date_time for i in info})==1
+                  contents={p:z.read(p) for p in sorted(expected)}
+              assert contents[desc]==b'implementation-class=ru.danchenko.courtmonitor.review.MergedManifestAccessorPlugin\n'
+              assert contents['META-INF/MANIFEST.MF'] in (b'Manifest-Version: 1.0\r\n\r\n',b'Manifest-Version: 1.0\n\n')
+              cls=contents[name+'.class']
+              assert len(cls)>10 and cls[:4]==b'\xca\xfe\xba\xbe' and int.from_bytes(cls[6:8],'big')==61
+              class_file=root/'build/classes/java/main'/(name+'.class')
+              assert class_file.is_file() and not class_file.is_symlink() and class_file.resolve()==class_file.absolute()
+              assert class_file.stat().st_size==len(cls) and cls==class_file.read_bytes()
+              # javap reads the class statically; no plugin is loaded or invoked.
+              dump=subprocess.check_output([sys.argv[2],'-classpath',str(jar),'-p','-v',name.replace('/','.')],stderr=subprocess.DEVNULL,timeout=20,env={'PATH':'/usr/bin:/bin','LANG':'C','TZ':'UTC'}).decode('utf-8','strict')
+              assert len(dump)<=65536 and 'implements org.gradle.api.Plugin<org.gradle.api.Project>' in dump
+              refs=re.findall(r'^\s*#\d+\s+=\s+(?:InterfaceMethodref|Methodref)\s+#\d+\.#\d+\s+//\s+([^:\s]+):',dump,re.M)
+              # javap uses #class.#name_and_type; every method ref must be recognized.
+              assert len(refs)==len(re.findall(r'^\s*#\d+\s+=\s+(?:InterfaceMethodref|Methodref)\b',dump,re.M))
+              normalized={r.replace('"','') for r in refs}
+              required={
+                  'java/lang/Object.<init>','java/lang/String.equals','org/gradle/api/GradleException.<init>',
+                  'org/gradle/api/Project.getPath','org/gradle/api/Project.getPluginManager','org/gradle/api/plugins/PluginManager.hasPlugin',
+                  'org/gradle/api/Project.getExtensions','org/gradle/api/plugins/ExtensionContainer.getByType',
+                  'org/gradle/api/plugins/ExtensionContainer.findByName','org/gradle/api/plugins/ExtensionContainer.add',
+                  'com/android/build/api/AndroidPluginVersion.getVersion','com/android/build/api/variant/VariantSelector.withBuildType',
+                  'com/android/build/api/artifact/Artifacts.get','java/lang/invoke/LambdaMetafactory.metafactory',
+                  name+'.apply',name+'.lambda$apply$0'}
+              component_owners={'com/android/build/api/variant/ApplicationAndroidComponentsExtension','com/android/build/api/variant/AndroidComponentsExtension','com/android/build/api/variant/AndroidComponents'}
+              variant_owners={'com/android/build/api/variant/ApplicationVariant','com/android/build/api/variant/Variant','com/android/build/api/variant/Component','com/android/build/api/variant/ComponentIdentity'}
+              allowed=required|{o+'.'+m for o in component_owners for m in ('getPluginVersion','selector','onVariants')}|{o+'.'+m for o in variant_owners for m in ('getName','getArtifacts')}
+              assert required<=normalized<=allowed
+              for m in ('getPluginVersion','selector','onVariants','getName','getArtifacts'):
+                  assert any(x.endswith('.'+m) for x in normalized)
+              fields=re.findall(r'^\s*#\d+\s+=\s+Fieldref\s+#\d+\.#\d+\s+//\s+([^:\s]+):',dump,re.M)
+              assert len(fields)==len(re.findall(r'^\s*#\d+\s+=\s+Fieldref\b',dump,re.M))
+              assert fields==['com/android/build/api/artifact/SingleArtifact$MERGED_MANIFEST.INSTANCE']
+              assert len(re.findall(r'^\s*#\d+\s+=\s+InvokeDynamic\b',dump,re.M))==1
+              assert 'org/gradle/api/provider/Provider.get:' not in dump
+              assert not list(root.rglob('*.apk')) and not list(root.rglob('*.aab')) and not list(root.rglob('*.aar'))
+              digest=hashlib.sha256(jar.read_bytes()).hexdigest()
+              # Fixed public identities and hashes only; no Jar bytes, paths, raw dump or artifact upload.
+              print('ACCESSOR_JAR_SHA256 '+digest)
+              for p in sorted(expected):
+                  print('ACCESSOR_ENTRY_SHA256 '+p+' '+hashlib.sha256(contents[p]).hexdigest())
+              print('STANDALONE_TYPED_ACCESSOR_COMPILED_AND_INVENTORIED')
+          except Exception:
+              sys.exit(1)
+          PY
