@@ -1,0 +1,48 @@
+name: SyntheticAccessibilityFixture
+options:
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    SUPPORTED_PLATFORMS: iphonesimulator
+    SDKROOT: iphonesimulator
+    CODE_SIGNING_ALLOWED: "NO"
+    CODE_SIGNING_REQUIRED: "NO"
+    CODE_SIGN_IDENTITY: ""
+    DEVELOPMENT_TEAM: ""
+targets:
+  SyntheticAccessibilityFixture:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.synthetic.courtaccessibilityfixture
+        PRODUCT_NAME: SyntheticAccessibilityFixture
+        TARGETED_DEVICE_FAMILY: "1"
+        GENERATE_INFOPLIST_FILE: "YES"
+        INFOPLIST_KEY_CFBundleDisplayName: Synthetic fixture
+        INFOPLIST_KEY_UILaunchScreen_Generation: "YES"
+  SyntheticAccessibilityFixtureUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: UITests
+    dependencies:
+      - target: SyntheticAccessibilityFixture
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.synthetic.courtaccessibilityfixture.uitests
+        GENERATE_INFOPLIST_FILE: "YES"
+        TEST_TARGET_NAME: SyntheticAccessibilityFixture
+schemes:
+  SyntheticAccessibilityFixture:
+    build:
+      targets:
+        SyntheticAccessibilityFixture: all
+        SyntheticAccessibilityFixtureUITests: [test]
+    test:
+      targets:
+        - SyntheticAccessibilityFixtureUITests
