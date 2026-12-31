@@ -192,6 +192,16 @@
       "path": "patches/windows/client-directory-edit-focus.patch",
       "bytes": 3417,
       "sha256": "dc56e5665b069a57a348ef3fd596203fbef643d2ff73cb82cdd7e16db20d503f"
+    },
+    {
+      "path": "patches/macos/standard-theme-source.patch",
+      "bytes": 5550,
+      "sha256": "fe9691bc8fa37d3b74a76665d4c85cf7c72fd8a09776b241eef2d4c87aa04d05"
+    },
+    {
+      "path": "patches/macos/standard-theme-test.py.txt",
+      "bytes": 3987,
+      "sha256": "2273efc5e5077b26b2a85e33fb0fd60543b6ba28f4f0f80b7f9f78af343eb8f8"
     }
   ],
   "checks": {
@@ -213,7 +223,8 @@
       "android_truthful_copy_unsigned_compile": 52899909783,
       "ios_truthful_copy_unsigned_compile": 52900475019,
       "macos_synthetic_qt_bundle": 52899605180,
-      "macos_responsive_component": 52900090009
+      "macos_responsive_component": 52900090009,
+      "macos_standard_theme_fixture": 52904056333
     },
     "latest_native_proof_scope": {
       "android_calendar_unsigned_compile": "Release-variant unsigned compile only; no APK uploaded, no device acceptance.",
@@ -226,7 +237,8 @@
       "android_truthful_copy_unsigned_compile": "Unsigned release variant compile only; separate resource instrumentation test archived source, not executed.",
       "ios_truthful_copy_unsigned_compile": "Unsigned iOS commercial scheme compile only; archived pure localized-copy test is not a native UI or device proof.",
       "macos_synthetic_qt_bundle": "Synthetic native Qt bundle build and smoke only; not a commercial application or installer.",
-      "macos_responsive_component": "Isolated two-wheel offscreen native component tests only; not commercial Darwin startup acceptance."
+      "macos_responsive_component": "Isolated two-wheel offscreen native component tests only; not commercial Darwin startup acceptance.",
+      "macos_standard_theme_fixture": "Five fake Standard theme unit tests and synthetic native offscreen/Cocoa fixture success only; not a commercial macOS app or approved normal launch. Standalone test text duplicates test contained in patch for review, not second application."
     },
     "local_synthetic_metadata_only": {
       "android_release_metadata_r2": {
