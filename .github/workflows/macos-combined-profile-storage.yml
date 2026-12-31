@@ -1,0 +1,117 @@
+# SOURCE_COMMIT is deliberately unresolved: bind only after independent exact source admission.
+# Synthetic interface evidence only. No actual application/profile access, admission or release.
+name: macOS combined profile storage fixture
+'on':
+  push:
+    branches: ['review/macos-combined-profile-storage-20261231']
+    paths: ['.github/workflows/macos-combined-profile-storage.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'alexandervdanchenko-ai/Court' && github.event_name == 'push' && github.ref == 'refs/heads/review/macos-combined-profile-storage-20261231' && github.event.created == false && github.event.deleted == false && github.event.forced == false
+    runs-on: macos-15
+    timeout-minutes: 10
+    env:
+      CM_SOURCE_COMMIT: '9ba5096b0e6664d6993b586410d1b6e4c6b65fa9'
+    steps:
+      - name: Checkout exact event
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify and run exact three-file fixture only
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted && "$(/usr/bin/uname -s)" == Darwin && "$(/usr/bin/uname -m)" == arm64 ]] || { echo 'HOLD: hosted native arm64 required'; exit 1; }
+          [[ "$RUNNER_TEMP" == /* && -d "$RUNNER_TEMP" && ! -L "$RUNNER_TEMP" ]] || { echo 'HOLD: disposable runner temp required'; exit 1; }
+          [[ "$RUNNER_TOOL_CACHE" == /* && -d "$RUNNER_TOOL_CACHE" && ! -L "$RUNNER_TOOL_CACHE" ]] || { echo 'HOLD: cached toolchain required'; exit 1; }
+          py="$RUNNER_TOOL_CACHE/Python/3.12.10/arm64/bin/python3"
+          [[ -x "$py" ]] || { echo 'HOLD: cached Python required'; exit 1; }
+          /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin GITHUB_ACTIONS=true \
+            GITHUB_SHA="$GITHUB_SHA" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" \
+            GITHUB_EVENT_NAME="$GITHUB_EVENT_NAME" GITHUB_EVENT_PATH="$GITHUB_EVENT_PATH" GITHUB_REF="$GITHUB_REF" \
+            RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" RUNNER_TEMP="$RUNNER_TEMP" RUNNER_TOOL_CACHE="$RUNNER_TOOL_CACHE" \
+            CM_SOURCE_COMMIT="$CM_SOURCE_COMMIT" \
+            "$py" -I -B -S - <<'PY'
+          import ast, hashlib, json, os, pathlib, re, stat, subprocess, sys
+          def require(ok):
+              if not ok:
+                  raise ValueError("fixture evidence refused")
+          def git(*args):
+              return subprocess.check_output(['/usr/bin/git',*args],stderr=subprocess.DEVNULL)
+          def one(*args):
+              return git(*args).decode('ascii').strip()
+          def parents(commit):
+              return [row[7:].decode('ascii') for row in git('cat-file','-p',commit).split(b'\n\n',1)[0].splitlines() if row.startswith(b'parent ')]
+          def files(commit):
+              result={}
+              for item in git('ls-tree','-r','-z','--full-tree',commit).split(b'\0'):
+                  if not item:
+                      continue
+                  info,path=item.split(b'\t',1)
+                  mode,kind,oid=info.decode('ascii').split()
+                  path=path.decode('ascii')
+                  require(mode=='100644' and kind=='blob' and path not in result and re.fullmatch(r'[a-f0-9]{40}',oid))
+                  result[path]=oid
+              return result
+          pins={
+              'courtmon/macos_profile_contract.py': ('9c987d3b6b0882210343af3e0d8fb0919c968124','55ad1f4b0aa2dc99a1ae033eef7fe75443b39c4ccaee6437e76bb180ec2f3fba',5635),
+              'courtmon/macos_storage_evidence.py': ('19275e6be8c5bf2630a9fdceb9ae1f63d2636306','e65c9bbdca580deb60612b992fbb4d899b38d7ce9feff55ec95f24340051f159',3369),
+              'tests/test_macos_combined_profile_storage_fixture.py': ('391601d2cab348c47f68d834e1a98abb7750f7de','d137436da706f87bc0981e7cad495452c4a6e1b272d0f6bed629d8adfc8f6325',7948),
+          }
+          root='edaac761ab9155cc6e4d33ee49d4e087703fe1dc'
+          root_tree='7c1be4ca49ffc3511f6ab436260fc399a5c1cc66'
+          source_tree='93b165dadcfbf9bb025e625e79e118e42105453c'
+          canonical_pin='29764440009c9f4825ae7bd91a25fe0d49b0062e201be4d6fbd08c5b31592f64'
+          expected_ref='refs/heads/review/macos-combined-profile-storage-20261231'
+          workflow='.github/workflows/macos-combined-profile-storage.yml'
+          fixture='tests/test_macos_combined_profile_storage_fixture.py'
+          try:
+              require(sys.platform=='darwin' and os.uname().machine=='arm64' and sys.version_info[:3]==(3,12,10))
+              require(os.getuid()==os.geteuid() and os.getuid()!=0)
+              require(os.environ['RUNNER_ENVIRONMENT']=='github-hosted' and os.environ['GITHUB_ACTIONS']=='true')
+              require(os.environ['GITHUB_EVENT_NAME']=='push' and os.environ['GITHUB_REPOSITORY']=='alexandervdanchenko-ai/Court' and os.environ['GITHUB_REF']==expected_ref)
+              source=os.environ['CM_SOURCE_COMMIT'];head=os.environ['GITHUB_SHA']
+              require(re.fullmatch(r'[a-f0-9]{40}',source) and re.fullmatch(r'[a-f0-9]{40}',head))
+              event=json.loads(pathlib.Path(os.environ['GITHUB_EVENT_PATH']).read_bytes())
+              require(event.get('ref')==expected_ref and event.get('before')==source and event.get('after')==head)
+              require(all(event.get(k) is False for k in ('created','deleted','forced')))
+              require(one('rev-parse','HEAD')==head and parents(head)==[source] and parents(source)==[root] and parents(root)==[])
+              require(one('rev-parse',root+'^{tree}')==root_tree and one('rev-parse',source+'^{tree}')==source_tree)
+              require(files(source)=={p:v[0] for p,v in pins.items()})
+              actual=files(head)
+              require(set(actual)==set(pins)|{workflow} and all(actual[p]==v[0] for p,v in pins.items()))
+              require(git('diff-tree','--no-commit-id','--name-status','-r','-z','--no-renames',source,head)==b'A\0'+workflow.encode('ascii')+b'\0')
+              require(not git('status','--porcelain','--untracked-files=all') and not git('clean','-ndx'))
+              for path,oid in actual.items():
+                  p=pathlib.Path(path)
+                  require(stat.S_ISREG(p.lstat().st_mode) and not any(q.is_symlink() for q in p.parents))
+                  require(one('hash-object','--no-filters','--',path)==oid)
+              rows=[];total=0
+              for path,(oid,sha,size) in sorted(pins.items()):
+                  data=pathlib.Path(path).read_bytes()
+                  require(len(data)==size and hashlib.sha256(data).hexdigest()==sha and data==git('cat-file','blob',oid))
+                  total+=size
+                  rows.append(f'100644 {size} {sha}  {path}\n'.encode('ascii'))
+              canonical=b''.join(rows)
+              require(total==16952 and len(canonical)==357 and hashlib.sha256(canonical).hexdigest()==canonical_pin)
+              parsed=ast.parse(pathlib.Path(fixture).read_bytes())
+              klass=[n for n in parsed.body if isinstance(n,ast.ClassDef) and n.name=='CombinedTests']
+              require(len(klass)==1)
+              names={n.name for n in klass[0].body if isinstance(n,ast.FunctionDef) and n.name.startswith('test_')}
+              require(names=={'test_planned_editions_compose_with_native_descriptor_evidence','test_absent_selected_edition_is_not_created','test_invalid_planner_request_never_reaches_observer'})
+              print('PASS exact three-file synthetic source and named tests pinned')
+              # No checkout credentials or event payload are passed to the fixture process.
+              result=subprocess.run([sys.executable,'-I','-B','-S',fixture,'courtmon/macos_profile_contract.py','courtmon/macos_storage_evidence.py'],
+                  env={'PATH':'/usr/bin:/bin:/usr/sbin:/sbin','GITHUB_ACTIONS':'true','RUNNER_TEMP':os.environ['RUNNER_TEMP']},
+                  stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,timeout=60,check=False)
+              require(result.returncode==0 and not result.stderr and result.stdout==b'PASS combined native synthetic 3/3 only; ACL and actual startup HOLD; NO ADMISSION OR RELEASE\n')
+              print('PASS native arm64 synthetic combined profile storage 3/3; no skips; ACL and actual startup HOLD')
+          except Exception:
+              raise SystemExit('HOLD: combined interface fixture refused; no raw diagnostics') from None
+          PY
