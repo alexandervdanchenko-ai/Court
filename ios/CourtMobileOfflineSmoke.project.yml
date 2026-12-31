@@ -1,0 +1,128 @@
+name: CourtMobile
+options:
+  deploymentTarget:
+    iOS: "16.0"
+  bundleIdPrefix: ru.danchenko
+# Перед устройственной сборкой в CourtMobile.app/Frameworks необходимо встроить совместимый подписанный
+# TDLib.framework (или tdjson.framework) с текущим C API. Binary dependency здесь намеренно не выдумана:
+# исходники загружают только app bundle; runtime download запрещён. Фактическая embed/sign настройка не проверена.
+packages:
+  CourtCore:
+    path: CourtCore
+targets:
+  CourtMobile:
+    type: application
+    platform: iOS
+    sources:
+      - path: CourtMobile/Sources
+      - path: CourtMobile/Assets.xcassets
+    dependencies:
+      - package: CourtCore
+    info:
+      path: CourtMobile/Info.plist
+      properties:
+        CFBundleDisplayName: "Мониторинг дел"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleDevelopmentRegion: ru
+        NSLocalNetworkUsageDescription: "Локальная сеть нужна для прямого зашифрованного обмена с вашим компьютером по Wi-Fi."
+        NSBonjourServices: [_courtmon._tcp]
+        NSCameraUsageDescription: "Камера нужна, чтобы отсканировать QR-код подключения из программы на компьютере."
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        ITSAppUsesNonExemptEncryption: false
+        LSRequiresIPhoneOS: true
+        UIBackgroundModes: [fetch]
+        BGTaskSchedulerPermittedIdentifiers: [ru.danchenko.courtmonitor.refresh]
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ru.danchenko.courtmonitor
+        PRODUCT_NAME: CourtMobile
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "1"
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""
+        ENABLE_BITCODE: "NO"
+  # Separate unsigned validation target. A production origin/signing profile
+  # must be provided explicitly after native device acceptance.
+  CourtMobileCommercial:
+    type: application
+    platform: iOS
+    sources:
+      - path: CourtMobile/Sources/CourtMobileApp.swift
+      - path: CourtMobile/Sources/CourtDesign.swift
+      - path: CourtMobile/Sources/PersonalMobileClient.swift
+      - path: CourtMobile/Sources/PersonalMobileViews.swift
+      - path: CourtMobile/Sources/PersonalCasePresentationRow.swift
+      - path: CourtMobile/Sources/Pickers.swift
+      - path: CourtMobile/Assets.xcassets
+    dependencies:
+      - package: CourtCore
+    info:
+      path: CourtMobile/Commercial-Info.plist
+      properties:
+        CFBundleDisplayName: "CourtMonitor"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        CFBundleDevelopmentRegion: ru
+        CourtPersonalOrigin: "$(COURT_PERSONAL_ORIGIN)"
+        NSCameraUsageDescription: "Камера нужна для кода личного подключения с компьютера."
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        LSRequiresIPhoneOS: true
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: ru.danchenko.courtmonitor.commercial
+        PRODUCT_NAME: CourtMobileCommercial
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "1"
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) COURTMON_PERSONAL_MOBILE"
+        COURT_PERSONAL_ORIGIN: ""
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""
+        ENABLE_BITCODE: "NO"
+  # CI-only UI test. The actual commercial product target is identical.
+  CourtMobileCommercialOfflineUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: UITests/CourtMobileCommercialOfflineUITests.swift
+    dependencies:
+      - target: CourtMobileCommercial
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.synthetic.courtmonitor.offline.uitests
+        GENERATE_INFOPLIST_FILE: "YES"
+        SWIFT_VERSION: "5.0"
+        TEST_TARGET_NAME: CourtMobileCommercial
+        SUPPORTED_PLATFORMS: iphonesimulator
+        SDKROOT: iphonesimulator
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""
+        DEVELOPMENT_TEAM: ""
+schemes:
+  CourtMobile:
+    build:
+      targets:
+        CourtMobile: all
+  CourtMobileCommercial:
+    build:
+      targets:
+        CourtMobileCommercial: all
+        CourtMobileCommercialOfflineUITests: [test]
+    test:
+      targets:
+        - CourtMobileCommercialOfflineUITests
