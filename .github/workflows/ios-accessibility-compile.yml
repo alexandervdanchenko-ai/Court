@@ -1,0 +1,224 @@
+# R5 compile-only verification: exact accessibility-only derivative of successful combined source.
+# Accepted combined source 950e0ba6a968f56aafbb73674cd7411843c6453b, run52897443563.
+# Replace the one source-commit placeholder only after independent exact-source verification.
+# XcodeGen receives fixed nonsecret USER only during generation.
+# No publish, artifact upload, signing, production origin, tests or secrets.
+name: iOS accessibility compile only
+'on':
+  push:
+    branches:
+      - review/ios-accessibility-compile-20261231
+    paths:
+      - .github/workflows/ios-accessibility-compile.yml
+permissions:
+  contents: read
+concurrency:
+  group: courtmonitor-ios-accessibility-compile
+  cancel-in-progress: false
+env:
+  SOURCE_COMMIT: '015f6edee7b3e6d337e888206dd0bbb078a4db14'
+  SOURCE_TREE: '8f91953f0473255f7bde7e7cd86ad9e449cbba9f'
+  IOS_TREE: 'bbb786542408291824a849fba1b48d6334bb31ba'
+  ROOT_PARENT: 'edaac761ab9155cc6e4d33ee49d4e087703fe1dc'
+  ROOT_TREE: '7c1be4ca49ffc3511f6ab436260fc399a5c1cc66'
+  FILESET_SHA256: '1db6b4474279e5ec69334f0caee8fc33923352fd3edef6aad1b94387acb76e20'
+  XCODEGEN_SHA256: '85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b'
+jobs:
+  compile:
+    if: github.repository == 'alexandervdanchenko-ai/Court' && github.event_name == 'push' && github.ref == 'refs/heads/review/ios-accessibility-compile-20261231' && github.event.forced == false && github.event.created == false && github.event.deleted == false
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - name: Validate ordinary existing-branch workflow push
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I -B - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+          head = os.environ["GITHUB_SHA"]
+          assert re.fullmatch(r"[a-f0-9]{40}", head)
+          assert re.fullmatch(r"[a-f0-9]{40}", os.environ["SOURCE_COMMIT"])
+          assert event.get("before") == os.environ["SOURCE_COMMIT"]
+          assert event.get("after") == head
+          assert event.get("ref") == "refs/heads/review/ios-accessibility-compile-20261231"
+          assert event.get("forced") is False
+          assert event.get("created") is False
+          assert event.get("deleted") is False
+          print("Validated ordinary existing-branch push")
+          PY
+      - name: Checkout exact event head
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          path: source-only
+          persist-credentials: false
+          fetch-depth: 3
+          submodules: false
+          lfs: false
+          show-progress: false
+      - name: Validate exact commit chain and 22-file source closure
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/source-only"
+          python3 -I -B - <<'PY'
+          import hashlib, os, subprocess
+          from pathlib import Path
+          def git(*args):
+              return subprocess.check_output(["git", *args])
+          def one(*args):
+              return git(*args).decode("ascii").strip()
+          def parents(commit):
+              header = git("cat-file", "-p", commit).split(b"\n\n", 1)[0].split(b"\n")
+              return [line.split()[1].decode("ascii") for line in header if line.startswith(b"parent ")]
+          def tree_files(commit):
+              entries = git("ls-tree", "-r", "-z", commit).split(b"\0")
+              assert entries[-1] == b""
+              files = {}
+              for item in entries[:-1]:
+                  meta, path = item.split(b"\t", 1)
+                  mode, kind, oid = meta.split()
+                  assert (mode, kind) == (b"100644", b"blob")
+                  assert len(oid) == 40
+                  assert path not in files
+                  files[path] = oid
+              return files
+          head, source, root = (os.environ[k] for k in ("GITHUB_SHA", "SOURCE_COMMIT", "ROOT_PARENT"))
+          workflow = b".github/workflows/ios-accessibility-compile.yml"
+          assert one("rev-parse", "HEAD") == head
+          assert parents(head) == [source]
+          assert parents(source) == [root]
+          assert parents(root) == []
+          assert one("rev-parse", source + "^{tree}") == os.environ["SOURCE_TREE"]
+          assert one("rev-parse", source + ":ios") == os.environ["IOS_TREE"]
+          assert one("rev-parse", head + ":ios") == os.environ["IOS_TREE"]
+          assert one("rev-parse", root + "^{tree}") == os.environ["ROOT_TREE"]
+          delta = git("diff-tree", "--no-commit-id", "--name-status", "-z", "--no-renames", "-r", source, head)
+          assert delta == b"A\0" + workflow + b"\0"
+          source_files, head_files = tree_files(source), tree_files(head)
+          assert len(source_files) == 22 and all(p.startswith(b"ios/") for p in source_files)
+          assert set(head_files) == set(source_files) | {workflow}
+          assert all(head_files[p] == oid for p, oid in source_files.items())
+          rows = []
+          total = 0
+          for path, oid in sorted(source_files.items()):
+              data = git("cat-file", "blob", oid.decode("ascii"))
+              total += len(data)
+              rows.append(b"100644 " + str(len(data)).encode("ascii") + b" " +
+                          hashlib.sha256(data).hexdigest().encode("ascii") + b"  " + path + b"\n")
+          canonical = b"".join(rows)
+          assert total == 259654 and len(canonical) == 2754
+          assert hashlib.sha256(canonical).hexdigest() == os.environ["FILESET_SHA256"]
+          print("Exact chain, workflow-only addition and 22-file source closure verified")
+          PY
+          mkdir "$RUNNER_TEMP/ios-compile-root"
+          git archive --format=tar "$SOURCE_COMMIT" ios | tar -xf - -C "$RUNNER_TEMP/ios-compile-root"
+          python3 -I -B - <<'PY'
+          import hashlib, os
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"]) / "ios-compile-root"
+          items = list(root.rglob("*"))
+          assert all(not p.is_symlink() and (p.is_dir() or p.is_file()) for p in items)
+          paths = sorted(p.relative_to(root).as_posix() for p in items if p.is_file())
+          assert len(paths) == 22 and all(p.startswith("ios/") for p in paths)
+          rows = []
+          for name in paths:
+              data = (root / name).read_bytes()
+              rows.append(f"100644 {len(data)} {hashlib.sha256(data).hexdigest()}  {name}\n".encode("utf-8"))
+          assert hashlib.sha256(b"".join(rows)).hexdigest() == os.environ["FILESET_SHA256"]
+          assert (root / "ios/project.yml").is_file()
+          print("Isolated source archive matches exact fileset")
+          PY
+      - name: Verify Xcode and exact trusted generator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -d /Applications/Xcode_26.6.app/Contents/Developer
+          mkdir -m 700 "$RUNNER_TEMP/ios-build-home" "$RUNNER_TEMP/ios-build-tmp"
+          native() {
+            /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+              DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer \
+              HOME="$RUNNER_TEMP/ios-build-home" TMPDIR="$RUNNER_TEMP/ios-build-tmp" \
+              LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 "$@"
+          }
+          native /usr/bin/xcodebuild -version | grep -Fx 'Xcode 26.6'
+          native /usr/bin/xcrun --sdk iphoneos --show-sdk-version | grep -E '^26([.]|$)'
+          native /usr/bin/curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 \
+            -o "$RUNNER_TEMP/xcodegen.zip" \
+            https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          printf '%s  %s\n' "$XCODEGEN_SHA256" "$RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          mkdir "$RUNNER_TEMP/pinned-xcodegen"
+          python3 -I -B - <<'PY'
+          import os, stat, zipfile
+          from pathlib import Path, PurePosixPath
+          temp = Path(os.environ["RUNNER_TEMP"])
+          target = temp / "pinned-xcodegen"
+          with zipfile.ZipFile(temp / "xcodegen.zip") as z:
+              for i in z.infolist():
+                  p = PurePosixPath(i.filename)
+                  mode = i.external_attr >> 16
+                  assert p.parts and not p.is_absolute() and ".." not in p.parts
+                  assert p.parts[0] == "xcodegen" and not stat.S_ISLNK(mode)
+                  assert stat.S_IFMT(mode) in (0, stat.S_IFREG, stat.S_IFDIR)
+              z.extractall(target)
+          exe = target / "xcodegen/bin/xcodegen"
+          assert exe.is_file() and not exe.is_symlink()
+          exe.chmod(0o700)
+          PY
+          native "$RUNNER_TEMP/pinned-xcodegen/xcodegen/bin/xcodegen" --version | grep -F '2.49.1'
+      - name: Generate project and compile actual commercial scheme
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -d "$RUNNER_TEMP/ios-build-home"
+          test -d "$RUNNER_TEMP/ios-build-tmp"
+          native() {
+            /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+              DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer \
+              HOME="$RUNNER_TEMP/ios-build-home" TMPDIR="$RUNNER_TEMP/ios-build-tmp" \
+              LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 "$@"
+          }
+          cd "$RUNNER_TEMP/ios-compile-root/ios"
+          if ! native /usr/bin/env USER=ci-synthetic "$RUNNER_TEMP/pinned-xcodegen/xcodegen/bin/xcodegen" generate --spec project.yml > "$RUNNER_TEMP/ios-xcodegen.log" 2>&1; then
+            echo "Xcode project generation failed (raw log not published)"
+            exit 1
+          fi
+          test -f CourtMobile.xcodeproj/project.pbxproj
+          if ! native /usr/bin/xcodebuild -project CourtMobile.xcodeproj \
+            -scheme CourtMobileCommercial -configuration Release \
+            -sdk iphoneos -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/ios-derived" \
+            -disableAutomaticPackageResolution \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= \
+            DEVELOPMENT_TEAM= COURT_PERSONAL_ORIGIN= build > "$RUNNER_TEMP/ios-build.log" 2>&1; then
+            echo "Commercial compilation failed (raw log not published)"
+            exit 1
+          fi
+          app="$RUNNER_TEMP/ios-derived/Build/Products/Release-iphoneos/CourtMobileCommercial.app"
+          test -f "$app/CourtMobileCommercial"
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Info.plist")" = 'ru.danchenko.courtmonitor.personal'
+          test ! -e "$app/embedded.mobileprovision"
+          test ! -e "$app/_CodeSignature"
+          test "$(native /usr/bin/lipo -archs "$app/CourtMobileCommercial")" = arm64
+          native /usr/bin/python3 -I -B - "$app" <<'PY'
+          import pathlib, plistlib, stat, struct, sys
+          app = pathlib.Path(sys.argv[1])
+          with (app / "Info.plist").open("rb") as f:
+              plist = plistlib.load(f)
+          assert "CourtPersonalOrigin" in plist and type(plist["CourtPersonalOrigin"]) is str
+          assert plist["CourtPersonalOrigin"] == ""
+          assert plist["CFBundleIdentifier"] == "ru.danchenko.courtmonitor.personal"
+          binary = app / "CourtMobileCommercial"
+          st = binary.lstat()
+          assert stat.S_ISREG(st.st_mode) and st.st_mode & stat.S_IXUSR
+          with binary.open("rb") as f:
+              header = f.read(32)
+          magic, cpu, subtype, kind, ncmds, sizeofcmds, flags, reserved = struct.unpack("<8I", header)
+          assert (magic, cpu, kind) == (0xfeedfacf, 0x0100000c, 2)
+          assert subtype & 0x00ffffff == 0
+          assert 0 < ncmds <= 4096 and 8*ncmds <= sizeofcmds <= st.st_size-32
+          print("Empty production origin and thin ARM64 executable header verified")
+          PY
+          echo "CourtMobileCommercial: unsigned device compile succeeded; no IPA or upload."
