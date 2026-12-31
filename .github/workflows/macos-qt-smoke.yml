@@ -1,6 +1,6 @@
 # Private proposal. Replace SOURCE_COMMIT marker after independently verifying
 # the exact source-only commit/tree. Independent final tree check before ref.
-name: macOS synthetic Qt packaging smoke R6 missing module diagnostic
+name: macOS synthetic Qt packaging smoke R7 explicit confirmed stdlib dependency
 'on':
   push:
     branches: ['review/macos-qt-smoke-20261231']
@@ -18,7 +18,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          fetch-depth: 6
+          fetch-depth: 7
           submodules: false
           lfs: false
       - name: Exact source and workflow-only addition
@@ -27,13 +27,14 @@ jobs:
           CM_PREVIOUS_HEAD: 'a822e5ba1049882cfc7e9e474061b0d30569b1b3'
           CM_R4_HEAD: '84f9412f38f8a7ae50e88f506a5737b71632b5df'
           CM_R5_HEAD: 'e2c8be336888411079daf5ff7d128407f6306ee8'
+          CM_R6_HEAD: 'bf24470b70fa09e05b79a6b2d2ac28a7d72e380f'
         shell: bash
         run: |
           set -euo pipefail
           /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin GITHUB_REF="$GITHUB_REF" \
             GITHUB_SHA="$GITHUB_SHA" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" \
             GITHUB_EVENT_PATH="$GITHUB_EVENT_PATH" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
-            CM_SOURCE_COMMIT="$CM_SOURCE_COMMIT" CM_PREVIOUS_HEAD="$CM_PREVIOUS_HEAD" CM_R4_HEAD="$CM_R4_HEAD" CM_R5_HEAD="$CM_R5_HEAD" /usr/bin/python3 -I -B - <<'PY'
+            CM_SOURCE_COMMIT="$CM_SOURCE_COMMIT" CM_PREVIOUS_HEAD="$CM_PREVIOUS_HEAD" CM_R4_HEAD="$CM_R4_HEAD" CM_R5_HEAD="$CM_R5_HEAD" CM_R6_HEAD="$CM_R6_HEAD" /usr/bin/python3 -I -B - <<'PY'
           import json, os, pathlib, re, subprocess, sys
           def git(*args):
               return subprocess.check_output(["/usr/bin/git",*args])
@@ -63,13 +64,14 @@ jobs:
           previous=os.environ["CM_PREVIOUS_HEAD"]
           r4=os.environ["CM_R4_HEAD"]
           r5=os.environ["CM_R5_HEAD"]
+          r6=os.environ["CM_R6_HEAD"]
           root="edaac761ab9155cc6e4d33ee49d4e087703fe1dc"
           assert re.fullmatch(r"[a-f0-9]{40}",source) and re.fullmatch(r"[a-f0-9]{40}",head)
           event=json.loads(pathlib.Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-          assert event["before"]==r5 and event["after"]==head and event["ref"]==os.environ["GITHUB_REF"]
+          assert event["before"]==r6 and event["after"]==head and event["ref"]==os.environ["GITHUB_REF"]
           assert event.get("created") is False and event.get("deleted") is False and event.get("forced") is False
           assert one("rev-parse","HEAD")==head
-          assert parents(head)==[r5] and parents(r5)==[r4] and parents(r4)==[previous] and parents(previous)==[source] and parents(source)==[root] and parents(root)==[]
+          assert parents(head)==[r6] and parents(r6)==[r5] and parents(r5)==[r4] and parents(r4)==[previous] and parents(previous)==[source] and parents(source)==[root] and parents(root)==[]
           assert one("rev-parse",root+"^{tree}")=="7c1be4ca49ffc3511f6ab436260fc399a5c1cc66"
           pins={
               "tests/macos_qt_smoke/qt_packaging_smoke.py":"c13098325bce79efa4e590fe528f95ac1373dddb",
@@ -89,18 +91,21 @@ jobs:
           r5_pins=r4_pins|{script:"b674d357b410bc21ae38d49f73ff06558c92eb7c",app:"f614442764d2b4a408a58bbaf1186b0bb99f630b"}
           assert one("rev-parse",r5+"^{tree}")=="b5839044e27d4227048a3cf996bea1626da0c9e8"
           assert files(r5)==r5_pins|{workflow:"ffb25c5e81ba15b79e5cd92c15b778ef6eb02659"}
-          final_pins=r5_pins|{script:"66b196d4b89f963e9555c22ff0c01f27930b1d45"}
+          r6_pins=r5_pins|{script:"66b196d4b89f963e9555c22ff0c01f27930b1d45"}
+          assert one("rev-parse",r6+"^{tree}")=="0a02d5cb6219b53972e159bd9fb485c58d90d4fc"
+          assert files(r6)==r6_pins|{workflow:"fa4c820f63fd0d34dae8881ee10cf07315366844"}
+          final_pins=r6_pins|{script:"fa44b4245dd5643f7f4f4ed3169c6a2b6bd44a6b"}
           actual=files(head)
           assert set(actual)==set(pins)|{workflow}
           assert all(actual[p]==oid for p,oid in final_pins.items())
-          delta=git("diff-tree","--no-commit-id","--name-status","-z","--no-renames","-r",r5,head).split(b"\0")
+          delta=git("diff-tree","--no-commit-id","--name-status","-z","--no-renames","-r",r6,head).split(b"\0")
           assert delta[-1]==b"" and len(delta)==5
           assert set(zip(delta[0:-1:2],delta[1:-1:2]))=={(b"M",workflow.encode()),(b"M",script.encode())}
           for path,oid in actual.items():
               p=pathlib.Path(path)
               assert p.is_file() and not p.is_symlink()
               assert one("hash-object","--no-filters",path)==oid
-          print("Exact R5 parent and one-file R6 diagnostic source verified")
+          print("Exact R6 parent and one-file R7 stdlib correction verified")
           PY
       - name: Set up exact official Python
         id: py

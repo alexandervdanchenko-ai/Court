@@ -103,7 +103,7 @@ PY
     --only-binary=:all: --require-hashes -r requirements-macos-smoke.txt
   clean "$py" -I -B -m pip check
   clean "$py" -I -B -m PyInstaller --clean --noconfirm --onedir --windowed --name QtPackagingSmoke \
-    --target-architecture arm64 --osx-bundle-identifier org.synthetic.qtpackagingsmoke \
+    --target-architecture arm64 --osx-bundle-identifier org.synthetic.qtpackagingsmoke --hidden-import=__future__ \
     --distpath "$scratch/dist" --workpath "$scratch/work" --specpath "$scratch" qt_packaging_smoke.py
   bundle="$scratch/dist/QtPackagingSmoke.app"
   exe="$bundle/Contents/MacOS/QtPackagingSmoke"
@@ -183,7 +183,7 @@ def inspect_phase(mode, label):
 # PyInstaller v6.11.1 bootstrap/runtime hooks and their documented Qt binding.
 # Unknown identifiers remain SHA256 only; raw exception text is never emitted.
 known_missing_modules={
-    b"json",b"os",b"pathlib",b"platform",b"sys",b"inspect",b"io",b"atexit",
+    b"__future__",b"json",b"os",b"pathlib",b"platform",b"sys",b"inspect",b"io",b"atexit",
     b"importlib",b"importlib._bootstrap",b"encodings",b"warnings",
     b"tokenize",b"_frozen_importlib",b"_thread",b"_imp",
     b"pyimod01_archive",b"pyimod02_importers",b"pyimod03_ctypes",b"pyimod04_pywin32",
