@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="activation_group" type="id" />
+    <item name="paired_group" type="id" />
+    <item name="pair_code_label" type="id" />
+    <item name="pair_code_input" type="id" />
+    <item name="activate_button" type="id" />
+    <item name="refresh_button" type="id" />
+    <item name="reset_button" type="id" />
+    <item name="operation_progress" type="id" />
+    <item name="operation_status" type="id" />
+    <item name="commercial_reader_button" type="id" />
+    <item name="commercial_reader_code_label" type="id" />
+    <item name="commercial_reader_code_input" type="id" />
+    <item name="independent_phone_group" type="id" />
+    <item name="independent_phone_status" type="id" />
+    <item name="commercial_monitor_settings_button" type="id" />
+</resources>
