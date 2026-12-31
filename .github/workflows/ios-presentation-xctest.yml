@@ -1,0 +1,180 @@
+# R2 private proposal: test-only source branch, no production app or distribution.
+# Swift commands run with only a fixed PATH/DEVELOPER_DIR and disposable HOME/TMPDIR; raw output deleted.
+# Replace the single SOURCE_COMMIT placeholder after the source-only commit is independently verified.
+# Ordinary non-forced push adds exactly one workflow after the exact 3-file source commit.
+name: iOS pure presentation XCTest
+'on':
+  push:
+    branches:
+      - review/ios-presentation-xctest-20261231
+    paths:
+      - .github/workflows/ios-presentation-xctest.yml
+permissions:
+  contents: read
+concurrency:
+  group: courtmonitor-ios-presentation-xctest
+  cancel-in-progress: false
+env:
+  SOURCE_COMMIT: 'eca4dd83ff7d598aef12ab69a115480053f1220f'
+  SOURCE_TREE: '843bd43f4493841286fc81990432c6d759271691'
+  ROOT_PARENT: 'edaac761ab9155cc6e4d33ee49d4e087703fe1dc'
+  ROOT_TREE: '7c1be4ca49ffc3511f6ab436260fc399a5c1cc66'
+jobs:
+  xctest:
+    if: github.repository == 'alexandervdanchenko-ai/Court' && github.event_name == 'push' && github.ref == 'refs/heads/review/ios-presentation-xctest-20261231' && github.event.forced == false && github.event.created == false && github.event.deleted == false
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - name: Validate exact workflow addition event
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+          /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin GITHUB_EVENT_PATH="$GITHUB_EVENT_PATH" SOURCE_COMMIT="$SOURCE_COMMIT" GITHUB_SHA="$GITHUB_SHA" /usr/bin/python3 -I -B - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+          pin = os.environ["SOURCE_COMMIT"]
+          head = os.environ["GITHUB_SHA"]
+          assert re.fullmatch(r"[a-f0-9]{40}", pin)
+          assert re.fullmatch(r"[a-f0-9]{40}", head)
+          assert event.get("before") == pin
+          assert event.get("after") == head
+          assert event.get("ref") == "refs/heads/review/ios-presentation-xctest-20261231"
+          assert event.get("forced") is False
+          assert event.get("created") is False
+          assert event.get("deleted") is False
+          print("Validated test-only push identity")
+          PY
+      - name: Checkout exact event head
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          path: xctest-source-only
+          persist-credentials: false
+          fetch-depth: 3
+          submodules: false
+          lfs: false
+          show-progress: false
+      - name: Verify the exact three-file package and workflow-only addition
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+          cd "$GITHUB_WORKSPACE/xctest-source-only"
+          /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin SOURCE_COMMIT="$SOURCE_COMMIT" SOURCE_TREE="$SOURCE_TREE" ROOT_PARENT="$ROOT_PARENT" ROOT_TREE="$ROOT_TREE" GITHUB_SHA="$GITHUB_SHA" /usr/bin/python3 -I -B - <<'PY'
+          import os, subprocess
+          def git(*args):
+              return subprocess.check_output(["git", *args])
+          def one(*args):
+              return git(*args).decode("ascii").strip()
+          def parents(commit):
+              header = git("cat-file", "-p", commit).split(b"\n\n", 1)[0].split(b"\n")
+              return [line.split()[1].decode("ascii") for line in header if line.startswith(b"parent ")]
+          def files(commit):
+              entries = git("ls-tree", "-r", "-z", commit).split(b"\0")
+              assert entries[-1] == b""
+              output = {}
+              for entry in entries[:-1]:
+                  meta, path = entry.split(b"\t", 1)
+                  mode, kind, oid = meta.split()
+                  assert (mode, kind) == (b"100644", b"blob")
+                  assert path not in output
+                  output[path] = oid.decode("ascii")
+              return output
+          head, source, root = (os.environ[k] for k in ("GITHUB_SHA", "SOURCE_COMMIT", "ROOT_PARENT"))
+          workflow = b".github/workflows/ios-presentation-xctest.yml"
+          expected = {
+              b"Package.swift": ("e1e0d5fc6d1963d5ef17c66bceae946777197d27",330),
+              b"Sources/PersonalPresentation/PersonalPresentation.swift": ("18f0f94311f7b26e5318987aac409b87c25eb775",2757),
+              b"Tests/PersonalPresentationTests/PersonalPresentationTests.swift": ("652b302f16f10bcbebfc77a25689f410d8873198",5186)
+          }
+          assert one("rev-parse","HEAD") == head
+          assert parents(head) == [source]
+          assert parents(source) == [root]
+          assert parents(root) == []
+          assert one("rev-parse",source+"^{tree}") == os.environ["SOURCE_TREE"]
+          assert one("rev-parse",root+"^{tree}") == os.environ["ROOT_TREE"]
+          assert files(root) == {b"README.md":"f7613da0be6c71b9e65e8c0762cc7526051b3649"}
+          assert files(source) == {path:details[0] for path,details in expected.items()}
+          observed_head = files(head)
+          assert workflow in observed_head
+          del observed_head[workflow]
+          assert observed_head == files(source)
+          assert git("diff-tree","--no-commit-id","--name-status","-z","--no-renames","-r",source,head) == b"A\0"+workflow+b"\0"
+          for oid,size in expected.values():
+              assert int(one("cat-file","-s",oid)) == size
+          print("Verified exact three-file test-only source and single workflow addition")
+          PY
+          mkdir "$RUNNER_TEMP/court-xctest"
+          git archive --format=tar "$SOURCE_COMMIT" | tar -xf - -C "$RUNNER_TEMP/court-xctest"
+          /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin RUNNER_TEMP="$RUNNER_TEMP" /usr/bin/python3 -I -B - <<'PY'
+          import hashlib, os
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"]) / "court-xctest"
+          expected = {
+              "Package.swift":"eaec5d1ca92098f21dc97569e0eaf78d794a7b01505709f17e39484152273d43",
+              "Sources/PersonalPresentation/PersonalPresentation.swift":"5c5ba8bdb4ba9c6f7a054a11366a02297a13ba3bf5026a2287255385b8e0a180",
+              "Tests/PersonalPresentationTests/PersonalPresentationTests.swift":"761813ec82ff8cd981f4a2e8d69386eba985863092455edb0f21d9c341a57edb"
+          }
+          entries=list(root.rglob("*"))
+          assert not any(p.is_symlink() for p in entries)
+          assert {p.relative_to(root).as_posix() for p in entries if p.is_file()} == set(expected)
+          assert all(hashlib.sha256((root/p).read_bytes()).hexdigest() == digest for p,digest in expected.items())
+          print("Verified archived package bytes")
+          PY
+      - name: Verify Xcode and run isolated native XCTest
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+          test -d /Applications/Xcode_26.6.app/Contents/Developer
+          test -d "$RUNNER_TEMP" && test ! -L "$RUNNER_TEMP"
+          isolation="$(/usr/bin/mktemp -d "$RUNNER_TEMP/court-xctest-env-XXXXXX")"
+          trap '/bin/rm -rf -- "$isolation"' EXIT
+          /bin/mkdir -m 700 "$isolation/home" "$isolation/tmp"
+          clean() {
+            /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+              DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer \
+              HOME="$isolation/home" TMPDIR="$isolation/tmp" \
+              LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 "$@"
+          }
+          clean /usr/bin/xcodebuild -version | /usr/bin/grep -Fx 'Xcode 26.6'
+          cd "$RUNNER_TEMP/court-xctest"
+          if ! clean /usr/bin/xcrun swift package dump-package > "$isolation/xctest-manifest.json" 2> "$isolation/xctest-manifest.log"; then
+            echo "Manifest validation failed (raw log not published)"
+            exit 1
+          fi
+          /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin REPORT_DIR="$isolation" /usr/bin/python3 -I -B - <<'PY'
+          import json, os
+          from pathlib import Path
+          manifest=json.loads((Path(os.environ["REPORT_DIR"])/"xctest-manifest.json").read_text())
+          assert manifest["dependencies"] == []
+          assert {t["name"] for t in manifest["targets"]} == {"PersonalPresentation","PersonalPresentationTests"}
+          assert {t["type"] for t in manifest["targets"]} == {"regular","test"}
+          print("Verified no external package dependencies")
+          PY
+          if ! clean /usr/bin/xcrun swift test --parallel --num-workers 1 --xunit-output="$isolation/court-xctest.xml" > "$isolation/court-xctest.log" 2>&1; then
+            echo "Native XCTest failed (raw log not published)"
+            exit 1
+          fi
+          /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin REPORT_DIR="$isolation" /usr/bin/python3 -I -B - <<'PY'
+          import os, re, xml.etree.ElementTree as ET
+          from pathlib import Path
+          temp = Path(os.environ["REPORT_DIR"])
+          expected = set(["testValidatedSnapshot","testValidatedEmpty","testBackgroundHides","testUnconfiguredHides","testPendingTransitionHides","testPendingTransitionBeforeLoading","testRefreshHides","testUncertainAuthorizationHides","testNoLocalPair","testContradictoryInputs","testLocalPairDoesNotAuthorize","testMissingAccess","testExpiryBoundary","testExpiredCachedSnapshot","testInvalidTime","testAccessBeyondSubscription","testNonpositiveLease","testInvalidTimestamp","testFutureClockBeyondTolerance","testStaleCheck","testOverlongLease","testExtremeTimestamp","testExhaustiveFlags"])
+          report = temp/"court-xctest.xml"
+          assert report.is_file() and report.stat().st_size <= 1024*1024
+          root = ET.parse(report).getroot()
+          assert root.tag in ("testsuite","testsuites")
+          rows=list(root.iter("testcase"))
+          assert len(rows)==len(expected)==23
+          assert {row.attrib.get("name","").removesuffix("()") for row in rows} == expected
+          assert all(row.attrib.get("classname","").split(".")[-1]=="PersonalPresentationTests" for row in rows)
+          assert all(next(root.iter(tag),None) is None for tag in ("failure","error","skipped"))
+          for suite in root.iter("testsuite"):
+              assert all(int(suite.attrib.get(k,"0"))==0 for k in ("errors","failures","skipped","disabled"))
+          log=(temp/"court-xctest.log").read_text(errors="replace")
+          assert not re.search(r"Test Case .*\bskipped\b|\b[1-9][0-9]* tests? skipped\b",log,re.I)
+          print("PersonalPresentation native XCTest: 23 passed, 0 failed, 0 skipped; no production app.")
+          PY
