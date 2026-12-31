@@ -1,7 +1,6 @@
-# R2 private proposal: test-only source branch, no production app or distribution.
-# Swift commands run with only a fixed PATH/DEVELOPER_DIR and disposable HOME/TMPDIR; raw output deleted.
-# Replace the single SOURCE_COMMIT placeholder after the source-only commit is independently verified.
-# Ordinary non-forced push adds exactly one workflow after the exact 3-file source commit.
+# R3 corrective verification: XCTest-only runner and separate argument for xUnit path.
+# Swift commands run with only fixed PATH/DEVELOPER_DIR and disposable HOME/TMPDIR; raw output deleted.
+# Ordinary non-forced correction modifies exactly the previously added workflow after the exact 3-file source commit.
 name: iOS pure presentation XCTest
 'on':
   push:
@@ -15,6 +14,8 @@ concurrency:
   group: courtmonitor-ios-presentation-xctest
   cancel-in-progress: false
 env:
+  INITIAL_WORKFLOW_COMMIT: '5c14e1787e169979e7fd5e84e4fe1556a30f510a'
+  INITIAL_WORKFLOW_BLOB: '665c14b2b8aa654b2409653766119c7259d600cb'
   SOURCE_COMMIT: 'eca4dd83ff7d598aef12ab69a115480053f1220f'
   SOURCE_TREE: '843bd43f4493841286fc81990432c6d759271691'
   ROOT_PARENT: 'edaac761ab9155cc6e4d33ee49d4e087703fe1dc'
@@ -30,11 +31,11 @@ jobs:
         run: |
           set -euo pipefail
           export PATH=/usr/bin:/bin:/usr/sbin:/sbin
-          /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin GITHUB_EVENT_PATH="$GITHUB_EVENT_PATH" SOURCE_COMMIT="$SOURCE_COMMIT" GITHUB_SHA="$GITHUB_SHA" /usr/bin/python3 -I -B - <<'PY'
+          /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin GITHUB_EVENT_PATH="$GITHUB_EVENT_PATH" INITIAL_WORKFLOW_COMMIT="$INITIAL_WORKFLOW_COMMIT" GITHUB_SHA="$GITHUB_SHA" /usr/bin/python3 -I -B - <<'PY'
           import json, os, re
           from pathlib import Path
           event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-          pin = os.environ["SOURCE_COMMIT"]
+          pin = os.environ["INITIAL_WORKFLOW_COMMIT"]
           head = os.environ["GITHUB_SHA"]
           assert re.fullmatch(r"[a-f0-9]{40}", pin)
           assert re.fullmatch(r"[a-f0-9]{40}", head)
@@ -52,7 +53,7 @@ jobs:
           ref: ${{ github.sha }}
           path: xctest-source-only
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 4
           submodules: false
           lfs: false
           show-progress: false
@@ -62,7 +63,7 @@ jobs:
           set -euo pipefail
           export PATH=/usr/bin:/bin:/usr/sbin:/sbin
           cd "$GITHUB_WORKSPACE/xctest-source-only"
-          /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin SOURCE_COMMIT="$SOURCE_COMMIT" SOURCE_TREE="$SOURCE_TREE" ROOT_PARENT="$ROOT_PARENT" ROOT_TREE="$ROOT_TREE" GITHUB_SHA="$GITHUB_SHA" /usr/bin/python3 -I -B - <<'PY'
+          /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin INITIAL_WORKFLOW_COMMIT="$INITIAL_WORKFLOW_COMMIT" INITIAL_WORKFLOW_BLOB="$INITIAL_WORKFLOW_BLOB" SOURCE_COMMIT="$SOURCE_COMMIT" SOURCE_TREE="$SOURCE_TREE" ROOT_PARENT="$ROOT_PARENT" ROOT_TREE="$ROOT_TREE" GITHUB_SHA="$GITHUB_SHA" /usr/bin/python3 -I -B - <<'PY'
           import os, subprocess
           def git(*args):
               return subprocess.check_output(["git", *args])
@@ -82,7 +83,7 @@ jobs:
                   assert path not in output
                   output[path] = oid.decode("ascii")
               return output
-          head, source, root = (os.environ[k] for k in ("GITHUB_SHA", "SOURCE_COMMIT", "ROOT_PARENT"))
+          head, initial, source, root = (os.environ[k] for k in ("GITHUB_SHA", "INITIAL_WORKFLOW_COMMIT", "SOURCE_COMMIT", "ROOT_PARENT"))
           workflow = b".github/workflows/ios-presentation-xctest.yml"
           expected = {
               b"Package.swift": ("e1e0d5fc6d1963d5ef17c66bceae946777197d27",330),
@@ -90,21 +91,25 @@ jobs:
               b"Tests/PersonalPresentationTests/PersonalPresentationTests.swift": ("652b302f16f10bcbebfc77a25689f410d8873198",5186)
           }
           assert one("rev-parse","HEAD") == head
-          assert parents(head) == [source]
+          assert parents(head) == [initial]
+          assert parents(initial) == [source]
           assert parents(source) == [root]
           assert parents(root) == []
           assert one("rev-parse",source+"^{tree}") == os.environ["SOURCE_TREE"]
           assert one("rev-parse",root+"^{tree}") == os.environ["ROOT_TREE"]
           assert files(root) == {b"README.md":"f7613da0be6c71b9e65e8c0762cc7526051b3649"}
           assert files(source) == {path:details[0] for path,details in expected.items()}
-          observed_head = files(head)
-          assert workflow in observed_head
-          del observed_head[workflow]
-          assert observed_head == files(source)
-          assert git("diff-tree","--no-commit-id","--name-status","-z","--no-renames","-r",source,head) == b"A\0"+workflow+b"\0"
+          assert one("rev-parse",initial+":"+workflow.decode("ascii")) == os.environ["INITIAL_WORKFLOW_BLOB"]
+          for commit in (initial,head):
+              observed = files(commit)
+              assert workflow in observed
+              del observed[workflow]
+              assert observed == files(source)
+          assert git("diff-tree","--no-commit-id","--name-status","-z","--no-renames","-r",source,initial) == b"A\0"+workflow+b"\0"
+          assert git("diff-tree","--no-commit-id","--name-status","-z","--no-renames","-r",initial,head) == b"M\0"+workflow+b"\0"
           for oid,size in expected.values():
               assert int(one("cat-file","-s",oid)) == size
-          print("Verified exact three-file test-only source and single workflow addition")
+          print("Verified exact three-file test-only source and workflow-only addition/correction")
           PY
           mkdir "$RUNNER_TEMP/court-xctest"
           git archive --format=tar "$SOURCE_COMMIT" | tar -xf - -C "$RUNNER_TEMP/court-xctest"
@@ -154,7 +159,7 @@ jobs:
           assert {t["type"] for t in manifest["targets"]} == {"regular","test"}
           print("Verified no external package dependencies")
           PY
-          if ! clean /usr/bin/xcrun swift test --parallel --num-workers 1 --xunit-output="$isolation/court-xctest.xml" > "$isolation/court-xctest.log" 2>&1; then
+          if ! clean /usr/bin/xcrun swift test --enable-xctest --disable-swift-testing --parallel --num-workers 1 --xunit-output "$isolation/court-xctest.xml" > "$isolation/court-xctest.log" 2>&1; then
             echo "Native XCTest failed (raw log not published)"
             exit 1
           fi
@@ -168,9 +173,12 @@ jobs:
           root = ET.parse(report).getroot()
           assert root.tag in ("testsuite","testsuites")
           rows=list(root.iter("testcase"))
+          observed_names = {row.attrib.get("name","").removesuffix("()") for row in rows}
+          exact_classes = all(row.attrib.get("classname","").split(".")[-1]=="PersonalPresentationTests" for row in rows)
+          print(f"XCTest XML rows={len(rows)}, expected=23, exact names={observed_names == expected}, exact classes={exact_classes}")
           assert len(rows)==len(expected)==23
-          assert {row.attrib.get("name","").removesuffix("()") for row in rows} == expected
-          assert all(row.attrib.get("classname","").split(".")[-1]=="PersonalPresentationTests" for row in rows)
+          assert observed_names == expected
+          assert exact_classes
           assert all(next(root.iter(tag),None) is None for tag in ("failure","error","skipped"))
           for suite in root.iter("testsuite"):
               assert all(int(suite.attrib.get(k,"0"))==0 for k in ("errors","failures","skipped","disabled"))
