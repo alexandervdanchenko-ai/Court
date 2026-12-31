@@ -260,7 +260,8 @@
       "macos_synthetic_qt_bundle": 52899605180,
       "macos_responsive_component": 52900090009,
       "macos_standard_theme_fixture": 52904056333,
-      "ios_neutral_wording_unsigned_compile": 52928933439
+      "ios_neutral_wording_unsigned_compile": 52928933439,
+      "android_hearing_label_isolated_junit": 52930523407
     },
     "latest_native_proof_scope": {
       "android_calendar_unsigned_compile": "Release-variant unsigned compile only; no APK uploaded, no device acceptance.",
@@ -275,7 +276,8 @@
       "macos_synthetic_qt_bundle": "Synthetic native Qt bundle build and smoke only; not a commercial application or installer.",
       "macos_responsive_component": "Isolated two-wheel offscreen native component tests only; not commercial Darwin startup acceptance.",
       "macos_standard_theme_fixture": "Five fake Standard theme unit tests and synthetic native offscreen/Cocoa fixture success only; not a commercial macOS app or approved normal launch. Standalone test text duplicates test contained in patch for review, not second application.",
-      "ios_neutral_wording_unsigned_compile": "Unsigned compile of exact neutral-copy revision only; prior simulator success is a different revision; no device, signing, IPA or release."
+      "ios_neutral_wording_unsigned_compile": "Unsigned compile of exact neutral-copy revision only; prior simulator success is a different revision; no device, signing, IPA or release.",
+      "android_hearing_label_isolated_junit": "Six exact synthetic formatter JVM tests in isolated nine-file source, zero failures/errors/skips; full91 execution remained HOLD; no actual UI/APK/provider/device acceptance."
     },
     "local_synthetic_metadata_only": {
       "android_release_metadata_r2": {
