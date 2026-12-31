@@ -1,0 +1,14 @@
+diff --git a/ios/CourtMobile/Sources/PersonalMobileViews.swift b/ios/CourtMobile/Sources/PersonalMobileViews.swift
+index c0f79e18e4d27d2da29e91c173f2a0e674424c40..0f1150275d24bfe1b7ef4645e802e60c9f6c0bd8 100644
+--- a/ios/CourtMobile/Sources/PersonalMobileViews.swift
++++ b/ios/CourtMobile/Sources/PersonalMobileViews.swift
+@@ -251,7 +251,8 @@
+                                         message:"Доступ подтверждён. Сформируйте снимок на ПК и обновите сведения.")
+                     } else {
+                         CourtEmptyState(icon:"lock.shield",title:"Сведения не показаны",
+-                                        message:reader.paired ? "Обновите сведения. Если сервер не подтвердит доступ, проверьте подключение на компьютере." :
++                                        message:state == .unconfigured ? "В этой версии приложения не настроен адрес сервера. Подключение пока недоступно." :
++                                            reader.paired ? "Обновите сведения. Если сервер не подтвердит доступ, проверьте подключение на компьютере." :
+                                             "Подключите телефон в разделе «Аккаунт».")
+                     }
+                 }

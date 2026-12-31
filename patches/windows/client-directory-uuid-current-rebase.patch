@@ -1,0 +1,60 @@
+diff --git a/courtmon/ui_client_directory.py b/courtmon/ui_client_directory.py
+index 7d7886d89a529aca0c9d9f3f81f8443c318fc62f..fceee95c66a97fb43726237f3f6c945346ad950e 100644
+--- a/courtmon/ui_client_directory.py
++++ b/courtmon/ui_client_directory.py
+@@ -333,8 +333,16 @@
+         self.list.blockSignals(True)
+         self.list.clear()
+         target = None
++        sorted_ids = sorted(row[0] for row in records)
++        label_ids = {}
++        for index, cid in enumerate(sorted_ids):
++            length = 8
++            for neighbor in sorted_ids[max(0, index - 1):index] + sorted_ids[index + 1:index + 2]:
++                while length < len(cid) and neighbor.startswith(cid[:length]):
++                    length += 1
++            label_ids[cid] = cid[:length]
+         for cid, name, _rev, archived in records:
+-            text = name + "  ·  " + cid[:8]
++            text = name + "  ·  " + label_ids[cid]
+             if archived:
+                 text += "  [архив]"
+             item = QListWidgetItem(text)
+diff --git a/tests/test_client_directory_ui.py b/tests/test_client_directory_ui.py
+index 5f9691431f64aab195d259437023e2a52b0a75ac..539b677adb4593818244c852d4f873c6a7c3366e 100644
+--- a/tests/test_client_directory_ui.py
++++ b/tests/test_client_directory_ui.py
+@@ -110,6 +110,33 @@
+         self.assertEqual(w.list.count(), 2)
+         self.assertNotEqual(w.list.item(0).text(), w.list.item(1).text())
+ 
++    def test_same_name_colliding_short_ids_are_visibly_distinct(self):
++        from uuid import UUID
++        w = self.widget
++        prefix = "12345678" if self.cid[:8] != "12345678" else "87654321"
++        first, second = [prefix + tail for tail in
++                         ("-0000-4000-8000-000000000001",
++                          "-1000-4000-8000-000000000002")]
++        with patch("courtmon.client_directory.uuid.uuid4", side_effect=[
++                UUID(first), UUID("aaaaaaaa-0000-4000-8000-000000000001"),
++                UUID(second), UUID("aaaaaaaa-0000-4000-8000-000000000002")]):
++            self.assertEqual(self.store.create(FIELDS), first)
++            self.assertEqual(self.store.create(FIELDS), second)
++        self.store.link(1, first)
++        self.store.link(1, second)
++        w.refresh_list()
++        labels = {w.list.item(i).data(Qt.ItemDataRole.UserRole): w.list.item(i).text()
++                  for i in range(w.list.count())}
++        self.assertTrue(labels[first].endswith(first[:10]))
++        self.assertTrue(labels[second].endswith(second[:10]))
++        self.assertNotIn(first, labels[first])
++        self.assertNotIn(second, labels[second])
++        self.assertNotEqual(labels[first], labels[second])
++        self.assertTrue(labels[self.cid].endswith(self.cid[:8]))
++        self.select(second)
++        self.assertEqual(w._selected, second)
++        self.assertEqual(self.store.linked(1), tuple(sorted((self.cid, first, second))))
++
+     def test_search_only_names(self):
+         w = self.widget
+         w.search_box.setText("SYNTHETIC-ONLY")
