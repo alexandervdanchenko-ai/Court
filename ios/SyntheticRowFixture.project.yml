@@ -1,0 +1,70 @@
+# Private proposal: isolated synthetic-only row fixture, NOT product app.
+name: SyntheticRowFixture
+options:
+  deploymentTarget:
+    iOS: "16.0"
+packages:
+  CourtCore:
+    path: CourtCore
+targets:
+  SyntheticRowFixture:
+    type: application
+    platform: iOS
+    sources:
+      - path: CourtMobile/Sources/CourtDesign.swift
+      - path: CourtMobile/Sources/PersonalCasePresentationRow.swift
+      - path: SyntheticRowFixture/SyntheticRowFixtureApp.swift
+    dependencies:
+      - package: CourtCore
+    info:
+      path: SyntheticRowFixture/Fixture-Info.plist
+      properties:
+        CFBundleDisplayName: "Synthetic Row Fixture"
+        CFBundleDevelopmentRegion: ru
+        UILaunchScreen: {}
+        LSRequiresIPhoneOS: true
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.synthetic.courtmonitor.row.fixture
+        PRODUCT_NAME: SyntheticRowFixture
+        TARGETED_DEVICE_FAMILY: "1"
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) COURTMON_PERSONAL_MOBILE"
+        SUPPORTED_PLATFORMS: iphonesimulator
+        SDKROOT: iphonesimulator
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""
+        DEVELOPMENT_TEAM: ""
+  SyntheticRowFixtureUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: SyntheticRowFixture/SyntheticRowFixtureUITests.swift
+    dependencies:
+      - target: SyntheticRowFixture
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.synthetic.courtmonitor.row.fixture.uitests
+        GENERATE_INFOPLIST_FILE: "YES"
+        SWIFT_VERSION: "5.0"
+        TEST_TARGET_NAME: SyntheticRowFixture
+        SUPPORTED_PLATFORMS: iphonesimulator
+        SDKROOT: iphonesimulator
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""
+        DEVELOPMENT_TEAM: ""
+schemes:
+  SyntheticRowFixture:
+    build:
+      targets:
+        SyntheticRowFixture: all
+        SyntheticRowFixtureUITests: [test]
+    test:
+      targets:
+        - SyntheticRowFixtureUITests
