@@ -292,6 +292,11 @@
       "path": "patches/ios/unconfigured-empty-state-copy.patch",
       "bytes": 1511,
       "sha256": "2ad5611e9b1092aa3f9eb92c4bd6391961cbe038527b7a7958f6365d1eded920"
+    },
+    {
+      "path": "patches/windows/ics-qsavefile-preservation-followup.patch",
+      "bytes": 9087,
+      "sha256": "5768e6b5354676375c0c1c886d8b3db280409a0fee3231f8ccebf8e7e852ddf5"
     }
   ],
   "checks": {
@@ -375,7 +380,9 @@
       "windows_register_xlsx_literal_text": "Independent actual openpyxl synthetic serialization/readback: baseline 1/3, corrected 3/3 twice; text, leading zero, date, ordinal and structure preserved. No spreadsheet app execution, native Excel or installer acceptance.",
       "android_two_actual_compiles": "GitHub Actions 52946410359: both exact baseline and offline-overlay compile class receipts passed. Subsequent 52948222089 stopped at graph stability check; no manifest identity, APK, device, selected AAR identity or release acceptance.",
       "windows_client_uuid_current_rebase": "Exact current-parent UUID display-only rebase, existing archive refresh, empty and focus fixes preserved. Independent six synthetic prefix cases passed; native Qt and installed release not accepted. Apply only to exact matching preimages, not cumulatively with old three-fix union.",
-      "ios_unconfigured_empty_state_copy": "One copy-only conditional correction on exact neutral source; four static state combinations independently checked. No new native compilation, simulator, paired data or release proof."
+      "ios_unconfigured_empty_state_copy": "One copy-only conditional correction on exact neutral source; four static state combinations independently checked. No new native compilation, simulator, paired data or release proof.",
+      "windows_ics_qsavefile_followup": "Separate source-only follow-up on prior five-fix exact baseline, not integrated. Independent exact synthetic AST tests baseline 5/10, corrected 10/10; direct-write fallback off and full write/commit before success. Native locked-file, storage/durability and installed product acceptance not yet established.",
+      "windows_uuid_native_fixture": "GitHub Actions 52951812533: actual isolated native Qt QListWidget synthetic four-case test passed 4/4, two widths and correct preserved selection. Not actual product interface or commercial install."
     }
   }
 }
