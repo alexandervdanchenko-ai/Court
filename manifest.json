@@ -247,6 +247,16 @@
       "path": "patches/server/v2-retry-visibility-tests.patch",
       "bytes": 3497,
       "sha256": "2534475495daff9f06399fd916518f7963b7420535f0e6efd3bf3f0d78a2d29a"
+    },
+    {
+      "path": "patches/macos/bundle-namespace.patch",
+      "bytes": 1213,
+      "sha256": "036ece02686cfbf7941b022247043ab8f48d86ffeb154f76411f3f97b6943f2a"
+    },
+    {
+      "path": "patches/macos/bundle-namespace-tests.patch",
+      "bytes": 4667,
+      "sha256": "38b1f461f064b35a212f2e4cf11066f0739ae9d8b4d631b170a6d45073196850"
     }
   ],
   "checks": {
@@ -272,7 +282,8 @@
       "macos_standard_theme_fixture": 52904056333,
       "ios_neutral_wording_unsigned_compile": 52928933439,
       "android_hearing_label_isolated_junit": 52930523407,
-      "android_activity_producer_dry_run": 52933721424
+      "android_activity_producer_dry_run": 52933721424,
+      "android_activity_compile": 52934189698
     },
     "latest_native_proof_scope": {
       "android_calendar_unsigned_compile": "Release-variant unsigned compile only; no APK uploaded, no device acceptance.",
@@ -289,7 +300,8 @@
       "macos_standard_theme_fixture": "Five fake Standard theme unit tests and synthetic native offscreen/Cocoa fixture success only; not a commercial macOS app or approved normal launch. Standalone test text duplicates test contained in patch for review, not second application.",
       "ios_neutral_wording_unsigned_compile": "Unsigned compile of exact neutral-copy revision only; prior simulator success is a different revision; no device, signing, IPA or release.",
       "android_hearing_label_isolated_junit": "Six exact synthetic formatter JVM tests in isolated nine-file source, zero failures/errors/skips; full91 execution remained HOLD; no actual UI/APK/provider/device acceptance.",
-      "android_activity_producer_dry_run": "Exact compile-configuration metadata dry-run only: 20 app tasks and six required core tasks; no task actions, compile, package, provider or release."
+      "android_activity_producer_dry_run": "Exact compile-configuration metadata dry-run only: 20 app tasks and six required core tasks; no task actions, compile, package, provider or release.",
+      "android_activity_compile": "Actual exact release Kotlin source and Activity invocation compiled, no application APK/provider or device acceptance."
     },
     "local_synthetic_metadata_only": {
       "android_release_metadata_r2": {
@@ -313,7 +325,8 @@
       "v2_payment_provider_visibility": "Synthetic Flask route regression: baseline 9/12, revised 12/12; six existing YooKassa selection/status checks and two ownership/final-lease guard checks preserved. No live provider, payment, license, real account or production deployment verified.",
       "robokassa_invoice_binding_fixture": "Nonshipping synthetic invoice binding only. Author 20/20 incl file/reopen/concurrent; independently exact bytes checked and 17 methods run against separate in-memory subclass, plus 11 invalid-input negatives; no independent repeat of 3 actual file/reopen/concurrency tests. Not migration, real Robokassa integration or authority, payment/license/SBP/fiscal acceptance.",
       "android_hearing_label_neutral": "Exact source-only review; full91 focused JVM run52929175030 failed execution, no native PASS or APK. Standalone .kt.txt duplicates test already inside patch; do not apply twice.",
-      "v2_retry_visibility": "Minimal order_view non-YooKassa retry flag false. Author isolated GET Flask 5/13 baseline, 13/13 revised; independent exact source and 384 synthetic order_view scenarios pass; no independent Flask run, no live payment or provider acceptance."
+      "v2_retry_visibility": "Minimal order_view non-YooKassa retry flag false. Author isolated GET Flask 5/13 baseline, 13/13 revised; independent exact source and 384 synthetic order_view scenarios pass; no independent Flask run, no live payment or provider acceptance.",
+      "macos_bundle_namespace": "Dormant pure lexical bundle namespace planner and separate exact synthetic test patch. Independent 4/4 CPython tests, no real filesystem/profile, runtime caller, macOS startup or commercial acceptance."
     }
   }
 }

@@ -1,0 +1,89 @@
+diff --git a/tests/test_macos_bundle_namespace_272f3263.py b/tests/test_macos_bundle_namespace_272f3263.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..5b405b72487b54bb0f41ee95a879dd09777a7451
+--- /dev/null
++++ b/tests/test_macos_bundle_namespace_272f3263.py
+@@ -0,0 +1,83 @@
++"""Isolated lexical bundle-namespace tests, never actual profile or application startup."""
++from pathlib import PurePosixPath
++import unittest
++from unittest.mock import patch
++
++from courtmon import product_scope
++from courtmon.macos_profile_contract import ProfileContractError
++
++
++class ForbiddenAccess:
++    def __getattribute__(self, _name):
++        raise AssertionError("filesystem/environment access forbidden")
++
++    def __call__(self, *_args, **_kwargs):
++        raise AssertionError("filesystem/environment access forbidden")
++
++
++class MacBundleNamespaceTests(unittest.TestCase):
++    def setUp(self):
++        for name in ("local_root", "is_own_root", "commercial", "product_name"):
++            p = patch.object(product_scope, name, side_effect=AssertionError("runtime scope access forbidden"))
++            p.start()
++            self.addCleanup(p.stop)
++        for name in ("os", "Path"):
++            p = patch.object(product_scope, name, ForbiddenAccess())
++            p.start()
++            self.addCleanup(p.stop)
++        self.good = dict(platform="darwin", architecture="arm64", home="/Users/FixtureHome",
++                         commercial_build=True, requested_bundle="/Applications/CourtMonitor Commercial.app")
++
++    def plan(self, **updates):
++        return product_scope.plan_macos_bundle_namespace(**(self.good | updates))
++
++    def test_exact_editions_have_distinct_immutable_lexical_identity(self):
++        commercial = self.plan()
++        personal = self.plan(commercial_build=False, requested_bundle="/Applications/CourtMonitor Personal.app")
++        self.assertEqual(commercial, ("commercial", "CourtMonitor-commercial",
++                                      PurePosixPath("/Applications/CourtMonitor Commercial.app")))
++        self.assertEqual(personal, ("personal", "CourtMonitor-personal",
++                                    PurePosixPath("/Applications/CourtMonitor Personal.app")))
++        self.assertIs(type(commercial), tuple)
++        self.assertIs(type(personal), tuple)
++        self.assertNotEqual(commercial[1:], personal[1:])
++
++    def test_wrong_edition_or_diagnostic_refused(self):
++        for requested in ("/Applications/CourtMonitor Personal.app",
++                          "/Applications/CourtMonitor Diagnostic.app"):
++            with self.subTest(requested=requested):
++                with self.assertRaises(ProfileContractError):
++                    self.plan(requested_bundle=requested)
++        with self.assertRaises(ProfileContractError):
++            self.plan(commercial_build=False)
++
++    def test_noncanonical_alternate_and_alias_locations_refused(self):
++        for requested in ("/Applications/courtmonitor Commercial.app",
++                          "/applications/CourtMonitor Commercial.app",
++                          "/Applications/CourtMonitor Commercial.app/",
++                          "/Applications/./CourtMonitor Commercial.app",
++                          "/Applications/../Applications/CourtMonitor Commercial.app",
++                          "//Applications/CourtMonitor Commercial.app",
++                          "/Volumes/Fixture/CourtMonitor Commercial.app",
++                          "/Users/FixtureHome/Applications/CourtMonitor Commercial.app",
++                          "/Applications/CourtMonitor\u00a0Commercial.app",
++                          "CourtMonitor Commercial.app", ""):
++            with self.subTest(requested=requested):
++                with self.assertRaises(ProfileContractError):
++                    self.plan(requested_bundle=requested)
++
++    def test_strict_types_and_platform_home_rejection(self):
++        class TextSubclass(str):
++            pass
++        for changes in (dict(commercial_build=1), dict(commercial_build=None),
++                        dict(requested_bundle=None), dict(requested_bundle=PurePosixPath(self.good["requested_bundle"])),
++                        dict(requested_bundle=TextSubclass(self.good["requested_bundle"])),
++                        dict(platform="windows"), dict(architecture="x86_64"),
++                        dict(home="/Users/Shared"), dict(home="/Users/FixtureHome/..")):
++            with self.subTest(changes=changes):
++                with self.assertRaises(ProfileContractError):
++                    self.plan(**changes)
++
++
++if __name__ == "__main__":
++    unittest.main()

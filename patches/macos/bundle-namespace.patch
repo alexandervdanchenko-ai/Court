@@ -1,0 +1,22 @@
+diff --git a/courtmon/product_scope.py b/courtmon/product_scope.py
+index 272f32633bfd09334963aa7c19768a8979537439..f1f95c4b555e4217d7fed29e969767be77c46ed8 100644
+--- a/courtmon/product_scope.py
++++ b/courtmon/product_scope.py
+@@ -56,3 +56,17 @@
+                 and os.path.normcase(str(supplied.resolve())) == os.path.normcase(str(expected.absolute())))
+     except (OSError, ValueError, TypeError):
+         return False
++
++
++def plan_macos_bundle_namespace(*, platform, architecture, home, commercial_build, requested_bundle):
++    """Dormant lexical identity proposal; never authorize startup or filesystem access."""
++    from .macos_profile_contract import ProfileContractError, plan_profile
++    if type(commercial_build) is not bool or type(requested_bundle) is not str:
++        raise ProfileContractError("Invalid macOS bundle namespace request")
++    plan = plan_profile(
++        platform=platform, architecture=architecture, home=home,
++        edition="commercial" if commercial_build else "personal",
++    )
++    if requested_bundle != str(plan.bundle):
++        raise ProfileContractError("Unexpected macOS bundle location")
++    return (plan.edition, plan.application_support.name, plan.bundle)
