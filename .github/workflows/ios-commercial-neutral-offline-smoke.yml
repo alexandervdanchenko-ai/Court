@@ -1,0 +1,334 @@
+# Private proposal. Activate only after separate independent exact-source and workflow review.
+# Actual product target with default empty origin; no production data, credentials, signing or artifact upload.
+name: iOS latest neutral commercial offline smoke
+'on':
+  push:
+    branches:
+      - review/ios-commercial-neutral-offline-smoke-20261231
+    paths:
+      - .github/workflows/ios-commercial-neutral-offline-smoke.yml
+permissions:
+  contents: read
+concurrency:
+  group: courtmonitor-ios-commercial-neutral-offline-smoke
+  cancel-in-progress: false
+env:
+  SOURCE_COMMIT: '1ad7c07c022dd5528d4891c81c16549654f2c0e4'
+  BASE_COMMIT: '535957e75ef7115129667203323cffaec5433e36'
+  ORIGINAL_COMMIT: '900adb50c483db59c337ebb7b5adf5ebe124c6cc'
+  SOURCE_TREE: 'b58d19e8b43cf9c92c56eb6de34c62b9bc60140e'
+  BASE_TREE: '778b5553ddac9dd158b04880d3f8eeae76521d14'
+  ORIGINAL_TREE: '90a16c9090739c0dc74d5a39837516b28293c319'
+  IOS_TREE: '834c2a69b0699d4d8f9d05005ede2fc2e2ce58d3'
+  BASE_IOS_TREE: '22338a86dcd954f43461b4ee6da93d95552aa49b'
+  ORIGINAL_IOS_TREE: '9df973300284e7d7b4a91c72850a71bcdf02803b'
+  ROOT_PARENT: 'edaac761ab9155cc6e4d33ee49d4e087703fe1dc'
+  ROOT_TREE: '7c1be4ca49ffc3511f6ab436260fc399a5c1cc66'
+  FILESET_SHA256: '272f20945a88d23b23868703ae56b54dde4001dbe31512ea0dd489e0782559c1'
+  BASE_FILESET_SHA256: 'e704ea798039f044e1bb6f78ad88eb8590ace3e2feafa2b857c98b9f3adead2f'
+  ORIGINAL_FILESET_SHA256: '94ceb8669f4753b98f74856f5654f8ed0a68307df72743f2b671af98724bc652'
+  XCODEGEN_SHA256: '85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b'
+jobs:
+  offline_smoke:
+    if: github.repository == 'alexandervdanchenko-ai/Court' && github.event_name == 'push' && github.ref == 'refs/heads/review/ios-commercial-neutral-offline-smoke-20261231' && github.event.forced == false && github.event.created == false && github.event.deleted == false
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - name: Validate ordinary existing-branch workflow push
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I -B - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+          head = os.environ["GITHUB_SHA"]
+          assert re.fullmatch(r"[a-f0-9]{40}", head)
+          assert re.fullmatch(r"[a-f0-9]{40}", os.environ["SOURCE_COMMIT"])
+          assert event.get("before") == os.environ["SOURCE_COMMIT"]
+          assert event.get("after") == head
+          assert event.get("ref") == "refs/heads/review/ios-commercial-neutral-offline-smoke-20261231"
+          assert event.get("forced") is False
+          assert event.get("created") is False
+          assert event.get("deleted") is False
+          print("Validated ordinary existing-branch push")
+          PY
+      - name: Checkout exact event head
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          path: source-only
+          persist-credentials: false
+          fetch-depth: 5
+          submodules: false
+          lfs: false
+          show-progress: false
+      - name: Validate exact five-commit chain and two test-only additions
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/source-only"
+          /usr/bin/python3 -I -B - <<'PY'
+          import hashlib, os, subprocess
+          def git(*args):
+              return subprocess.check_output(["git", *args])
+          def one(*args):
+              return git(*args).decode("ascii").strip()
+          def parents(commit):
+              header = git("cat-file", "-p", commit).split(b"\n\n", 1)[0].split(b"\n")
+              return [line.split()[1].decode("ascii") for line in header if line.startswith(b"parent ")]
+          def tree_files(commit):
+              entries = git("ls-tree", "-r", "-z", commit).split(b"\0")
+              assert entries[-1] == b""
+              files = {}
+              for item in entries[:-1]:
+                  meta, path = item.split(b"\t", 1)
+                  mode, kind, oid = meta.split()
+                  assert (mode, kind) == (b"100644", b"blob")
+                  assert len(oid) == 40 and path not in files
+                  files[path] = oid
+              return files
+          def payload_pins(files):
+              rows = []
+              total = 0
+              for path, oid in sorted(files.items()):
+                  data = git("cat-file", "blob", oid.decode("ascii"))
+                  total += len(data)
+                  rows.append(b"100644 " + str(len(data)).encode("ascii") + b" " +
+                              hashlib.sha256(data).hexdigest().encode("ascii") + b"  " + path + b"\n")
+              canonical = b"".join(rows)
+              return total, len(canonical), hashlib.sha256(canonical).hexdigest()
+          head, source, base, original, root = (os.environ[k] for k in ("GITHUB_SHA","SOURCE_COMMIT","BASE_COMMIT","ORIGINAL_COMMIT","ROOT_PARENT"))
+          workflow = b".github/workflows/ios-commercial-neutral-offline-smoke.yml"
+          assert one("rev-parse", "HEAD") == head
+          assert parents(head) == [source] and parents(source) == [base] and parents(base) == [original]
+          assert parents(original) == [root] and parents(root) == []
+          for name, commit in (("SOURCE",source),("BASE",base),("ORIGINAL",original),("ROOT",root)):
+              assert one("rev-parse", commit + "^{tree}") == os.environ[name + "_TREE"]
+          assert one("rev-parse", base + ":ios") == os.environ["BASE_IOS_TREE"]
+          assert one("rev-parse", original + ":ios") == os.environ["ORIGINAL_IOS_TREE"]
+          assert one("rev-parse", source + ":ios") == one("rev-parse", head + ":ios") == os.environ["IOS_TREE"]
+          assert tree_files(root) == {b"README.md": b"f7613da0be6c71b9e65e8c0762cc7526051b3649"}
+          assert git("diff-tree","--no-commit-id","--name-status","-z","--no-renames","-r",source,head) == b"A\0" + workflow + b"\0"
+          additions = {
+              b"ios/CourtMobileOfflineSmoke.project.yml": (b"c1e58f34e3908ad68e8983c286ab6dbafd3f224d", 5163, "bf0a35d82a599daa72426d54e3f635819bc1bb62c4749790d5c877393b7415d4"),
+              b"ios/UITests/CourtMobileCommercialOfflineUITests.swift": (b"c748c3b5d023c65c21c406d3979ae4cbb551028f", 5266, "6835e0216c856c700c1bfd76fbc4da1207ee3751d0a7bece2f1bafa6b89389bb"),
+          }
+          original_files, base_files, source_files, head_files = tree_files(original), tree_files(base), tree_files(source), tree_files(head)
+          neutral_path = b"ios/CourtMobile/Sources/PersonalMobileViews.swift"
+          assert git("diff-tree","--no-commit-id","--name-status","-z","--no-renames","-r",original,base) == b"M\0" + neutral_path + b"\0"
+          assert len(original_files) == 22 and set(original_files) == set(base_files)
+          assert original_files[neutral_path] == b"67af3c123606d7692cef95b46313bd8e6ae8fca7"
+          assert base_files[neutral_path] == b"c0f79e18e4d27d2da29e91c173f2a0e674424c40"
+          assert all(base_files[p] == oid for p, oid in original_files.items() if p != neutral_path)
+          for oid, size, digest in (
+              (original_files[neutral_path], 24901, "ffae986dd0292ee4900e754f074da02c6d40997f8dbacd87f913aca00b9945cd"),
+              (base_files[neutral_path], 24923, "d7e809e267460942cb6d996dfc932816a8202fde9a1a0b03b8c0488ca05959f3"),
+          ):
+              data = git("cat-file","blob",oid.decode("ascii"))
+              assert len(data) == size and hashlib.sha256(data).hexdigest() == digest
+          assert payload_pins(original_files) == (261748, 2754, os.environ["ORIGINAL_FILESET_SHA256"])
+          assert len(base_files) == 22 and all(p.startswith(b"ios/") for p in base_files)
+          assert len(source_files) == 24 and set(source_files) == set(base_files) | set(additions)
+          assert all(source_files[p] == oid for p, oid in base_files.items())
+          assert set(head_files) == set(source_files) | {workflow}
+          assert all(head_files[p] == oid for p, oid in source_files.items())
+          for path, (oid, size, digest) in additions.items():
+              assert source_files[path] == oid
+              data = git("cat-file","blob",oid.decode("ascii"))
+              assert len(data) == size and hashlib.sha256(data).hexdigest() == digest
+          assert payload_pins(base_files) == (261770, 2754, os.environ["BASE_FILESET_SHA256"])
+          assert payload_pins(source_files) == (272199, 3004, os.environ["FILESET_SHA256"])
+          print("Exact latest neutral 22-product files and 2 unchanged test-only additions verified")
+          PY
+          mkdir -m 700 "$RUNNER_TEMP/ios-offline-source"
+          git archive --format=tar "$SOURCE_COMMIT" ios | /usr/bin/tar -xf - -C "$RUNNER_TEMP/ios-offline-source"
+          /usr/bin/python3 -I -B - <<'PY'
+          import hashlib, os
+          from pathlib import Path
+          root = Path(os.environ["RUNNER_TEMP"]) / "ios-offline-source"
+          items = list(root.rglob("*"))
+          assert all(not p.is_symlink() and (p.is_dir() or p.is_file()) for p in items)
+          paths = sorted(p.relative_to(root).as_posix() for p in items if p.is_file())
+          assert len(paths) == 24 and all(p.startswith("ios/") for p in paths)
+          rows = []
+          for name in paths:
+              data = (root/name).read_bytes()
+              rows.append(f"100644 {len(data)} {hashlib.sha256(data).hexdigest()}  {name}\n".encode("utf-8"))
+          assert hashlib.sha256(b"".join(rows)).hexdigest() == os.environ["FILESET_SHA256"]
+          print("Exact isolated actual product plus test-only source verified")
+          PY
+      - name: Run actual unconfigured commercial app in a newly created iOS simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(/usr/bin/uname -s)" = Darwin
+          test "$(/usr/bin/uname -m)" = arm64
+          test -d /Applications/Xcode_26.6.app/Contents/Developer
+          scratch="$(/usr/bin/mktemp -d "$RUNNER_TEMP/court-offline-smoke-XXXXXX")"
+          /bin/mkdir -m 700 "$scratch/home" "$scratch/tmp" "$scratch/pinned-xcodegen"
+          native() {
+            /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+              DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer \
+              HOME="$scratch/home" TMPDIR="$scratch/tmp" LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 "$@"
+          }
+          udid=""
+          created=false
+          cleanup() {
+            if [[ "$created" == true && -n "$udid" ]]; then
+              native /usr/bin/xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
+              native /usr/bin/xcrun simctl delete "$udid" >/dev/null 2>&1 || true
+            fi
+            /bin/rm -rf -- "$scratch"
+          }
+          trap cleanup EXIT
+          test "$(native /usr/bin/xcodebuild -version)" = "$(printf 'Xcode 26.6\nBuild version 17F113')"
+          native /usr/bin/xcrun --sdk iphonesimulator --show-sdk-version | /usr/bin/grep -Fx '26.5'
+          # Only official, previously verified generator fetch; no product endpoint, Apple account or secrets.
+          if ! native /usr/bin/curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 \
+            -o "$scratch/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip \
+            > "$scratch/download.log" 2>&1; then
+            echo "HOLD: PINNED_GENERATOR_DOWNLOAD_FAILED"; exit 2
+          fi
+          printf '%s  %s\n' "$XCODEGEN_SHA256" "$scratch/xcodegen.zip" | /usr/bin/shasum -a 256 -c - >/dev/null
+          native /usr/bin/python3 -I -B - "$scratch" <<'PY'
+          import pathlib, stat, sys, zipfile
+          root = pathlib.Path(sys.argv[1])
+          with zipfile.ZipFile(root/"xcodegen.zip") as z:
+              for i in z.infolist():
+                  p = pathlib.PurePosixPath(i.filename)
+                  mode = i.external_attr >> 16
+                  assert p.parts and not p.is_absolute() and ".." not in p.parts
+                  assert p.parts[0] == "xcodegen" and not stat.S_ISLNK(mode)
+                  assert stat.S_IFMT(mode) in (0, stat.S_IFREG, stat.S_IFDIR)
+              z.extractall(root/"pinned-xcodegen")
+          exe = root/"pinned-xcodegen/xcodegen/bin/xcodegen"
+          assert exe.is_file() and not exe.is_symlink()
+          exe.chmod(0o700)
+          PY
+          generator="$scratch/pinned-xcodegen/xcodegen/bin/xcodegen"
+          native "$generator" --version | /usr/bin/grep -F '2.49.1'
+          # The added spec only adds the UITest target and scheme test linkage.
+          cd "$RUNNER_TEMP/ios-offline-source/ios"
+          if ! native /usr/bin/env USER=ci-synthetic "$generator" generate --spec CourtMobileOfflineSmoke.project.yml \
+             > "$scratch/generator.log" 2>&1; then
+            echo "HOLD: EXACT_PROJECT_GENERATION_FAILED"; exit 2
+          fi
+          test -f CourtMobile.xcodeproj/project.pbxproj
+          native /usr/bin/python3 -I -B - CourtMobile/Commercial-Info.plist <<'PY'
+          import pathlib, plistlib, stat, sys
+          path = pathlib.Path(sys.argv[1]); s = path.lstat()
+          assert stat.S_ISREG(s.st_mode) and 0 < s.st_size <= 65536
+          with path.open("rb") as f:
+              info = plistlib.load(f)
+          assert info.get("CourtPersonalOrigin") in ("", "$(COURT_PERSONAL_ORIGIN)")
+          ats = info.get("NSAppTransportSecurity")
+          assert type(ats) is dict and ats.get("NSAllowsArbitraryLoads") is False
+          print("Generated commercial origin contains only empty build variable")
+          PY
+          if ! native /usr/bin/xcrun simctl list runtimes -j > "$scratch/runtimes.json" 2> "$scratch/sim.log" ||
+             ! native /usr/bin/xcrun simctl list devicetypes -j > "$scratch/devicetypes.json" 2>> "$scratch/sim.log"; then
+            echo "HOLD: SIMULATOR_INVENTORY_UNAVAILABLE"; exit 2
+          fi
+          runtime="com.apple.CoreSimulator.SimRuntime.iOS-26-5"
+          if ! devicetype="$(native /usr/bin/python3 -I -B - "$scratch" "$runtime" <<'PY'
+          import json, pathlib, re, sys
+          root = pathlib.Path(sys.argv[1]); runtime = sys.argv[2]
+          r = json.loads((root/"runtimes.json").read_text())
+          d = json.loads((root/"devicetypes.json").read_text())
+          assert len([x for x in r["runtimes"] if x.get("identifier")==runtime and x.get("isAvailable") is True]) == 1
+          types = [x.get("identifier") for x in d["devicetypes"] if x.get("name") == "iPhone 17e"]
+          assert len(types) == 1 and isinstance(types[0],str)
+          assert re.fullmatch(r"com\.apple\.CoreSimulator\.SimDeviceType\.[A-Za-z0-9-]+", types[0])
+          print(types[0])
+          PY
+          )"; then
+            echo "HOLD: EXACT_IOS_26_5_IPHONE_17E_TYPE_UNAVAILABLE"; exit 2
+          fi
+          device_name="CourtOfflineSmoke-${scratch##*/}"
+          if ! udid="$(native /usr/bin/xcrun simctl create "$device_name" "$devicetype" "$runtime" 2>> "$scratch/sim.log")"; then
+            echo "HOLD: FRESH_SIMULATOR_CREATION_FAILED"; exit 2
+          fi
+          if ! [[ "$udid" =~ ^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$ ]]; then
+            echo "HOLD: FRESH_SIMULATOR_ID_INVALID"; exit 2
+          fi
+          if ! native /usr/bin/xcrun simctl list devices -j > "$scratch/fresh-devices.json" 2>> "$scratch/sim.log"; then
+            echo "HOLD: FRESH_SIMULATOR_METADATA_UNAVAILABLE"; exit 2
+          fi
+          native /usr/bin/python3 -I -B - "$scratch/fresh-devices.json" "$runtime" "$device_name" "$udid" "$devicetype" <<'PY'
+          import json,pathlib,sys
+          p,runtime,name,udid,devicetype=sys.argv[1:]
+          devices=json.loads(pathlib.Path(p).read_text())["devices"]
+          matches=[x for x in devices.get(runtime,[]) if x.get("udid")==udid and x.get("name")==name]
+          assert len(matches)==1
+          entry=matches[0]
+          assert entry.get("state")=="Shutdown" and entry.get("isAvailable") is True
+          assert entry.get("deviceTypeIdentifier")==devicetype
+          print("New dedicated synthetic iPhone 17e / iOS 26.5 simulator verified")
+          PY
+          created=true
+          if ! native /usr/bin/xcrun simctl boot "$udid" > "$scratch/boot.log" 2>&1 ||
+             ! native /usr/bin/xcrun simctl bootstatus "$udid" -b >> "$scratch/boot.log" 2>&1; then
+            echo "HOLD: FRESH_SIMULATOR_BOOT_FAILED"; exit 2
+          fi
+          # Never replace commercial origin, authority, Keychain or actual SwiftUI root.
+          xcb() {
+            native /usr/bin/xcodebuild -project CourtMobile.xcodeproj \
+              -scheme CourtMobileCommercial -configuration Release -sdk iphonesimulator \
+              -destination "platform=iOS Simulator,id=$udid" -parallel-testing-enabled NO \
+              -derivedDataPath "$scratch/derived" -disableAutomaticPackageResolution \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= DEVELOPMENT_TEAM= \
+              COURT_PERSONAL_ORIGIN= "$@"
+          }
+          if ! xcb build-for-testing > "$scratch/build.log" 2>&1; then
+            echo "HOLD: ACTUAL_COMMERCIAL_SIMULATOR_BUILD_FAILED"; exit 2
+          fi
+          app="$scratch/derived/Build/Products/Release-iphonesimulator/CourtMobileCommercial.app"
+          test -f "$app/CourtMobileCommercial"
+          test ! -e "$app/embedded.mobileprovision"
+          test "$(native /usr/bin/lipo -archs "$app/CourtMobileCommercial")" = arm64
+          native /usr/bin/python3 -I -B - "$app/Info.plist" <<'PY'
+          import pathlib, plistlib, stat, sys
+          p=pathlib.Path(sys.argv[1]); s=p.lstat()
+          assert stat.S_ISREG(s.st_mode) and 0 < s.st_size <= 65536
+          with p.open("rb") as f:
+              info=plistlib.load(f)
+          assert info["CFBundleIdentifier"]=="ru.danchenko.courtmonitor.commercial"
+          assert type(info.get("CourtPersonalOrigin")) is str and info["CourtPersonalOrigin"]==""
+          assert info["NSAppTransportSecurity"]["NSAllowsArbitraryLoads"] is False
+          print("Actual commercial simulator app has empty production origin before launch")
+          PY
+          if ! xcb -only-testing:CourtMobileCommercialOfflineUITests/CourtMobileCommercialOfflineUITests/testCommercialUnconfiguredRelaunch \
+             -resultBundlePath "$scratch/result.xcresult" test-without-building > "$scratch/test.log" 2>&1; then
+            echo "HOLD: ACTUAL_UNCONFIGURED_UI_TEST_FAILED"; exit 2
+          fi
+          if ! native /usr/bin/xcrun xcresulttool get test-results summary --path "$scratch/result.xcresult" > "$scratch/summary.json" 2> "$scratch/results.log" ||
+             ! native /usr/bin/xcrun xcresulttool get test-results tests --path "$scratch/result.xcresult" > "$scratch/tests.json" 2>> "$scratch/results.log"; then
+            echo "HOLD: ACTUAL_XCTEST_RESULT_SCHEMA_UNAVAILABLE"; exit 2
+          fi
+          native /usr/bin/python3 -I -B - "$scratch" <<'PY'
+          import json, pathlib, sys
+          root=pathlib.Path(sys.argv[1])
+          def bounded_json(name):
+              p=root/name
+              assert p.is_file() and not p.is_symlink() and p.stat().st_size<=2*1024*1024
+              return json.loads(p.read_bytes())
+          s=bounded_json("summary.json"); t=bounded_json("tests.json")
+          assert s.get("totalTestCount")==1 and s.get("passedTests")==1
+          assert s.get("failedTests")==0 and s.get("skippedTests")==0
+          cases=[]
+          def walk(node):
+              if isinstance(node,dict):
+                  if node.get("nodeType")=="Test Case":
+                      cases.append(node)
+                  for value in node.values(): walk(value)
+              elif isinstance(node,list):
+                  for value in node: walk(value)
+          walk(t)
+          assert len(cases)==1
+          assert cases[0].get("name","").removesuffix("()")=="testCommercialUnconfiguredRelaunch"
+          assert cases[0].get("result")=="Passed"
+          print("ACTUAL_COMMERCIAL_UNCONFIGURED_XCTEST_PASS 1/1; NO_SKIPS")
+          print("ACTUAL_PRODUCT_ROOT; FRESH_SIMULATOR_ONLY; EMPTY_ORIGIN; THREE_TABS_AND_RELAUNCH; NO_AUTHORITY_OR_DATA_INJECTION; NO_CONFIRMED_DATA; NO_PAIR_CONTROLS; NO_PRODUCTION_CONNECTION; NO_REAL_DEVICE_SIGNING_INSTALL_OR_RELEASE")
+          PY
