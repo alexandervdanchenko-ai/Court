@@ -1,0 +1,291 @@
+name: Android commercial provisional app identity compile (review only)
+
+'on':
+  push:
+    branches:
+      - 'review/android-commercial-app-id-compile-20261231'
+
+permissions:
+  contents: read
+
+jobs:
+  compile:
+    if: >-
+      github.event_name == 'push' &&
+      github.repository == 'alexandervdanchenko-ai/Court' &&
+      github.ref == 'refs/heads/review/android-commercial-app-id-compile-20261231' &&
+      github.event.created == false &&
+      github.event.deleted == false &&
+      github.event.forced == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      SOURCE_COMMIT: '435f2cb61d75e440612c1a5d35dbe82f18e80d6c'
+    steps:
+      - name: Checkout the event commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify the reviewed source snapshot
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import hashlib, json, os, re, subprocess, sys
+          from pathlib import Path
+
+          def require(value):
+              if not value:
+                  raise ValueError('gate')
+
+          def git(*args):
+              return subprocess.check_output(['git', *args], stderr=subprocess.DEVNULL)
+
+          def verify():
+              safe_root = 'edaac761ab9155cc6e4d33ee49d4e087703fe1dc'
+              source = os.environ['SOURCE_COMMIT']
+              source_tree = '75d5f7fa1783c872085e0a6baec85141989c1612'
+              android_tree = '0ecad1b9009b9079ac6169f0629dacd930e827e1'
+              fileset = 'd59fbbbc5b1b4cdce5712e4cbdd4528985c5139e8b8b6145b6b91df1cba1ab91'
+              workflow = '.github/workflows/android-commercial-app-id-compile.yml'
+              require(re.fullmatch(r'[0-9a-f]{40}', source))
+              require(os.environ['GITHUB_EVENT_NAME'] == 'push')
+              require(os.environ['GITHUB_REF'] == 'refs/heads/review/android-commercial-app-id-compile-20261231')
+              require(os.environ['GITHUB_REPOSITORY'] == 'alexandervdanchenko-ai/Court')
+              event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_bytes())
+              require(event['created'] is False and event['deleted'] is False and event['forced'] is False)
+              require(event['ref'] == os.environ['GITHUB_REF'])
+              require(event['before'] == source and event['after'] == os.environ['GITHUB_SHA'])
+              require(git('rev-parse', 'HEAD').decode().strip() == os.environ['GITHUB_SHA'])
+              require(git('show', '-s', '--format=%P', 'HEAD').decode().strip() == source)
+              require(git('show', '-s', '--format=%P', source).decode().strip() == safe_root)
+              require(git('show', '-s', '--format=%P', safe_root).decode().strip() == '')
+              require(git('rev-parse', safe_root + '^{tree}').decode().strip() == '7c1be4ca49ffc3511f6ab436260fc399a5c1cc66')
+              require(git('rev-parse', source + '^{tree}').decode().strip() == source_tree)
+              require(git('rev-parse', 'HEAD:android').decode().strip() == android_tree)
+              expected_change = b'A\0' + workflow.encode('ascii') + b'\0'
+              require(git('diff-tree', '--no-commit-id', '--name-status', '--no-renames', '-r', '-z', source, 'HEAD') == expected_change)
+              require(not git('status', '--porcelain', '--untracked-files=all'))
+              require(not git('clean', '-ndx'))  # preview only, includes ignored leftovers
+              rows = {}
+              workflow_seen = False
+              for record in git('ls-tree', '-r', '-z', '--full-tree', 'HEAD').split(b'\0'):
+                  if not record:
+                      continue
+                  meta, raw_path = record.split(b'\t', 1)
+                  mode, kind, oid = meta.decode('ascii').split(' ')
+                  path = raw_path.decode('utf-8', 'strict')
+                  require(re.fullmatch(r'[A-Za-z0-9._/-]+', path))
+                  require(all(p not in ('', '.', '..', '.git') for p in path.split('/')))
+                  require(kind == 'blob' and mode in ('100644', '100755'))
+                  require(re.fullmatch(r'[0-9a-f]{40}', oid))
+                  file = Path(path)
+                  require(file.is_file() and not file.is_symlink())
+                  raw = file.read_bytes()
+                  require(len(raw) == int(git('cat-file', '-s', oid)))
+                  require(raw == git('cat-file', 'blob', oid))
+                  require(git('hash-object', '--no-filters', '--', path).decode().strip() == oid)
+                  if path == workflow:
+                      require(not workflow_seen and mode == '100644')
+                      workflow_seen = True
+                  else:
+                      require(path.startswith('android/') and path not in rows)
+                      rows[path] = f'{mode} {len(raw)} {hashlib.sha256(raw).hexdigest()}  {path}\n'
+              require(workflow_seen and len(rows) == 90)
+              canonical = ''.join(rows[p] for p in sorted(rows)).encode('utf-8')
+              require(hashlib.sha256(canonical).hexdigest() == fileset)
+
+          try:
+              verify()
+          except Exception:
+              print('Source provenance gate failed.', file=sys.stderr)
+              sys.exit(1)
+          print('Reviewed source provenance gate passed.')
+          PY
+      - name: Verify the installed toolchain and Gradle wrapper
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -x "${JAVA_HOME_17_X64:?}/bin/java"
+          "${JAVA_HOME_17_X64}/bin/java" -version 2>&1 | grep -Eq '(openjdk|java) version "17\.'
+          test "${ANDROID_HOME:?}" = '/usr/local/lib/android/sdk'
+          test "${ANDROID_SDK_ROOT:?}" = "$ANDROID_HOME"
+          test -r "$ANDROID_HOME/platforms/android-36/android.jar"
+          test -x "$ANDROID_HOME/build-tools/36.0.0/aapt2"
+          test -x "$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          printf '%s  %s\n' '81a82aaea5abcc8ff68b3dfcb58b3c3c429378efd98e7433460610fecd7ae45f' 'android/gradle/wrapper/gradle-wrapper.jar' | sha256sum --check --status
+          grep -Fqx 'distributionUrl=https\://services.gradle.org/distributions/gradle-8.13-bin.zip' android/gradle/wrapper/gradle-wrapper.properties
+          grep -Fqx 'distributionSha256Sum=20f1b1176237254a6fc204d8434196fa11a4cfb387567519c61556e8710aed78' android/gradle/wrapper/gradle-wrapper.properties
+          printf '%s\n' 'Pinned toolchain and wrapper checks passed.'
+      - name: Compile the release variant (no signing or publishing)
+        shell: bash
+        run: |
+          set -euo pipefail
+          java_home="${JAVA_HOME_17_X64:?}"
+          isolated_home="$(mktemp -d "$RUNNER_TEMP/courtmonitor-home.XXXXXX")"
+          gradle_home="$(mktemp -d "$RUNNER_TEMP/courtmonitor-gradle.XXXXXX")"
+          build_log="$(mktemp "$RUNNER_TEMP/courtmonitor-gradle.log.XXXXXX")"
+          trap 'rm -f -- "$build_log"' EXIT
+          cd android
+          if ! env -i HOME="$isolated_home" GRADLE_USER_HOME="$gradle_home" JAVA_HOME="$java_home" PATH="$java_home/bin:/usr/bin:/bin" ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" LC_ALL=C.UTF-8 bash ./gradlew --no-daemon --no-build-cache --no-configuration-cache --console=plain --quiet --warning-mode=none -Pandroid.builder.sdkDownload=false -Porg.gradle.java.installations.auto-download=false :app:assembleRelease > "$build_log" 2>&1; then
+              python3 -I - "$build_log" <<'PY'
+          import re, sys
+          from pathlib import Path
+          
+          FILES = {"MainActivity.kt": 383, "CommercialReaderActivity.kt": 424,
+                   "ids.xml": 18, "strings.xml": 58}
+          SYMBOLS = ("labelFor", "setLabelFor", "pair_code_label", "pair_code_input",
+                     "commercial_reader_code_label", "commercial_reader_code_input",
+                     "commercial_reader_code_hint", "pair_code_hint", "inputLabel")
+          PATTERNS = (
+              ("KOTLIN_UNRESOLVED_REFERENCE", r"\bunresolved reference\b"),
+              ("KOTLIN_VARIABLE_EXPECTED", r"\bvariable expected\b"),
+              ("KOTLIN_VAL_REASSIGNMENT", r"\bval cannot be reassigned\b"),
+              ("KOTLIN_TYPE_MISMATCH", r"\b(?:type mismatch|argument type mismatch|assignment type mismatch)\b"),
+              ("KOTLIN_OVERLOAD", r"\b(?:overload resolution ambiguity|none of the following candidates)\b"),
+              ("KOTLIN_SYNTAX", r"\b(?:syntax error|expecting an element|expecting a declaration|unexpected tokens)\b"),
+              ("ANDROID_RESOURCE_NOT_FOUND", r"\bresource\b.*\bnot found\b"),
+              ("ANDROID_DUPLICATE_RESOURCE", r"\b(?:duplicate resources?|already defined|duplicate value for resource)\b"),
+              ("ANDROID_RESOURCE_SYNTAX", r"\b(?:android resource linking failed|resource compilation failed|failed to compile resource|aapt2? error)\b"),
+              ("DEPENDENCY_RESOLUTION", r"\b(?:could not resolve|could not find|could not get|could not download)\b"),
+              ("NETWORK_TLS", r"\b(?:connection timed out|connection reset|sslhandshakeexception|pkix path building failed|unknownhostexception)\b"),
+              ("JAVA_TOOLCHAIN", r"\b(?:no matching toolchains|java home is invalid|unsupported class file major version)\b"),
+              ("MEMORY", r"\b(?:outofmemoryerror|java heap space|GC overhead limit exceeded)\b"),
+              ("KOTLIN_COMPILE_TASK", r"\bcompileReleaseKotlin\b"),
+              ("ANDROID_RESOURCE_TASK", r"\b(?:processReleaseResources|mergeReleaseResources|compileReleaseResources)\b"),
+              ("JAVA_COMPILE_TASK", r"\bcompileReleaseJavaWithJavac\b"),
+          )
+          def category(line):
+              for name, pattern in PATTERNS:
+                  if re.search(pattern, line, re.I):
+                      return name
+              return None
+          
+          def inspect(path):
+              cap = 4 * 1024 * 1024
+              with path.open("rb") as f:
+                  size = path.stat().st_size
+                  skip = max(0, size - cap)
+                  f.seek(skip)
+                  raw = f.read(cap)
+              records = []
+              for line in raw.decode("utf-8", "replace").splitlines():
+                  # No raw line, message, absolute filename, arbitrary symbol, or value is emitted.
+                  if not re.search(r"(?:^\s*e:\s|(?:^|[\s:])error(?:\s|:)|\bfailed\b|\bfailure\b|\bexception\b|^\s*>\s*could not)", line, re.I):
+                      continue
+                  kind = category(line)
+                  location = None
+                  for filename, highest in FILES.items():
+                      hit = re.search(r"(?<![A-Za-z0-9_])" + re.escape(filename) + r":\s*\(?([1-9][0-9]{0,3})(?:[:,)]|\s|$)", line)
+                      if hit and int(hit.group(1)) <= highest:
+                          location = (filename, int(hit.group(1)))
+                          break
+                  if not kind and not location:
+                      continue
+                  kind = kind or "REVIEWED_SOURCE_DIAGNOSTIC_UNCLASSIFIED"
+                  symbols = tuple(s for s in SYMBOLS if re.search(r"(?<![A-Za-z0-9_])" + re.escape(s) + r"(?![A-Za-z0-9_])", line)) if location else ()
+                  entry = (kind, location, symbols)
+                  if entry not in records:
+                      records.append(entry)
+                  if len(records) >= 12:
+                      break
+              print("DIAGNOSTIC_LOG_TAIL_TRUNCATED=" + ("YES" if skip else "NO"))
+              if not records:
+                  print("DIAG UNKNOWN_COMPILE_FAILURE")
+              for kind, location, symbols in records:
+                  loc = (" " + location[0] + ":" + str(location[1])) if location else ""
+                  sym = (" symbols=" + ",".join(symbols)) if symbols else ""
+                  print("DIAG " + kind + loc + sym)
+          
+          try:
+              inspect(Path(sys.argv[1]))
+          except Exception:
+              print("DIAG DIAGNOSTIC_UNAVAILABLE")
+          PY
+              printf '%s\n' 'Release-variant compile failed; raw logs suppressed.' >&2
+              exit 1
+          fi
+          apk='app/build/outputs/apk/release/app-release-unsigned.apk'
+          test -s "$apk"
+          python3 -I - "$apk" <<'PY'
+          import sys, zipfile
+          from pathlib import Path
+          p = Path(sys.argv[1])
+          try:
+              with zipfile.ZipFile(p) as z:
+                  names = z.namelist()
+                  if z.testzip() is not None or 'AndroidManifest.xml' not in names:
+                      raise ValueError('structure')
+                  if not any(n.startswith('classes') and n.endswith('.dex') for n in names):
+                      raise ValueError('dex')
+                  for name in names:
+                      n = name.upper()
+                      if n.startswith('META-INF/') and (n.endswith(('.SF', '.RSA', '.DSA', '.EC')) or n.startswith('META-INF/SIG-')):
+                          raise ValueError('unexpected v1 signature')
+                  with p.open('rb') as f:
+                      if z.start_dir >= 16:
+                          f.seek(z.start_dir - 16)
+                          if f.read(16) == b'APK Sig Block 42':
+                              raise ValueError('unexpected APK signing block')
+          except Exception:
+              raise SystemExit('APK structure or unsigned gate failed.')
+          PY
+          if "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify "$apk" >/dev/null 2>&1; then
+              printf '%s\n' 'Unexpected verified signing; gate failed.' >&2
+              exit 1
+          fi
+          test -x "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer" || { printf '%s\n' 'APK manifest identity gate HOLD: official apkanalyzer not installed.' >&2; exit 1; }
+          env -i HOME="$isolated_home" JAVA_HOME="$java_home" PATH="$java_home/bin:/usr/bin:/bin" ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" LC_ALL=C.UTF-8 python3 -I - "$apk" <<'PY'
+          import os, subprocess, sys
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          def require(condition):
+              if not condition:
+                  raise ValueError('manifest identity')
+          try:
+              sdk = Path(os.environ['ANDROID_HOME'])
+              tool = sdk / 'cmdline-tools/latest/bin/apkanalyzer'
+              output = subprocess.run(
+                  [str(tool), 'manifest', 'print', sys.argv[1]],
+                  stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                  check=True, timeout=60,
+              ).stdout
+              require(0 < len(output) <= 1024 * 1024)
+              require(b'<!DOCTYPE' not in output and b'<!ENTITY' not in output)
+              root = ET.fromstring(output)
+              ns = '{http://schemas.android.com/apk/res/android}'
+              require(root.tag == 'manifest')
+              require(root.get('package') == 'ru.danchenko.courtmonitor.commercial')
+              require(ns + 'sharedUserId' not in root.attrib)
+              require(not root.findall('.//provider'))
+              apps = root.findall('application')
+              require(len(apps) == 1)
+              app = apps[0]
+              require(app.get(ns + 'allowBackup') == 'false')
+              activities = app.findall('activity')
+              expected = {
+                  'ru.danchenko.courtmonitor.MainActivity': 'true',
+                  'ru.danchenko.courtmonitor.CommercialReaderActivity': 'false',
+              }
+              require(len(activities) == len(expected))
+              require({a.get(ns+'name'): a.get(ns+'exported') for a in activities} == expected)
+              require(not app.findall('activity-alias'))
+              gradle = Path('app/build.gradle.kts').read_text(encoding='utf-8')
+              require(gradle.count('namespace = "ru.danchenko.courtmonitor"') == 1)
+              require(gradle.count('applicationId = "ru.danchenko.courtmonitor.commercial"') == 1)
+              require(gradle.count('applicationIdSuffix = ".agendapreview"') == 1)
+          except Exception:
+              raise SystemExit('APK manifest identity gate HOLD: tool/manifest assertion failed; raw output suppressed.')
+          print('APK manifest identity gate PASS: provisional package, two exact activities and exports, no shared UID/providers, preview source suffix preserved.')
+          PY
+          python3 -I - "$apk" <<'PY'
+          import hashlib, sys
+          from pathlib import Path
+          p = Path(sys.argv[1])
+          print(f'Compile proof: {p.stat().st_size} bytes, SHA256 {hashlib.sha256(p.read_bytes()).hexdigest()}')
+          PY
+          printf '%s\n' 'Release-variant compile completed; no artifact uploaded.'
