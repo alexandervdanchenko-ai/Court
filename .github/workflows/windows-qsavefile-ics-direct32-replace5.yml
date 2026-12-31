@@ -1,0 +1,233 @@
+name: Windows QSaveFile ICS direct32 replace5 fixture
+on:
+  push:
+    branches:
+      - review/windows-qsavefile-ics-direct32-replace5-20261231
+permissions: {}
+jobs:
+  native-qsavefile-direct32-replace5:
+    if: github.event.repository.private == false && github.event.repository.visibility == 'public' && github.repository == 'alexandervdanchenko-ai/Court' && github.event.created == false && github.event.deleted == false && github.event.forced == false
+    runs-on: windows-2025
+    timeout-minutes: 8
+    env:
+      SOURCE_COMMIT: 16609867a40104cc3a807ebba21691aec181a273
+    steps:
+      - name: Verify pinned QSaveFile direct32 replace5 local contract only
+        shell: python -I -B {0}
+        run: |
+          import base64
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import ssl
+          import subprocess
+          import sys
+          import tempfile
+          import urllib.request
+          from urllib.parse import urlsplit
+          
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+          
+          def require(value):
+              if not value:
+                  raise RuntimeError("HOLD")
+          
+          def download(opener, url, expected_size, expected_sha, target, hostname):
+              u = urlsplit(url)
+              require(u.scheme == "https" and u.hostname == hostname and u.port in (None, 443)
+                      and u.username is None and u.password is None and not u.query and not u.fragment)
+              with opener.open(url, timeout=60) as response:
+                  require(response.status == 200 and response.geturl() == url)
+                  with target.open("xb") as stream:
+                      digest = hashlib.sha256()
+                      total = 0
+                      while True:
+                          data = response.read(min(1024 * 1024, expected_size + 1 - total))
+                          if not data:
+                              break
+                          total += len(data)
+                          require(total <= expected_size)
+                          digest.update(data)
+                          stream.write(data)
+              require(total == expected_size and digest.hexdigest() == expected_sha)
+          
+          def git_oid(kind, data):
+              return hashlib.sha1((kind + " " + str(len(data)) + "\0").encode() + data).hexdigest()
+          
+          def tree_oid(entries):
+              data = b"".join((mode + " " + name + "\0").encode() + bytes.fromhex(oid)
+                              for mode, name, oid in entries)
+              return git_oid("tree", data)
+          
+          def api_json(opener, kind, oid, recursive=False):
+              require(kind in ("commits", "trees", "blobs")
+                      and re.fullmatch(r"[a-f0-9]{40}", oid) is not None
+                      and (not recursive or kind == "trees"))
+              url = ("https://api.github.com/repos/alexandervdanchenko-ai/Court/git/"
+                     + kind + "/" + oid + ("?recursive=1" if recursive else ""))
+              request = urllib.request.Request(url, headers={
+                  "Accept": "application/vnd.github+json",
+                  "User-Agent": "courtmonitor-qsavefile-direct32-replace5"})
+              with opener.open(request, timeout=20) as response:
+                  require(response.status == 200 and response.geturl() == url)
+                  data = response.read(262145)
+              require(len(data) <= 262144)
+              value = json.loads(data)
+              require(type(value) is dict and value.get("sha") == oid)
+              return value
+          
+          def source_preflight(opener, source):
+              branch = "refs/heads/review/windows-qsavefile-ics-direct32-replace5-20261231"
+              workflow_path = ".github/workflows/windows-qsavefile-ics-direct32-replace5.yml"
+              fixture_path = "fixture/windows_qsavefile_ics_native_direct32_replace5.py"
+              source_root = "f16d03fe1b0e996bbde7cb1d4786f94c50aabcc5"
+              source_parent = "edaac761ab9155cc6e4d33ee49d4e087703fe1dc"
+              fixture_blob = "1b101519aba45e06e6b7c6abdf42e7025a48c4ea"
+              head = os.environ["GITHUB_SHA"]
+              require(re.fullmatch(r"[a-f0-9]{40}", head) is not None and head != source
+                      and os.environ.get("GITHUB_WORKFLOW_SHA") == head
+                      and os.environ.get("GITHUB_WORKFLOW_REF")
+                      == "alexandervdanchenko-ai/Court/" + workflow_path + "@" + branch
+                      and os.environ.get("GITHUB_RUN_ATTEMPT") == "1")
+              event_path = Path(os.environ["GITHUB_EVENT_PATH"])
+              require(event_path.is_file() and not event_path.is_symlink())
+              with event_path.open("rb") as stream:
+                  raw = stream.read(1048577)
+              require(len(raw) <= 1048576)
+              event = json.loads(raw)
+              require(event.get("ref") == branch and event.get("before") == source
+                      and event.get("after") == head
+                      and all(event.get(k) is False for k in ("created", "deleted", "forced"))
+                      and event["repository"]["full_name"] == "alexandervdanchenko-ai/Court"
+                      and event["repository"].get("private") is False
+                      and event["repository"].get("visibility") == "public"
+                      and event["head_commit"]["id"] == head
+                      and len(event["commits"]) == 1 and event["commits"][0]["id"] == head)
+              base = api_json(opener, "commits", source)
+              top = api_json(opener, "commits", head)
+              require(base["tree"]["sha"] == source_root
+                      and [p["sha"] for p in base["parents"]] == [source_parent]
+                      and [p["sha"] for p in top["parents"]] == [source])
+              message = base["message"].removesuffix("\n")
+              match = re.fullmatch(
+                  r"WINDOWS_QSAVEFILE_ICS_DIRECT32_REPLACE5_FIXTURE_SOURCE\n\nWORKFLOW_TEMPLATE_SHA256=([a-f0-9]{64})", message)
+              require(match is not None)
+              root = top["tree"]["sha"]
+              tree = api_json(opener, "trees", root, recursive=True)
+              require(tree.get("truncated") is False and len(tree["tree"]) == 5)
+              entries = {item["path"]: item for item in tree["tree"]}
+              require(set(entries) == {".github", ".github/workflows", workflow_path,
+                                       "fixture", fixture_path})
+              for path in (".github", ".github/workflows", "fixture"):
+                  require(entries[path]["mode"] == "040000" and entries[path]["type"] == "tree")
+              for path in (workflow_path, fixture_path):
+                  require(entries[path]["mode"] == "100644" and entries[path]["type"] == "blob")
+              fixture = entries[fixture_path]
+              require(fixture["sha"] == fixture_blob and fixture["size"] == 8511)
+              fixture_tree = tree_oid([("100644", "windows_qsavefile_ics_native_direct32_replace5.py", fixture_blob)])
+              require(entries["fixture"]["sha"] == fixture_tree
+                      and tree_oid([("40000", "fixture", fixture_tree)]) == source_root)
+              workflow = entries[workflow_path]
+              workflow_sha = workflow["sha"]
+              require(type(workflow["size"]) is int and 0 < workflow["size"] <= 32768)
+              workflow_tree = tree_oid([("100644", "windows-qsavefile-ics-direct32-replace5.yml", workflow_sha)])
+              github_tree = tree_oid([("40000", "workflows", workflow_tree)])
+              require(entries[".github/workflows"]["sha"] == workflow_tree
+                      and entries[".github"]["sha"] == github_tree
+                      and tree_oid([("40000", ".github", github_tree),
+                                    ("40000", "fixture", fixture_tree)]) == root)
+              blob = api_json(opener, "blobs", workflow_sha)
+              require(blob["encoding"] == "base64" and blob["size"] == workflow["size"])
+              workflow_bytes = base64.b64decode(blob["content"].replace("\n", ""), validate=True)
+              require(len(workflow_bytes) == workflow["size"]
+                      and git_oid("blob", workflow_bytes) == workflow_sha
+                      and b"\r" not in workflow_bytes and workflow_bytes.endswith(b"\n"))
+              pin_line = b"      SOURCE_COMMIT: " + source.encode("ascii") + b"\n"
+              placeholder_line = b"      SOURCE_COMMIT: SOURCE_COMMIT_" + b"PLACEHOLDER\n"
+              require(workflow_bytes.count(pin_line) == 1 and placeholder_line not in workflow_bytes)
+              normalized = workflow_bytes.replace(pin_line, placeholder_line, 1)
+              require(hashlib.sha256(normalized).hexdigest() == match.group(1))
+              print("QSAVEFILE_DIRECT32_REPLACE5_SOURCE_PREFLIGHT PASS")
+          
+          def main():
+              require(os.environ.get("GITHUB_REPOSITORY") == "alexandervdanchenko-ai/Court"
+                      and os.environ.get("GITHUB_REF") == "refs/heads/review/windows-qsavefile-ics-direct32-replace5-20261231"
+                      and os.environ.get("GITHUB_EVENT_NAME") == "push"
+                      and os.environ.get("RUNNER_OS") == "Windows"
+                      and os.environ.get("RUNNER_ARCH") == "X64"
+                      and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+                      and sys.platform == "win32" and sys.version_info[:3] == (3, 12, 10)
+                      and sys.maxsize > 2**32)
+              expected_python = Path(os.environ["RUNNER_TOOL_CACHE"]) / "Python" / "3.12.10" / "x64" / "python.exe"
+              require(Path(sys.executable).resolve(strict=True) == expected_python.resolve(strict=True))
+              commit = os.environ["SOURCE_COMMIT"]
+              require(re.fullmatch(r"[a-f0-9]{40}", commit) is not None)
+              opener = urllib.request.build_opener(NoRedirect,
+                                                  urllib.request.HTTPSHandler(context=ssl.create_default_context()))
+              source_preflight(opener, commit)
+              source_url = ("https://raw.githubusercontent.com/alexandervdanchenko-ai/Court/"
+                            + commit + "/fixture/windows_qsavefile_ics_native_direct32_replace5.py")
+              pins = (
+                  ("https://files.pythonhosted.org/packages/6f/f0/8db372b4730d9a847edd7c1007f23a468e5ee529a322a2e7d26fc788186f/pyside6_essentials-6.12.1-cp310-abi3-win_amd64.whl",
+                   81906382, "b5b31abbf2d5c64e8b756d81b198744ef62b0a3c47f0e33ca87523fdd369a9ea",
+                   "pyside6_essentials-6.12.1-cp310-abi3-win_amd64.whl"),
+                  ("https://files.pythonhosted.org/packages/d7/6e/afda9ab9c5a148af65ac154815b1a857407e35c3b9a629bf08bceb308ff2/shiboken6-6.12.1-cp310-abi3-win_amd64.whl",
+                   1284082, "2f1946526681a6b18c5cb9bc3dd40c30d1eb1e074d5ae092ab05ecdd9b50b8ff",
+                   "shiboken6-6.12.1-cp310-abi3-win_amd64.whl"),
+              )
+              with tempfile.TemporaryDirectory(prefix="qsavefile-direct32-replace5-", dir=os.environ["RUNNER_TEMP"]) as d:
+                  root = Path(d)
+                  source = root / "windows_qsavefile_ics_native_direct32_replace5.py"
+                  download(opener, source_url, 8511, "27a47d84ab40f3992bd348c65d68060c8657cf367e32807b4e4ae388a6d6f803",
+                           source, "raw.githubusercontent.com")
+                  data = source.read_bytes()
+                  require(hashlib.sha1(("blob " + str(len(data)) + "\0").encode() + data).hexdigest()
+                          == "1b101519aba45e06e6b7c6abdf42e7025a48c4ea")
+                  wheels = []
+                  for url, size, digest, name in pins:
+                      path = root / name
+                      download(opener, url, size, digest, path, "files.pythonhosted.org")
+                      wheels.append(str(path))
+                  site = root / "site"
+                  site.mkdir()
+                  for name in ("home", "appdata", "localappdata", "tmp"):
+                      (root / name).mkdir()
+                  env = {k: os.environ[k] for k in ("SystemRoot", "WINDIR", "COMSPEC", "PATH", "PATHEXT")
+                         if k in os.environ}
+                  env.update({"HOME": str(root / "home"), "USERPROFILE": str(root / "home"),
+                              "APPDATA": str(root / "appdata"), "LOCALAPPDATA": str(root / "localappdata"),
+                              "TEMP": str(root / "tmp"), "TMP": str(root / "tmp"),
+                          "RUNNER_TEMP": str(root), "RUNNER_OS": "Windows",
+                          "RUNNER_ARCH": "X64", "RUNNER_ENVIRONMENT": "github-hosted"})
+                  install = subprocess.run(
+                      [sys.executable, "-I", "-B", "-m", "pip", "--isolated",
+                       "install", "--disable-pip-version-check", "--no-cache-dir",
+                       "--no-index", "--no-deps", "--no-compile", "--only-binary=:all:",
+                       "--target", str(site), *wheels],
+                      cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                      stderr=subprocess.DEVNULL, timeout=120, check=False)
+                  require(install.returncode == 0)
+                  child = subprocess.run(
+                      [sys.executable, "-I", "-B", "-c",
+                       "import sys,runpy; sys.path.insert(0,sys.argv[1]); runpy.run_path(sys.argv[2],run_name='__main__')",
+                       str(site), str(source)],
+                      cwd=root, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                      stderr=subprocess.DEVNULL, timeout=75, check=False)
+                  if child.returncode == 2 and child.stdout.strip() == b"HOLD_QSAVEFILE_DIRECT32_REPLACE5_LOCK":
+                      print("HOLD_QSAVEFILE_DIRECT32_REPLACE5_LOCK")
+                      raise SystemExit(2)
+                  if child.returncode == 2 and child.stdout.strip() == b"HOLD_QSAVEFILE_DIRECT32_REPLACE5_CONTRACT":
+                      print("HOLD_QSAVEFILE_DIRECT32_REPLACE5_CONTRACT")
+                      raise SystemExit(2)
+                  require(child.returncode == 0 and child.stdout.strip() == b"QSAVEFILE_ICS_NATIVE_DIRECT32_REPLACE5 PASS 5/5")
+              print("QSAVEFILE_ICS_NATIVE_DIRECT32_REPLACE5 PASS 5/5")
+          
+          try:
+              main()
+          except Exception:
+              print("HOLD_QSAVEFILE_DIRECT32_REPLACE5_FIXTURE")
+              raise SystemExit(2)
