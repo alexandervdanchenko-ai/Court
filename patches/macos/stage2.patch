@@ -1,0 +1,104 @@
+diff --git a/main.py b/main.py
+index 535ee1cf42170f03ffa8f356c7f54a2e84bdd582..f65ac8dd7201479a81af56f0f4d16110771f708e 100644
+--- a/main.py
++++ b/main.py
+@@ -1,6 +1,34 @@
+ """Точка входа: Мониторинг судебных дел."""
+ import sys
+ 
++# Explicit source diagnostic only. Stop before version locks, Qt and profile I/O.
++if "--macos-profile-plan" in sys.argv[1:]:
++    if sys.platform != "darwin" or len(sys.argv) != 2:
++        sys.exit(2)
++    import json
++    import os
++    import pwd
++
++    from courtmon.macos_profile_contract import ProfileContractError, plan_profile
++    from courtmon.product_scope import commercial
++
++    # Account home, never HOME or a portable override. This does not check
++    # symlinks, APFS aliases, ownership or the identity of the running bundle.
++    try:
++        _plan = plan_profile(
++            platform=sys.platform, architecture=os.uname().machine,
++            edition="commercial" if commercial() else "personal",
++            home=pwd.getpwuid(os.getuid()).pw_dir,
++        )
++    except (KeyError, OSError, ProfileContractError):
++        sys.exit(2)
++    print(json.dumps({
++        "lexical_only": True, "edition": _plan.edition,
++        "application_support": str(_plan.application_support),
++        "database": str(_plan.application_support / "court_monitor.db"),
++    }))
++    sys.exit(0)
++
+ from courtmon import layout as _layout
+ 
+ # новая раскладка (папка на версию): замок использования версии на всё время работы процесса - очистка не удалит
+diff --git a/tests/test_macos_startup_plan.py b/tests/test_macos_startup_plan.py
+new file mode 100644
+index 0000000000000000000000000000000000000000..d1eb717158114d34c372a0990afb09b2146b21b0
+--- /dev/null
++++ b/tests/test_macos_startup_plan.py
+@@ -0,0 +1,59 @@
++"""Run the real entry script with synthetic account, kernel and build values."""
++from contextlib import redirect_stdout
++import io
++import json
++import os
++from pathlib import Path
++import runpy
++import sys
++from types import SimpleNamespace
++import unittest
++from unittest.mock import Mock, patch
++
++from courtmon import build_config
++
++ENTRY = Path(__file__).resolve().parents[1] / "main.py"
++FLAG = "--macos-profile-plan"
++
++
++class StartupPlanTests(unittest.TestCase):
++    def invoke(self, *, commercial=True, platform="darwin", machine="arm64",
++               home="/Users/fixture", extra=()):
++        passwd = Mock(return_value=SimpleNamespace(pw_dir=home))
++        output = io.StringIO()
++        env = {"HOME": "/Users/untrusted", "COURTMON_HOME": "/tmp/personal",
++               "COURTMON_COMMERCIAL_HOME": "/tmp/business", "LOCALAPPDATA": "/tmp/local",
++               "COMMERCIAL_BUILD": str(not commercial)}
++        with (patch.object(sys, "argv", [str(ENTRY), FLAG, *extra]),
++              patch.object(sys, "platform", platform),
++              patch.object(build_config, "COMMERCIAL_BUILD", commercial),
++              patch.dict(os.environ, env, clear=True),
++              patch.dict(sys.modules, {"pwd": SimpleNamespace(getpwuid=passwd),
++                                       "courtmon.layout": None, "PySide6": None}),
++              patch.object(os, "getuid", return_value=501, create=True),
++              patch.object(os, "uname", return_value=SimpleNamespace(machine=machine), create=True),
++              patch.object(Path, "mkdir", side_effect=AssertionError("profile write")),
++              patch.object(Path, "read_text", side_effect=AssertionError("profile read")),
++              redirect_stdout(output), self.assertRaises(SystemExit) as exit_status):
++            runpy.run_path(str(ENTRY), run_name="__main__")
++        if exit_status.exception.code == 0:
++            passwd.assert_called_once_with(501)
++        return exit_status.exception.code, output.getvalue()
++
++    def test_build_selects_fixed_data_and_database_paths(self):
++        for edition in ("commercial", "personal"):
++            with self.subTest(edition=edition):
++                code, output = self.invoke(commercial=edition == "commercial")
++                self.assertEqual(code, 0)
++                root = "/Users/fixture/Library/Application Support/CourtMonitor-" + edition
++                self.assertEqual(json.loads(output), {
++                    "edition": edition, "application_support": root,
++                    "database": root + "/court_monitor.db", "lexical_only": True})
++
++    def test_reject_unsupported_or_ambiguous_inputs_before_gui(self):
++        for args in (dict(platform="win32"), dict(platform="linux"), dict(machine="x86_64"),
++                     dict(home="/Users/Shared"), dict(home="/Users/x/../fixture"),
++                     dict(extra=("--smoke-exit",)), dict(extra=("--demo",)),
++                     dict(extra=("--edition=diagnostic",))):
++            with self.subTest(args=args):
++                self.assertEqual(self.invoke(**args), (2, ""))

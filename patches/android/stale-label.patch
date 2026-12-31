@@ -1,0 +1,91 @@
+diff --git a/android/app/src/main/java/ru/danchenko/courtmonitor/CommercialReaderActivity.kt b/android/app/src/main/java/ru/danchenko/courtmonitor/CommercialReaderActivity.kt
+--- a/android/app/src/main/java/ru/danchenko/courtmonitor/CommercialReaderActivity.kt
++++ b/android/app/src/main/java/ru/danchenko/courtmonitor/CommercialReaderActivity.kt
+@@ -64,11 +64,17 @@
+     private var detail: AlertDialog? = null
+     private val expire = object : Runnable {
+         override fun run() {
+-            if (!resumed || !allowed || result == null) return
+-            if (result != null && display() == CommercialReaderDisplay.HIDDEN) {
+-                clearSession()
+-                status.setText(R.string.commercial_reader_expired)
+-                return
++            if (!resumed || !allowed) return
++            val value = result ?: return
++            when (val state = display()) {
++                CommercialReaderDisplay.HIDDEN -> {
++                    clearSession()
++                    status.setText(R.string.commercial_reader_expired)
++                    return
++                }
++                CommercialReaderDisplay.CURRENT, CommercialReaderDisplay.STALE ->
++                    updateSnapshotStatus(state, value.snapshot?.cases?.size ?: 0)
++                CommercialReaderDisplay.NO_SNAPSHOT -> Unit
+             }
+             ui.postDelayed(this, 1000L)
+         }
+@@ -219,13 +225,13 @@
+     private fun render() {
+         val value = result ?: return
+         val source = value.snapshot?.cases.orEmpty()
+-        when (display()) {
++        when (val state = display()) {
+             CommercialReaderDisplay.HIDDEN -> { clearSession(); status.setText(R.string.commercial_reader_expired); return }
+             CommercialReaderDisplay.NO_SNAPSHOT -> {
+                 hideRows(); status.setText(R.string.commercial_reader_no_snapshot); return
+             }
+-            CommercialReaderDisplay.CURRENT -> status.text = getString(R.string.commercial_reader_count, source.size)
+-            CommercialReaderDisplay.STALE -> status.text = getString(R.string.commercial_reader_stale, source.size)
++            CommercialReaderDisplay.CURRENT, CommercialReaderDisplay.STALE ->
++                updateSnapshotStatus(state, source.size)
+         }
+         val agenda = CommercialPublicAgenda.create(source) ?: run {
+             clearSession(); status.setText(R.string.commercial_reader_failed); return
+@@ -264,6 +270,17 @@
+         }
+     }
+ 
++    // Refresh only the freshness label; do not rebuild rows, alter selection or request data.
++    private fun updateSnapshotStatus(state: CommercialReaderDisplay, count: Int) {
++        val message = when (state) {
++            CommercialReaderDisplay.CURRENT -> getString(R.string.commercial_reader_count, count)
++            CommercialReaderDisplay.STALE -> getString(R.string.commercial_reader_stale, count)
++            else -> return
++        }
++        // Avoid repeated accessibility-live-region announcements on unchanged ticks.
++        if (status.text.toString() != message) status.text = message
++    }
++
+     private fun caseText(case: CommercialPublicCaseRow): String {
+         val unspecified = getString(R.string.commercial_reader_unknown)
+         val whenText = case.hearingDate?.let { date ->
+diff --git a/android/core/src/test/kotlin/ru/danchenko/courtmonitor/core/CommercialReaderGrantTest.kt b/android/core/src/test/kotlin/ru/danchenko/courtmonitor/core/CommercialReaderGrantTest.kt
+--- a/android/core/src/test/kotlin/ru/danchenko/courtmonitor/core/CommercialReaderGrantTest.kt
++++ b/android/core/src/test/kotlin/ru/danchenko/courtmonitor/core/CommercialReaderGrantTest.kt
+@@ -61,6 +61,26 @@
+         assertEquals(result.cursor, grant.read(result.cursor, transport()) { now }.cursor)
+     }
+ 
++    @Test fun snapshotFreshnessExpiresWhileTheSameForegroundLeaseIsStillValid() {
++        val checked = 1800000000L
++        val snapshot = PersonalReaderSnapshot(
++            generated = checked - PersonalReaderDisplayPolicy.STALE_AFTER_SECONDS,
++            cases = emptyList())
++        val result = PersonalReaderResult(
++            access = PersonalReaderAccess(checked, checked + 3600, checked + 3600),
++            cursor = null, snapshot = snapshot)
++        assertEquals(CommercialReaderDisplay.CURRENT,
++            CommercialReaderDisplayPolicy.state(result, checked))
++        assertEquals(CommercialReaderDisplay.STALE,
++            CommercialReaderDisplayPolicy.state(result, checked + 1))
++        assertEquals(CommercialReaderDisplay.STALE,
++            CommercialReaderDisplayPolicy.state(result, checked + 300))
++        assertEquals(CommercialReaderDisplay.HIDDEN,
++            CommercialReaderDisplayPolicy.state(result, checked + 301))
++        assertEquals(CommercialReaderDisplay.NO_SNAPSHOT,
++            CommercialReaderDisplayPolicy.state(result.copy(snapshot = null), checked + 1))
++    }
++
+     @Test fun `revocation invalid payload rollback and expired view fail closed`() {
+         val grant = CommercialReaderGrant.admit(true, origin, code)
+         val result = grant.read(null, transport()) { now }

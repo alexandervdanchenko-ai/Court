@@ -1,0 +1,57 @@
+{
+  "format": "courtmonitor-reviewed-source-patch-archive-v1",
+  "status": "source_only_not_a_release",
+  "date": "2026-12-31",
+  "patches": [
+    {
+      "path": "patches/android/interval-paste-LF.patch",
+      "bytes": 4561,
+      "sha256": "b6bc71891ecc253c81ed930fa81eefbb64c141287ebc9aa152a8eed444505da7"
+    },
+    {
+      "path": "patches/android/stale-label.patch",
+      "bytes": 5125,
+      "sha256": "6fc6afcb6d14a87f36eeb86b634e19c34db53b0eda1a00408fecf2ce7c377595"
+    },
+    {
+      "path": "patches/android/calendar-caption-a11y.patch",
+      "bytes": 1762,
+      "sha256": "701bdc2ea8c32b3500392badbc0878b303cd35291404cfa79233c6c1d9bfef0c"
+    },
+    {
+      "path": "patches/ios/hearing-years.patch",
+      "bytes": 2132,
+      "sha256": "9aa29081b66d03bd5003bf709fb5158e00beb5738b664838a9463d91bc1d618e"
+    },
+    {
+      "path": "patches/ios/personal-status.patch",
+      "bytes": 5228,
+      "sha256": "6ad34817de7ac8c2f4269668c602cae8224d8a26d7d55115e56209157a3292c0"
+    },
+    {
+      "path": "patches/macos/stage1.patch",
+      "bytes": 2669,
+      "sha256": "9e7690c8c612273ee45cee461ff876fe1f0cd922fa31176d39872200c0ebb702"
+    },
+    {
+      "path": "patches/macos/stage2.patch",
+      "bytes": 4981,
+      "sha256": "dd9f4ab54940d1a524b4007b6023fef17593c7cef8af06704d472acc28344256"
+    },
+    {
+      "path": "patches/macos/stage3.patch",
+      "bytes": 13161,
+      "sha256": "51316d885ca3775138c8f112bd4530faea459ca45236958e78f2bd8eafa3014c"
+    },
+    {
+      "path": "patches/macos/stage4.patch",
+      "bytes": 5005,
+      "sha256": "1a071686e776f423ad376e3162d2fd54dd88df832d1db944021f5155f5cd16fd"
+    }
+  ],
+  "checks": {
+    "native_builds_verified": false,
+    "release_published": false,
+    "ci_enabled": false
+  }
+}

@@ -1,0 +1,58 @@
+diff --git a/ios/CourtMobile/Sources/OtherViews.swift b/ios/CourtMobile/Sources/OtherViews.swift
+--- a/ios/CourtMobile/Sources/OtherViews.swift
++++ b/ios/CourtMobile/Sources/OtherViews.swift
+@@ -25,2 +25,2 @@
+-        f.dateFormat = "EEEE, d MMMM"
++        f.dateFormat = "EEEE, d MMMM yyyy"
+         return f.string(from: d).capitalized
+diff --git a/ios/Tests/hearing-years.sh b/ios/Tests/hearing-years.sh
+new file mode 100644
+index 0000000..c3eb3aa
+--- /dev/null
++++ b/ios/Tests/hearing-years.sh
+@@ -0,0 +1,45 @@
++#!/bin/bash
++# From repository root: bash ios/Tests/hearing-years.sh
++# Run the actual days and dayTitle declarations without loading SwiftUI or Store.
++set -euo pipefail
++tmp=$(mktemp -d)
++trap 'rm -f "$tmp/main.swift" "$tmp/check"; rmdir "$tmp"' EXIT
++{
++cat <<'SWIFT'
++import Foundation
++enum CourtDesign {
++    static var moscowCalendar: Calendar {
++        var c = Calendar(identifier: .gregorian)
++        c.timeZone = TimeZone(identifier: "Europe/Moscow")!
++        return c
++    }
++}
++struct MockStore { let snapshot: Snapshot? }
++struct Screen {
++    let store: MockStore
++SWIFT
++sed -n '/^    var days: /,/^    var body: /{ /^    var body: /!p; }' ios/CourtMobile/Sources/OtherViews.swift
++cat <<'SWIFT'
++}
++let data = Data(#"""
++{"v":1,"generated":"2030-01-01 00:00:00","cases":[
++  {"id":3,"next_hearing":"2068-01-02 13:00"},
++  {"id":2,"next_hearing":"2040-01-02 14:00"},
++  {"id":1,"next_hearing":"2040-01-02 12:00"},
++  {"id":4,"next_hearing":null}
++]}
++"""#.utf8)
++let snapshot = try JSONDecoder().decode(Snapshot.self, from: data)
++let groups = Screen(store: MockStore(snapshot: snapshot)).days
++print(groups.map { ($0.0, $0.1.map(\.id)) })
++guard groups.map({ $0.1.map(\.id) }) == [["1","2"],["3"]],
++      groups[0].0.contains("2040"), groups[1].0.contains("2068"),
++      Screen.dayTitle(Date()) == "Сегодня" else {
++    print("FAIL: expected two distinct years, ordered same-day rows and intact today label")
++    exit(1)
++}
++print("PASS")
++SWIFT
++} > "$tmp/main.swift"
++swiftc ios/CourtCore/Sources/CourtCore/Models.swift "$tmp/main.swift" -o "$tmp/check"
++TZ=Europe/Moscow "$tmp/check"

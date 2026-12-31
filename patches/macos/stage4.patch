@@ -1,0 +1,97 @@
+diff --git a/main.py b/main.py
+index 2f11d9d7c09189681a96f3fedaaeec8db3bd6790..97aae60df7c0db893924fa9b83bb81c22ce37687 100644
+--- a/main.py
++++ b/main.py
+@@ -20,16 +20,18 @@ if "--macos-profile-plan" in sys.argv[1:]:
+     }))
+     sys.exit(0)
+ 
+-# A portable override is not proof of an isolated macOS smoke workspace.
+-if sys.platform == "darwin" and "--smoke-exit" in sys.argv[1:]:
++# Only the standalone profile plan above is admitted on macOS. Keep this
++# before layout, installer hooks, MCP, demo and any future dispatch.
++if sys.platform == "darwin":
++    if sys.stderr is not None:
++        print("Запуск на macOS отключён до проверки на Mac.", file=sys.stderr)
+     sys.exit(2)
+ 
+ from courtmon import layout as _layout
+ 
+ # новая раскладка (папка на версию): замок использования версии на всё время работы процесса - очистка не удалит
+ # папку версии, пока ею пользуется окно или сервер Claude Desktop (план 7.1 п. 5; вне раскладки ничего не делает)
+-if sys.platform != "darwin":
+-    _layout.hold_version()
++_layout.hold_version()
+ 
+ if "--verify-commercial-setup" in sys.argv:
+     # Called directly by the trusted installer before the first current pointer.
+@@ -90,12 +92,6 @@ if "--demo" in sys.argv:
+     webdemo.serve(port=_port)
+     sys.exit(0)
+ 
+-# Stop before Qt, GUI locks and pending moves until native admission exists.
+-if sys.platform == "darwin":
+-    if sys.stderr is not None:
+-        print("Доступ к профилю macOS отключён до проверки на Mac.", file=sys.stderr)
+-    sys.exit(2)
+-
+ import os
+ import sys
+ import traceback
+diff --git a/tests/test_app_dir_selection.py b/tests/test_app_dir_selection.py
+index 3444d83fb6cc72265c99fc0e18fcc2dd8f298190..386c3850c323d0c835d0dc18a02f04225cf85d70 100644
+--- a/tests/test_app_dir_selection.py
++++ b/tests/test_app_dir_selection.py
+@@ -112,9 +112,47 @@ class AppDirSelectionTests(unittest.TestCase):
+                   self.assertRaises(SystemExit) as status):
+                 runpy.run_path(str(ENTRY), run_name="__main__")
+             layout.hold_version.assert_not_called()
+-            if args == ["--demo"]:
+-                self.assertEqual(status.exception.code, 0)
+-                demo.serve.assert_called_once_with(port=8181)
+-            else:
++            self.assertEqual(status.exception.code, 2)
++            demo.serve.assert_not_called()
++
++    def test_darwin_rejects_before_any_application_import_or_file_open(self):
++        import builtins
++        import io
++        from contextlib import redirect_stderr, redirect_stdout
++
++        code = compile(ENTRY.read_bytes(), str(ENTRY), "exec")
++        plan = "--macos-profile-plan"
++        flags = ("--verify-commercial-setup", "--after-install", "--before-uninstall",
++                 "--mcp", "--mcp-consultant", "--mcp-flash", "--mcp-future", "--demo",
++                 "--smoke-exit", "--unknown")
++        cases = [(), (plan, plan), ("--demo", "8181"), ("--after-install", "--mcp")]
++        for flag in flags:
++            cases.extend([(flag,), (flag, plan), (plan, flag)])
++        for args in cases:
++            imported = Mock(return_value=sys)
++            opened = Mock(side_effect=AssertionError("unexpected file open"))
++            namespace = dict(vars(builtins), __import__=imported, open=opened)
++            with self.subTest(args=args):
++                with (patch.object(sys, "platform", "darwin"),
++                      patch.object(sys, "argv", ["main.py", *args]),
++                      redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()) as output,
++                      self.assertRaises(SystemExit) as status):
++                    exec(code, {"__name__": "__main__", "__builtins__": namespace})
+                 self.assertEqual(status.exception.code, 2)
+-                demo.serve.assert_not_called()
++                self.assertEqual(output.getvalue(), "")
++                self.assertEqual([call.args[0] for call in imported.call_args_list], ["sys"])
++                opened.assert_not_called()
++
++    def test_non_mac_demo_keeps_version_lock_and_port(self):
++        import courtmon
++        for platform in ("win32", "linux"):
++            layout, demo = Mock(), Mock()
++            with (self.subTest(platform=platform), patch.object(sys, "platform", platform),
++                  patch.object(sys, "argv", ["main.py", "--demo", "8181"]),
++                  patch.object(courtmon, "layout", layout, create=True),
++                  patch.object(courtmon, "webdemo", demo, create=True),
++                  self.assertRaises(SystemExit) as status):
++                runpy.run_path(str(ENTRY), run_name="__main__")
++            self.assertEqual(status.exception.code, 0)
++            layout.hold_version.assert_called_once_with()
++            demo.serve.assert_called_once_with(port=8181)

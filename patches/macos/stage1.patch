@@ -1,0 +1,40 @@
+diff --git a/courtmon/macos_profile_contract.py b/courtmon/macos_profile_contract.py
+index aec67281b726158c1afb8cac59b451572d1d0e73..9c987d3b6b0882210343af3e0d8fb0919c968124 100644
+--- a/courtmon/macos_profile_contract.py
++++ b/courtmon/macos_profile_contract.py
+@@ -88,6 +88,11 @@ def plan_profile(*, platform: str, architecture: str, edition: str,
+         in_volume_folder = doc_path.parts[:2] == ("/", "Volumes") and len(doc_path.parts) >= 4
+         if not (in_home or in_volume_folder):
+             raise ProfileContractError("documents must be inside selected home or volume folder")
++        # A copied .app can also be under the home directory or on a volume.
++        # Check below the selected home or mount point, excluding its own name.
++        parent_depth = len(home_path.parts) if in_home else len(PurePosixPath("/Volumes").parts) + 1
++        if any(part.casefold().endswith(".app") for part in doc_path.parts[parent_depth:]):
++            raise ProfileContractError("documents inside application bundle")
+         # Keep document material separate from all managed profile and app
+         # locations, including their ancestors. Do not select or create them.
+         for other_name, other_bundle, _ in _NAMES.values():
+diff --git a/tests/test_macos_profile_contract.py b/tests/test_macos_profile_contract.py
+index 828c4fbaba2fe241420dc5f29b77a68c3d782251..ab624f068a10a2c49fc74e90767f634e37ce1426 100644
+--- a/tests/test_macos_profile_contract.py
++++ b/tests/test_macos_profile_contract.py
+@@ -65,6 +65,19 @@ class MacProfileContractTests(unittest.TestCase):
+             with self.subTest(doc=doc), self.assertRaises(ProfileContractError):
+                 plan(documents=doc)
+ 
++    def test_documents_reject_app_bundles_and_their_contents(self):
++        for doc in (HOME + "/Downloads/CourtMonitor Commercial.app/Contents/Cases",
++                    HOME + "/Applications/Other.App",
++                    "/Volumes/Synthetic/Tool.APP/Contents/Resources",
++                    "/Volumes/Synthetic/Tool.app"):
++            with self.subTest(doc=doc), self.assertRaises(ProfileContractError):
++                plan(documents=doc)
++
++    def test_documents_allow_similar_folder_names(self):
++        for doc in (HOME + "/Documents/Cases.app.backup", "/Volumes/Synthetic/Appeals.application"):
++            with self.subTest(doc=doc):
++                self.assertEqual(plan(documents=doc).documents, PurePosixPath(doc))
++
+     def test_refuse_all_managed_roots_and_ancestors(self):
+         paths = {HOME, "/Users", "/Applications", HOME + "/Library", HOME + "/Library/Elsewhere"}
+         for edition in ("personal", "commercial", "diagnostic"):

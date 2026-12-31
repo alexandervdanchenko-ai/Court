@@ -1,0 +1,27 @@
+diff --git a/android/personal/src/main/java/ru/danchenko/courtmonitor/personal/PersonalActivity.kt b/android/personal/src/main/java/ru/danchenko/courtmonitor/personal/PersonalActivity.kt
+--- a/android/personal/src/main/java/ru/danchenko/courtmonitor/personal/PersonalActivity.kt
++++ b/android/personal/src/main/java/ru/danchenko/courtmonitor/personal/PersonalActivity.kt
+@@ -1154,7 +1154,9 @@
+             isFillViewport=true
+             addView(grid,android.widget.FrameLayout.LayoutParams(-2,-2))
+         })
+-        val caption=label("")
++        val caption=label("").apply {
++            accessibilityLiveRegion=View.ACCESSIBILITY_LIVE_REGION_POLITE
++        }
+         header.addView(caption)
+         header.addView(button("Обновить снимок"){refresh()}.apply{isEnabled=!loading})
+         list.addHeaderView(header,null,false)
+@@ -1168,9 +1170,11 @@
+             val selection=index.select(calendarMode,anchor,today,value)
+             adapter.applySelection(selection)
+             val count=selection.days.sumOf{it.entries.size}
+-            caption.text=if(count==0)
++            val captionText=if(count==0)
+                 "Нет записей в выбранном периоде. Это не подтверждает отсутствие судебных событий."
+             else "Записей в этом снимке: $count"
++            // Announce changed search/period results, not every keystroke with the same count.
++            if(caption.text.toString()!=captionText)caption.text=captionText
+             if(calendarMode==AgendaMode.WEEK || calendarMode==AgendaMode.MONTH)
+                 populateCalendarGrid(grid,CalendarAgenda.cells(calendarMode,anchor,today,selection.counts),anchor,today)
+         }

@@ -1,0 +1,84 @@
+diff --git a/android/app/src/main/java/ru/danchenko/courtmonitor/CommercialMonitorSettingsDialog.kt b/android/app/src/main/java/ru/danchenko/courtmonitor/CommercialMonitorSettingsDialog.kt
+--- a/android/app/src/main/java/ru/danchenko/courtmonitor/CommercialMonitorSettingsDialog.kt
++++ b/android/app/src/main/java/ru/danchenko/courtmonitor/CommercialMonitorSettingsDialog.kt
+@@ -35,7 +35,8 @@
+         val input = EditText(activity).apply {
+             hint = activity.getString(R.string.commercial_monitor_interval)
+             inputType = InputType.TYPE_CLASS_NUMBER
+-            filters = arrayOf(InputFilter.LengthFilter(4))
++            // Keep one excess digit visible so parse() rejects, rather than truncates, invalid paste.
++            filters = arrayOf(InputFilter.LengthFilter(5))
+             isSaveEnabled = false
+             if (CommercialMonitorIntervalPreference.isValid(prior)) setText(prior.toString())
+         }
+diff --git a/android/core/src/test/kotlin/ru/danchenko/courtmonitor/core/CommercialMonitorIntervalPreferenceTest.kt b/android/core/src/test/kotlin/ru/danchenko/courtmonitor/core/CommercialMonitorIntervalPreferenceTest.kt
+--- a/android/core/src/test/kotlin/ru/danchenko/courtmonitor/core/CommercialMonitorIntervalPreferenceTest.kt
++++ b/android/core/src/test/kotlin/ru/danchenko/courtmonitor/core/CommercialMonitorIntervalPreferenceTest.kt
+@@ -6,7 +6,7 @@
+     @Test fun exactBoundedWholeMinutes() {
+         for (v in listOf(15,30,60,1440)) assertEquals(v,CommercialMonitorIntervalPreference.parse(v.toString()))
+         assertEquals(30,CommercialMonitorIntervalPreference.parse(" 30 "))
+-        for (v in listOf("", "14", "1441", "-15", "15.5", "1e2", "9999999", "١٥"))
++        for (v in listOf("", "14", "1441", "-15", "15.5", "1e2", "14401", "15000", "9999999", "١٥"))
+             assertNull(CommercialMonitorIntervalPreference.parse(v))
+     }
+     @Test fun persistedInvalidNumberDoesNotBecomeDefaultOrConsent() {
+diff --git a/android/app/src/androidTest/java/ru/danchenko/courtmonitor/CommercialMonitorSettingsDialogTest.kt b/android/app/src/androidTest/java/ru/danchenko/courtmonitor/CommercialMonitorSettingsDialogTest.kt
+new file mode 100644
+--- /dev/null
++++ b/android/app/src/androidTest/java/ru/danchenko/courtmonitor/CommercialMonitorSettingsDialogTest.kt
+@@ -0,0 +1,54 @@
++package ru.danchenko.courtmonitor
++
++import android.app.AlertDialog
++import android.content.Context
++import android.view.View
++import android.view.ViewGroup
++import android.widget.EditText
++import androidx.test.core.app.ActivityScenario
++import androidx.test.ext.junit.runners.AndroidJUnit4
++import org.junit.Assert.*
++import org.junit.Test
++import org.junit.runner.RunWith
++
++/** Fresh instrumented test application only; no network, pairing or scheduler calls. */
++@RunWith(AndroidJUnit4::class)
++class CommercialMonitorSettingsDialogTest {
++    @Test fun overlengthPasteDoesNotSilentlySaveDifferentInterval() {
++        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
++            scenario.onActivity { activity ->
++                val prefs = activity.getSharedPreferences(
++                    "commercial_monitor_interval_preference_v1", Context.MODE_PRIVATE)
++                val before = prefs.all
++                val dialog = CommercialMonitorSettingsDialog.show(activity)
++                try {
++                    val input = findEditText(requireNotNull(dialog.window).decorView)
++                    for (invalid in listOf("14401", "1440123", "15000")) {
++                        input.setText(invalid)
++                        // A bounded fifth digit is retained, so the existing parser rejects it.
++                        assertEquals(invalid.take(5), input.text.toString())
++                        dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick()
++                        assertTrue(dialog.isShowing)
++                        assertNotNull(input.error)
++                        assertEquals(before, prefs.all)
++                    }
++                } finally {
++                    dialog.dismiss()
++                }
++            }
++        }
++    }
++
++    private fun findEditText(root: View): EditText {
++        fun find(view: View): EditText? {
++            if (view is EditText) return view
++            if (view is ViewGroup) {
++                for (i in 0 until view.childCount) {
++                    find(view.getChildAt(i))?.let { return it }
++                }
++            }
++            return null
++        }
++        return requireNotNull(find(root))
++    }
++}

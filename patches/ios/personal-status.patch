@@ -1,0 +1,81 @@
+diff --git a/ios/CourtMobile/Sources/PersonalMobileViews.swift b/ios/CourtMobile/Sources/PersonalMobileViews.swift
+--- a/ios/CourtMobile/Sources/PersonalMobileViews.swift
++++ b/ios/CourtMobile/Sources/PersonalMobileViews.swift
+@@ -161,7 +161,7 @@
+                                 Divider().overlay(CourtDesign.line).padding(.leading,16)
+                             }
+                         }
+-                        Text("Снимок на "+DateParse.ru(Date(timeIntervalSince1970:TimeInterval(snapshot.generated))))
++                        Text("Снимок на "+DateParse.ru(Date(timeIntervalSince1970:TimeInterval(snapshot.generated)))+" МСК")
+                             .font(.caption).foregroundStyle(CourtDesign.muted).padding(12)
+                     } else if reader.loading {
+                         CourtEmptyState(icon:"clock",title:"Проверяем доступ",
+@@ -198,11 +198,14 @@
+                 CourtStatusLabel(icon:"exclamationmark.triangle",title:message,emphasis:true)
+             }
+             if reader.checked,let a=reader.access {
+-                CourtStatusLabel(icon:"checkmark.shield",title:"Доступ подтверждён: "+DateParse.ru(Date(timeIntervalSince1970:TimeInterval(a.checked_at))))
++                CourtStatusLabel(icon:"checkmark.shield",title:"Доступ подтверждён: "+DateParse.ru(Date(timeIntervalSince1970:TimeInterval(a.checked_at)))+" МСК")
+                 if let s=reader.snapshot {
+-                    CourtStatusLabel(icon:"clock",title:"Снимок на "+DateParse.ru(Date(timeIntervalSince1970:TimeInterval(s.generated))))
+-                    if s.isStale(checkedAt:a.checked_at) {
+-                        CourtStatusLabel(icon:"exclamationmark.triangle",title:"Снимок старше 45 минут. Проверьте обновление на ПК.",emphasis:true)
++                    CourtStatusLabel(icon:"clock",title:"Снимок на "+DateParse.ru(Date(timeIntervalSince1970:TimeInterval(s.generated)))+" МСК")
++                    // Compare the displayed minutes. This is a clock warning only.
++                    if s.generated / 60 > a.checked_at / 60 {
++                        CourtStatusLabel(icon:"exclamationmark.triangle",title:"Время снимка позже проверки доступа. Проверьте часы на ПК.",emphasis:true)
++                    } else if s.isStale(checkedAt:a.checked_at) {
++                        CourtStatusLabel(icon:"exclamationmark.triangle",title:"На момент проверки снимок старше 45 минут. Проверьте обновление на ПК.",emphasis:true)
+                     }
+                 } else {
+                     CourtStatusLabel(icon:"clock",title:"Подтверждённого снимка пока нет",emphasis:true)
+diff --git a/ios/Tests/personal-status.sh b/ios/Tests/personal-status.sh
+new file mode 100644
+index 0000000..7471b83
+--- /dev/null
++++ b/ios/Tests/personal-status.sh
+@@ -0,0 +1,44 @@
++#!/bin/bash
++# Run from the Court repository root. Capture labels from the actual status branch.
++set -euo pipefail
++tmp=$(mktemp -d)
++trap 'rm -f "$tmp/main.swift" "$tmp/check"; rmdir "$tmp"' EXIT
++core=ios/CourtCore/Sources/CourtCore
++{
++echo 'import Foundation'
++sed -n '/^public struct PersonalReaderCase:/,/^}/p; /^public struct PersonalReaderSnapshot:/,/^}/p' "$core/PersonalReader.swift"
++cat <<'SWIFT'
++struct Access { let checked_at:Int64 }
++struct Reader { let checked:Bool, access:Access?, snapshot:PersonalReaderSnapshot? }
++func labels(_ reader:Reader) -> [String] {
++    var titles = [String]()
++    func CourtStatusLabel(icon:String,title:String,emphasis:Bool=false) {
++        titles.append(title)
++    }
++SWIFT
++sed -n '/^struct PersonalReaderStatus:View {/,/^}/p' ios/CourtMobile/Sources/PersonalMobileViews.swift |
++    sed -n '/if reader.checked,let a=reader.access {/,/Text("Снимок не является/{ /Text("Снимок не является/!p; }'
++cat <<'SWIFT'
++    }
++    return titles
++}
++let now:Int64 = 1_893_456_000 // 2030-01-01 00:00 UTC
++func check(_ offset:Int64?, checked:Bool=true) -> String {
++    let s=offset.map { PersonalReaderSnapshot(v:3,node:"mock",upload_id:"test",generated:now+$0,cases:[]) }
++    return labels(Reader(checked:checked,access:Access(checked_at:now),snapshot:s)).joined(separator:" | ")
++}
++let future=check(300)
++print(future)
++print(check(-2701))
++guard future.contains("Проверьте часы"), future.contains("03:05 МСК"),
++      future.contains("03:00 МСК"), !future.contains("старше"),
++      check(60).contains("Проверьте часы"), !check(59).contains("Проверьте часы"),
++      !check(0).contains("Проверьте часы"), !check(-2700).contains("старше"),
++      check(-2701).contains("старше 45 минут"), check(-2701).contains("Доступ подтверждён"),
++      check(nil).contains("снимка пока нет"), check(300,checked:false).isEmpty
++else { print("FAIL"); exit(1) }
++print("PASS")
++SWIFT
++} > "$tmp/main.swift"
++swiftc "$core/Models.swift" "$tmp/main.swift" -o "$tmp/check"
++TZ=America/Los_Angeles "$tmp/check"
