@@ -1,0 +1,12 @@
+diff --git a/server/admincenter/personal_checkout.py b/server/admincenter/personal_checkout.py
+index f29258b6312be8757e2303ac1eae6ae38ed0c39f..ea9fcac13b9b6a76aca97319a14d855e2a32e3a1 100644
+--- a/server/admincenter/personal_checkout.py
++++ b/server/admincenter/personal_checkout.py
+@@ -160,6 +160,7 @@ def register_personal_checkout(app, service, payment_details):
+                 "refunded_amount": order["refunded_amount"]}
+         from .versioned_tariff import snapshot as tariff_snapshot
+         if (order["save_method"] or order["method_fingerprint"] or order["mode"] != "manual"
++                or order["provider"] != "yookassa"
+                 or tariff_snapshot(service.st.conn,order["order_id"]) is not None):
+             result["retry_available"] = False
+         if fixture_mode(app):
