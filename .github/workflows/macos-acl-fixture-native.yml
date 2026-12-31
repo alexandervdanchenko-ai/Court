@@ -1,0 +1,122 @@
+name: macOS Stage6 synthetic ACL evidence only
+on:
+  push:
+    branches: ['review/macos-acl-fixture-20261231']
+permissions:
+  contents: read
+jobs:
+  evidence:
+    if: github.repository == 'alexandervdanchenko-ai/Court' && github.ref == 'refs/heads/review/macos-acl-fixture-20261231' && github.event_name == 'push' && github.event.created == false && github.event.deleted == false && github.event.forced == false
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Native fixture evidence, no admission or release
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Exact official cached Python version; no package or SDK installation.
+          py="${RUNNER_TOOL_CACHE:?}/Python/3.12.10/arm64/bin/python3"
+          if [[ ! -x "$py" || ! -x /usr/bin/clang || ! -x /bin/chmod ]]; then
+            echo 'HOLD: preinstalled native toolchain unavailable'; exit 1
+          fi
+          "$py" -I -B -S - <<'PY'
+          import contextlib, hashlib, io, json, os, pathlib, stat, subprocess, sys, tempfile, unittest
+          def require(ok, label):
+              if not ok:
+                  raise SystemExit('HOLD: ' + label)
+          def git(*args):
+              return subprocess.check_output(['git', *args], stderr=subprocess.DEVNULL)
+          def parents(commit):
+              headers = git('cat-file','-p',commit).split(b'\n\n',1)[0].splitlines()
+              return [x[7:].decode('ascii') for x in headers if x.startswith(b'parent ')]
+          def entries(commit):
+              output = {}
+              for item in git('ls-tree','-r','-z','--full-tree',commit).split(b'\0'):
+                  if not item:
+                      continue
+                  info,path = item.split(b'\t',1)
+                  mode,kind,oid = info.decode('ascii').split(' ')
+                  path = path.decode('ascii')
+                  require(mode == '100644' and kind == 'blob' and path not in output, 'file mode/type')
+                  output[path] = oid
+              return output
+          source_commit = 'f1d63e3144af25bbaec4287c11076ca347cb7e4d'
+          source_tree = 'b8cf51697615209c8fa5d9c1ea826e374bd19b05'
+          canonical_pin = '90df8162871f88fc000c6182ae7c8ddfbece59003a1d5abe8a5a132b886fdcce'
+          workflow = '.github/workflows/macos-acl-fixture-native.yml'
+          pins = {
+              'courtmon/__init__.py': '42048855b815483cd3d8889733a4cc30162d33b0',
+              'main.py': '97aae60df7c0db893924fa9b83bb81c22ce37687',
+              'courtmon/paths.py': '7f9f64a213a57408477e58dc259fe7a93903c152',
+              'courtmon/build_config.py': '3d104650e23ca4d796a9316c283dae5430fd6a8d',
+              'courtmon/product_scope.py': '272f32633bfd09334963aa7c19768a8979537439',
+              'courtmon/macos_profile_contract.py': '9c987d3b6b0882210343af3e0d8fb0919c968124',
+              'tests/test_macos_profile_contract.py': 'ab624f068a10a2c49fc74e90767f634e37ce1426',
+              'tests/test_macos_startup_plan.py': 'd1eb717158114d34c372a0990afb09b2146b21b0',
+              'tests/test_app_dir_selection.py': '386c3850c323d0c835d0dc18a02f04225cf85d70',
+              'courtmon/macos_storage_evidence.py': '19275e6be8c5bf2630a9fdceb9ae1f63d2636306',
+              'tests/macos_storage_probe.c': 'b941a77af24327f1c4a1120a0cee9fed66dc5209',
+              'tests/test_macos_storage_evidence.py': 'a4341de860c88e62366dbfa303e789bfa866ffa0',
+              'tests/macos_acl_evidence_probe.c': '65d8b969852a02047389d6d304ca8fab23962b4f',
+              'tests/test_macos_acl_evidence.py': '9b1ba67f0a08ebcca7ab003d645482d5f44869f6',
+          }
+          try:
+              require(sys.platform == 'darwin' and os.uname().machine == 'arm64', 'native Darwin ARM64 required')
+              require(sys.version_info[:3] == (3,12,10), 'cached Python version mismatch')
+              require(os.getuid() == os.geteuid() and os.getuid() != 0, 'non-root fixture required')
+              require(os.environ.get('RUNNER_ENVIRONMENT') == 'github-hosted', 'hosted only')
+              require(os.environ.get('GITHUB_EVENT_NAME') == 'push', 'push only')
+              require(os.environ.get('GITHUB_REPOSITORY') == 'alexandervdanchenko-ai/Court', 'exact repository')
+              expected_ref = 'refs/heads/review/macos-acl-fixture-20261231'
+              require(os.environ.get('GITHUB_REF') == expected_ref, 'exact branch')
+              require(len(source_commit) == 40 and all(c in '0123456789abcdef' for c in source_commit), 'source commit unpinned')
+              head = git('rev-parse','HEAD').decode('ascii').strip()
+              require(head == os.environ.get('GITHUB_SHA'), 'head mismatch')
+              with open(os.environ['GITHUB_EVENT_PATH'],encoding='utf-8') as event_file:
+                  event = json.load(event_file)
+              require(event.get('ref') == expected_ref and event.get('before') == source_commit and event.get('after') == head, 'push envelope mismatch')
+              require(all(event.get(k) is False for k in ('created','deleted','forced')), 'ordinary existing-branch push required')
+              require(parents(head) == [source_commit], 'unexpected head parent')
+              require(parents(source_commit) == ['edaac761ab9155cc6e4d33ee49d4e087703fe1dc'], 'unexpected source parent')
+              require(git('rev-parse',source_commit+'^{tree}').decode('ascii').strip() == source_tree, 'source root mismatch')
+              require(entries(source_commit) == pins and len(pins) == 14, 'source files mismatch')
+              found = entries(head)
+              require(set(found) == set(pins) | {workflow}, 'current tree mismatch')
+              require(git('diff-tree','--no-commit-id','--name-status','-r','-z',source_commit,head) == b'A\0'+workflow.encode('ascii')+b'\0', 'workflow-only commit required')
+              require(not git('status','--porcelain','--untracked-files=all') and not git('clean','-ndx'), 'unexpected working-tree files')
+              canonical = []
+              for path, oid in found.items():
+                  p = pathlib.Path(path)
+                  require(stat.S_ISREG(p.lstat().st_mode) and not any(q.is_symlink() for q in p.parents), 'regular path required')
+                  require(git('hash-object','--no-filters','--',path).decode('ascii').strip() == oid, 'worktree blob mismatch')
+                  if path in pins:
+                      require(oid == pins[path], 'source blob mismatch')
+                      data = p.read_bytes()
+                      require(data == git('cat-file','blob',oid), 'raw blob mismatch')
+                      canonical.append((path,f'100644 {len(data)} {hashlib.sha256(data).hexdigest()}  {path}\n'))
+              require(hashlib.sha256(''.join(line for _,line in sorted(canonical)).encode('ascii')).hexdigest() == canonical_pin, 'source raw-fileset mismatch')
+              # The workflow is independently reviewed before push, not self-pinned.
+              repo = pathlib.Path.cwd().resolve(strict=True)
+              runner_temp = pathlib.Path(os.environ['RUNNER_TEMP']).resolve(strict=True)
+              with tempfile.TemporaryDirectory(dir=runner_temp,prefix='cm-acl-stage6-native-') as tmp:
+                  os.environ.clear()
+                  os.environ.update({'PATH':'/usr/bin:/bin:/usr/sbin:/sbin','HOME':tmp,'TMPDIR':tmp,'LC_ALL':'C'})
+                  tempfile.tempdir = tmp
+                  sys.path.insert(0,str(repo))
+                  out = io.StringIO()
+                  with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                      suite = unittest.TestLoader().discover(str(repo/'tests'),pattern='test_macos_acl_evidence.py')
+                      require(suite.countTestCases() == 5, 'unexpected synthetic test count')
+                      result = unittest.TextTestRunner(stream=out,verbosity=0).run(suite)
+                  require(result.wasSuccessful() and result.testsRun == 5 and len(result.skipped) == 0, 'native synthetic tests failed or skipped')
+              print('PASS: exact 14 source files; native synthetic Stage6 5/5; all ACL evidence remains HOLD. NO APP ADMISSION OR RELEASE.')
+          except Exception:
+              raise SystemExit('HOLD: verification failed; private paths and raw diagnostics omitted') from None
+          PY
