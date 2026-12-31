@@ -29,36 +29,52 @@ clean() {
   cd "$scratch"
   approved_root="$RUNNER_TOOL_CACHE/Python/3.12.3/arm64"
   clean "$CM_APPROVED_PYTHON" -I -B - "$approved_root" "$CM_APPROVED_PYTHON" <<'PY'
-import os, pathlib, platform, sys
+import pathlib, platform, sys
 root=pathlib.Path(sys.argv[1])
 approved=pathlib.Path(sys.argv[2])
-assert sys.version_info[:3] == (3,12,3) and sys.platform=="darwin" and platform.machine()=="arm64"
-assert root.is_dir() and not root.is_symlink() and root.resolve(strict=True)==root
-assert approved.is_file()
-actual=pathlib.Path(sys.executable).resolve(strict=True)
-assert actual==approved.resolve(strict=True) and actual.is_relative_to(root)
+framework=pathlib.Path("/Library/Frameworks/Python.framework/Versions/3.12")
+assert sys.version_info[:3] == (3,12,3) and sys.platform=="darwin" and platform.machine()=="arm64", "exact CPython ARM64 required"
+assert root.is_dir() and not root.is_symlink() and root.resolve(strict=True)==root, "toolcache root invalid"
+assert framework.is_dir() and framework.resolve(strict=True)==framework, "official framework root invalid"
+# Official actions/python-versions 3.12.3 macOS pkg installer creates these
+# explicit toolcache links into the same fixed framework. The runner log
+# confirmed this installer, not an arbitrary external interpreter.
+for name in ("bin","include","share","lib"):
+    link=root/name
+    assert link.is_symlink() and link.readlink()==framework/name, "official toolcache link mismatch"
+    assert link.resolve(strict=True)==framework/name and (framework/name).is_dir(), "framework link target mismatch"
+expected=(framework/"bin/python3.12").resolve(strict=True)
+assert expected.is_file() and expected.is_relative_to(framework), "official executable target mismatch"
+assert approved.resolve(strict=True)==expected, "setup-python output does not resolve to official interpreter"
+assert pathlib.Path(sys.executable).resolve(strict=True)==expected, "running interpreter identity mismatch"
 base=pathlib.Path(sys.base_prefix).resolve(strict=True)
-assert base.is_relative_to(root) and pathlib.Path(sys.prefix).resolve(strict=True)==base
-assert pathlib.Path(sys.base_exec_prefix).resolve(strict=True).is_relative_to(root)
-print("APPROVED_PYTHON_REALPATH_VERIFIED")
+assert base in (framework,root) and pathlib.Path(sys.prefix).resolve(strict=True)==base, "base prefix not official"
+assert pathlib.Path(sys.base_exec_prefix).resolve(strict=True)==base, "base exec prefix mismatch"
+print("APPROVED_PYTHON_FRAMEWORK_LINKS_VERIFIED")
 PY
-  clean "$CM_APPROVED_PYTHON" -I -B -m venv "$scratch/venv"
+  clean "$CM_APPROVED_PYTHON" -I -B -m venv --symlinks "$scratch/venv"
   py="$scratch/venv/bin/python"
   clean "$py" -I -B - "$approved_root" "$CM_APPROVED_PYTHON" "$scratch/venv" <<'PY'
 import pathlib, platform, sys
 root=pathlib.Path(sys.argv[1])
+framework=pathlib.Path("/Library/Frameworks/Python.framework/Versions/3.12")
 approved=pathlib.Path(sys.argv[2]).resolve(strict=True)
 venv=pathlib.Path(sys.argv[3]).resolve(strict=True)
-assert sys.version_info[:3] == (3,12,3) and sys.platform=="darwin" and platform.machine()=="arm64"
-assert root.resolve(strict=True)==root and approved.is_relative_to(root)
-assert pathlib.Path(sys.prefix).resolve(strict=True)==venv
-assert pathlib.Path(sys.exec_prefix).resolve(strict=True)==venv
+assert sys.version_info[:3] == (3,12,3) and sys.platform=="darwin" and platform.machine()=="arm64", "exact venv CPython ARM64 required"
+assert root.resolve(strict=True)==root and framework.resolve(strict=True)==framework, "canonical toolcache/framework required"
+for name in ("bin","include","share","lib"):
+    link=root/name
+    assert link.is_symlink() and link.readlink()==framework/name and link.resolve(strict=True)==framework/name, "official link changed"
+expected=(framework/"bin/python3.12").resolve(strict=True)
+assert expected.is_relative_to(framework) and approved==expected, "approved interpreter changed"
+assert pathlib.Path(sys.prefix).resolve(strict=True)==venv, "venv prefix mismatch"
+assert pathlib.Path(sys.exec_prefix).resolve(strict=True)==venv, "venv exec prefix mismatch"
 base=pathlib.Path(sys.base_prefix).resolve(strict=True)
-assert base!=venv and base.is_relative_to(root)
-assert pathlib.Path(sys.base_exec_prefix).resolve(strict=True).is_relative_to(root)
-assert pathlib.Path(sys.executable).resolve(strict=True)==approved
-assert pathlib.Path(sys._base_executable).resolve(strict=True)==approved
-print("VENV_BASE_INTERPRETER_VERIFIED")
+assert base!=venv and base in (framework,root), "venv base prefix not official"
+assert pathlib.Path(sys.base_exec_prefix).resolve(strict=True)==base, "venv base exec prefix mismatch"
+assert pathlib.Path(sys.executable).resolve(strict=True)==expected, "venv executable identity mismatch"
+assert pathlib.Path(sys._base_executable).resolve(strict=True)==expected, "venv base executable identity mismatch"
+print("VENV_BASE_FRAMEWORK_INTERPRETER_VERIFIED")
 PY
   clean "$py" -I -B -m pip --isolated --disable-pip-version-check download --index-url https://pypi.org/simple \
     --only-binary=:all: --require-hashes --dest "$scratch/wheels" -r requirements-macos-smoke.txt

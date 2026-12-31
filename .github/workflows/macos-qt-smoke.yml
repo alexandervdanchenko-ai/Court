@@ -1,6 +1,6 @@
 # Private proposal. Replace SOURCE_COMMIT marker after independently verifying
 # the exact source-only commit/tree. Independent final tree check before ref.
-name: macOS synthetic Qt packaging smoke
+name: macOS synthetic Qt packaging smoke R4
 'on':
   push:
     branches: ['review/macos-qt-smoke-20261231']
@@ -18,19 +18,20 @@ jobs:
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 4
           submodules: false
           lfs: false
       - name: Exact source and workflow-only addition
         env:
           CM_SOURCE_COMMIT: '867d30247ff49666ff4d9224e0f0527b926d0563'
+          CM_PREVIOUS_HEAD: 'a822e5ba1049882cfc7e9e474061b0d30569b1b3'
         shell: bash
         run: |
           set -euo pipefail
           /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin GITHUB_REF="$GITHUB_REF" \
             GITHUB_SHA="$GITHUB_SHA" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" \
             GITHUB_EVENT_PATH="$GITHUB_EVENT_PATH" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
-            CM_SOURCE_COMMIT="$CM_SOURCE_COMMIT" /usr/bin/python3 -I -B - <<'PY'
+            CM_SOURCE_COMMIT="$CM_SOURCE_COMMIT" CM_PREVIOUS_HEAD="$CM_PREVIOUS_HEAD" /usr/bin/python3 -I -B - <<'PY'
           import json, os, pathlib, re, subprocess, sys
           def git(*args):
               return subprocess.check_output(["/usr/bin/git",*args])
@@ -57,13 +58,14 @@ jobs:
           assert os.environ["GITHUB_REF"]=="refs/heads/review/macos-qt-smoke-20261231"
           source=os.environ["CM_SOURCE_COMMIT"]
           head=os.environ["GITHUB_SHA"]
+          previous=os.environ["CM_PREVIOUS_HEAD"]
           root="edaac761ab9155cc6e4d33ee49d4e087703fe1dc"
           assert re.fullmatch(r"[a-f0-9]{40}",source) and re.fullmatch(r"[a-f0-9]{40}",head)
           event=json.loads(pathlib.Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-          assert event["before"]==source and event["after"]==head and event["ref"]==os.environ["GITHUB_REF"]
+          assert event["before"]==previous and event["after"]==head and event["ref"]==os.environ["GITHUB_REF"]
           assert event.get("created") is False and event.get("deleted") is False and event.get("forced") is False
           assert one("rev-parse","HEAD")==head
-          assert parents(head)==[source] and parents(source)==[root] and parents(root)==[]
+          assert parents(head)==[previous] and parents(previous)==[source] and parents(source)==[root] and parents(root)==[]
           assert one("rev-parse",root+"^{tree}")=="7c1be4ca49ffc3511f6ab436260fc399a5c1cc66"
           pins={
               "tests/macos_qt_smoke/qt_packaging_smoke.py":"c13098325bce79efa4e590fe528f95ac1373dddb",
@@ -72,15 +74,22 @@ jobs:
           }
           workflow=".github/workflows/macos-qt-smoke.yml"
           assert files(source)==pins
+          assert one("rev-parse",source+"^{tree}")=="aac542318e9633fb04a9052feaf7941a890a9ef8"
+          assert one("rev-parse",previous+"^{tree}")=="fb10e5cb45d123e944ed65e420a4b0e87af5aed8"
+          assert files(previous)==pins|{workflow:"b1d62f9f125db74188d63ada8d438384dc1c9228"}
+          script="tests/macos_qt_smoke/build-smoke.sh"
+          final_pins=pins|{script:"4e88a13c1861868f675c2297eca4e1c01dca4828"}
           actual=files(head)
           assert set(actual)==set(pins)|{workflow}
-          assert all(actual[p]==oid for p,oid in pins.items())
-          assert git("diff-tree","--no-commit-id","--name-status","-z","--no-renames","-r",source,head)==b"A\0"+workflow.encode()+b"\0"
+          assert all(actual[p]==oid for p,oid in final_pins.items())
+          delta=git("diff-tree","--no-commit-id","--name-status","-z","--no-renames","-r",previous,head).split(b"\0")
+          assert delta[-1]==b"" and len(delta)==5
+          assert set(zip(delta[0:-1:2],delta[1:-1:2]))=={(b"M",workflow.encode()),(b"M",script.encode())}
           for path,oid in actual.items():
               p=pathlib.Path(path)
               assert p.is_file() and not p.is_symlink()
               assert one("hash-object","--no-filters",path)==oid
-          print("Exact three-file synthetic source and one workflow verified")
+          print("Exact R3 parent and R4 two-file correction verified")
           PY
       - name: Set up exact official Python
         id: py
