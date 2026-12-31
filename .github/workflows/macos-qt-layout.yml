@@ -1,0 +1,127 @@
+# Private proposal: replace SOURCE_COMMIT only after root independently verifies
+# exact clean source-only tree and public R7 native synthetic smoke success.
+name: macOS synthetic Qt bundle layout and verified launch
+'on':
+  push:
+    branches: ['review/macos-qt-layout-20261231']
+    paths: ['.github/workflows/macos-qt-layout.yml']
+permissions:
+  contents: read
+jobs:
+  layout:
+    if: github.repository == 'alexandervdanchenko-ai/Court' && github.event_name == 'push' && github.ref == 'refs/heads/review/macos-qt-layout-20261231' && github.event.created == false && github.event.deleted == false && github.event.forced == false
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - name: Checkout exact event
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 3
+          submodules: false
+          lfs: false
+      - name: Verify source-only parent and exact fixture files
+        env:
+          CM_SOURCE_COMMIT: '9ff5b763405dc9248fa8088f042e1360ec02b88f'
+        shell: bash
+        run: |
+          set -euo pipefail
+          /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin GITHUB_REF="$GITHUB_REF" \
+            GITHUB_SHA="$GITHUB_SHA" GITHUB_REPOSITORY="$GITHUB_REPOSITORY" \
+            GITHUB_EVENT_PATH="$GITHUB_EVENT_PATH" RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            CM_SOURCE_COMMIT="$CM_SOURCE_COMMIT" /usr/bin/python3 -I -B - <<'PY'
+          import json, os, pathlib, re, subprocess, sys
+          def git(*args):
+              return subprocess.check_output(["/usr/bin/git",*args])
+          def one(*args):
+              return git(*args).decode("ascii").strip()
+          def parents(commit):
+              data=git("cat-file","-p",commit).split(b"\n\n",1)[0].splitlines()
+              return [row.split()[1].decode("ascii") for row in data if row.startswith(b"parent ")]
+          def files(commit):
+              result={}
+              for item in git("ls-tree","-r","-z","--full-tree",commit).split(b"\0"):
+                  if not item:
+                      continue
+                  meta,path=item.split(b"\t",1)
+                  mode,kind,oid=meta.decode("ascii").split()
+                  path=path.decode("utf-8")
+                  assert mode=="100644" and kind=="blob" and path not in result
+                  assert re.fullmatch(r"[a-f0-9]{40}",oid)
+                  result[path]=oid
+              return result
+          assert sys.platform=="darwin" and os.uname().machine=="arm64"
+          assert os.environ["RUNNER_ENVIRONMENT"]=="github-hosted"
+          assert os.environ["GITHUB_REPOSITORY"]=="alexandervdanchenko-ai/Court"
+          assert os.environ["GITHUB_REF"]=="refs/heads/review/macos-qt-layout-20261231"
+          source=os.environ["CM_SOURCE_COMMIT"]
+          head=os.environ["GITHUB_SHA"]
+          root="edaac761ab9155cc6e4d33ee49d4e087703fe1dc"
+          assert re.fullmatch(r"[a-f0-9]{40}",source) and re.fullmatch(r"[a-f0-9]{40}",head)
+          event=json.loads(pathlib.Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+          assert event["before"]==source and event["after"]==head and event["ref"]==os.environ["GITHUB_REF"]
+          assert event.get("created") is False and event.get("deleted") is False and event.get("forced") is False
+          assert one("rev-parse","HEAD")==head
+          assert parents(head)==[source] and parents(source)==[root] and parents(root)==[]
+          assert one("rev-parse",root+"^{tree}")=="7c1be4ca49ffc3511f6ab436260fc399a5c1cc66"
+          assert one("rev-parse",source+"^{tree}")=="0fe83522a66833fe01c8e00f8c79010c8fabfb51"
+          # External prerequisite verified before this workflow is committed:
+          # R7 synthetic smoke run 52899605180, head 69589b2c3d6cd76223e5c1232d8eb654605ffa1f, success.
+          pins={
+              "courtmon/macos_bundle_layout.py":"b24d0e494077516d6174ddeb08b2493a5e502e2f",
+              "tests/macos_qt_smoke/build-smoke.sh":"12b12b66682739fade749355fef1847cc44d7242",
+              "tests/macos_qt_smoke/qt-layout-smoke.spec":"b48b0e7d2bc5792e3d7e4c5a35eb28bc1a89d078",
+              "tests/macos_qt_smoke/qt_fixture_layout.py":"562b86e2869b8c0af656be720535a864b949c83b",
+              "tests/macos_qt_smoke/qt_packaging_smoke.py":"f614442764d2b4a408a58bbaf1186b0bb99f630b",
+              "tests/macos_qt_smoke/requirements-macos-smoke.txt":"30c54bddc55750d6a4efe960492787a401baad7b",
+              "tests/test_macos_bundle_layout.py":"e55fbbf62eadb868b56e43af1abe98a987b10d78",
+              "tests/test_macos_qt_fixture_layout.py":"c4e8bac962649e992a1185809ccd59baf9136da1",
+          }
+          workflow=".github/workflows/macos-qt-layout.yml"
+          assert files(source)==pins
+          actual=files(head)
+          assert set(actual)==set(pins)|{workflow}
+          assert all(actual[p]==oid for p,oid in pins.items())
+          delta=git("diff-tree","--no-commit-id","--name-status","-z","--no-renames","-r",source,head).split(b"\0")
+          assert delta==[b"A",workflow.encode(),b""]
+          for path,oid in actual.items():
+              p=pathlib.Path(path)
+              assert p.is_file() and not p.is_symlink()
+              assert one("hash-object","--no-filters",path)==oid
+          print("Exact eight fixture source files, workflow-only addition verified")
+          PY
+      - name: Isolated 35 synthetic layout tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          scratch="$(/usr/bin/mktemp -d "$RUNNER_TEMP/cm-layout-tests-XXXXXX")"
+          trap '/bin/rm -rf -- "$scratch"' EXIT
+          /bin/mkdir -m 700 "$scratch/home" "$scratch/tmp"
+          /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$scratch/home" TMPDIR="$scratch/tmp" \
+            LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 /usr/bin/python3 -I -B - <<'PY'
+          import pathlib, sys, unittest
+          sys.path.insert(0,str(pathlib.Path.cwd()))
+          suite=unittest.defaultTestLoader.discover("tests",pattern="test_macos_*.py")
+          result=unittest.TextTestRunner(verbosity=1).run(suite)
+          assert result.testsRun==35 and result.wasSuccessful()
+          PY
+      - name: Set up exact official Python
+        id: py
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12.3'
+          architecture: arm64
+          check-latest: false
+          update-environment: false
+          token: ''
+      - name: Synthetic native Qt bundle build and smoke only
+        env:
+          CM_APPROVED_PYTHON: ${{ steps.py.outputs.python-path }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin RUNNER_ENVIRONMENT="$RUNNER_ENVIRONMENT" \
+            RUNNER_TEMP="$RUNNER_TEMP" RUNNER_TOOL_CACHE="$RUNNER_TOOL_CACHE" CM_APPROVED_PYTHON="$CM_APPROVED_PYTHON" \
+            /bin/bash --noprofile --norc tests/macos_qt_smoke/build-smoke.sh
