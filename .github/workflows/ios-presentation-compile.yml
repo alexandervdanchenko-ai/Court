@@ -1,4 +1,5 @@
-# Compile-only verification of the exact reviewed iOS presentation source.
+# Corrective compile-only verification: XcodeGen 2.49.1 requires USER on generation.
+# A fixed synthetic username is supplied only to the clean generator process.
 # No publish, artifact upload, signing, production origin, tests or secrets.
 name: iOS presentation compile only
 'on':
@@ -13,6 +14,8 @@ concurrency:
   group: courtmonitor-ios-presentation-compile
   cancel-in-progress: false
 env:
+  INITIAL_WORKFLOW_COMMIT: '3b52b7093888d94c67875f2059752384615b1742'
+  INITIAL_WORKFLOW_BLOB: 'ecad0b1d273edc7cf236deb4ed7438f3fbfc7c44'
   SOURCE_COMMIT: 'bca014f9418d5d1a751bcac36320b782402353af'
   SOURCE_TREE: '72244543cc37d021abaf516c76d30e5408516a9f'
   IOS_TREE: '91f38368af680b04555c85008928e03cd3312a32'
@@ -36,7 +39,7 @@ jobs:
           event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
           head = os.environ["GITHUB_SHA"]
           assert re.fullmatch(r"[a-f0-9]{40}", head)
-          assert event.get("before") == os.environ["SOURCE_COMMIT"]
+          assert event.get("before") == os.environ["INITIAL_WORKFLOW_COMMIT"]
           assert event.get("after") == head
           assert event.get("ref") == "refs/heads/review/ios-presentation-compile-20261231"
           assert event.get("forced") is False
@@ -50,7 +53,7 @@ jobs:
           ref: ${{ github.sha }}
           path: source-only
           persist-credentials: false
-          fetch-depth: 3
+          fetch-depth: 4
           submodules: false
           lfs: false
           show-progress: false
@@ -81,22 +84,27 @@ jobs:
                   assert path not in files
                   files[path] = oid
               return files
-          head, source, root = (os.environ[k] for k in ("GITHUB_SHA", "SOURCE_COMMIT", "ROOT_PARENT"))
+          head, initial, source, root = (os.environ[k] for k in ("GITHUB_SHA", "INITIAL_WORKFLOW_COMMIT", "SOURCE_COMMIT", "ROOT_PARENT"))
           workflow = b".github/workflows/ios-presentation-compile.yml"
           assert one("rev-parse", "HEAD") == head
-          assert parents(head) == [source]
+          assert parents(head) == [initial]
+          assert parents(initial) == [source]
           assert parents(source) == [root]
           assert parents(root) == []
           assert one("rev-parse", source + "^{tree}") == os.environ["SOURCE_TREE"]
           assert one("rev-parse", source + ":ios") == os.environ["IOS_TREE"]
+          assert one("rev-parse", initial + ":ios") == os.environ["IOS_TREE"]
           assert one("rev-parse", head + ":ios") == os.environ["IOS_TREE"]
           assert one("rev-parse", root + "^{tree}") == os.environ["ROOT_TREE"]
-          delta = git("diff-tree", "--no-commit-id", "--name-status", "-z", "--no-renames", "-r", source, head)
-          assert delta == b"A\0" + workflow + b"\0"
-          source_files, head_files = tree_files(source), tree_files(head)
+          assert one("rev-parse", initial + ":" + workflow.decode("ascii")) == os.environ["INITIAL_WORKFLOW_BLOB"]
+          delta_initial = git("diff-tree", "--no-commit-id", "--name-status", "-z", "--no-renames", "-r", source, initial)
+          delta_corrected = git("diff-tree", "--no-commit-id", "--name-status", "-z", "--no-renames", "-r", initial, head)
+          assert delta_initial == b"A\0" + workflow + b"\0"
+          assert delta_corrected == b"M\0" + workflow + b"\0"
+          source_files, initial_files, head_files = tree_files(source), tree_files(initial), tree_files(head)
           assert len(source_files) == 22 and all(p.startswith(b"ios/") for p in source_files)
-          assert set(head_files) == set(source_files) | {workflow}
-          assert all(head_files[p] == oid for p, oid in source_files.items())
+          assert set(initial_files) == set(head_files) == set(source_files) | {workflow}
+          assert all(initial_files[p] == head_files[p] == oid for p, oid in source_files.items())
           rows = []
           total = 0
           for path, oid in sorted(source_files.items()):
@@ -107,7 +115,7 @@ jobs:
           canonical = b"".join(rows)
           assert total == 254838 and len(canonical) == 2754
           assert hashlib.sha256(canonical).hexdigest() == os.environ["FILESET_SHA256"]
-          print("Exact chain, workflow-only addition and 22-file source closure verified")
+          print("Exact chain, workflow-only addition/correction and 22-file source closure verified")
           PY
           mkdir "$RUNNER_TEMP/ios-compile-root"
           git archive --format=tar "$SOURCE_COMMIT" ios | tar -xf - -C "$RUNNER_TEMP/ios-compile-root"
@@ -177,7 +185,7 @@ jobs:
               LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 "$@"
           }
           cd "$RUNNER_TEMP/ios-compile-root/ios"
-          if ! native "$RUNNER_TEMP/pinned-xcodegen/xcodegen/bin/xcodegen" generate --spec project.yml > "$RUNNER_TEMP/ios-xcodegen.log" 2>&1; then
+          if ! native /usr/bin/env USER=ci-synthetic "$RUNNER_TEMP/pinned-xcodegen/xcodegen/bin/xcodegen" generate --spec project.yml > "$RUNNER_TEMP/ios-xcodegen.log" 2>&1; then
             echo "Xcode project generation failed (raw log not published)"
             exit 1
           fi
