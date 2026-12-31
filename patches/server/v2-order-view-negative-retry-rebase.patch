@@ -1,0 +1,10 @@
+--- a/server/admincenter/personal_checkout.py
++++ b/server/admincenter/personal_checkout.py
+@@ -193,6 +193,7 @@
+                 "refunded_amount": order["refunded_amount"]}
+         from .versioned_tariff import snapshot as tariff_snapshot
+         if (order["save_method"] or order["method_fingerprint"] or order["mode"] != "manual"
++                or order["provider"] != "yookassa"
+                 or tariff_snapshot(service.st.conn,order["order_id"]) is not None):
+             result["retry_available"] = False
+         # A negative-only signal: absence is not an authorization or availability

@@ -302,6 +302,11 @@
       "path": "patches/ios/visual-case-row-whitespace.patch",
       "bytes": 1769,
       "sha256": "5ae7f100babfca26cf216fcb502250a0de777a2f7b4cf2e8347d51212ad04314"
+    },
+    {
+      "path": "patches/server/v2-order-view-negative-retry-rebase.patch",
+      "bytes": 602,
+      "sha256": "98cc4871d3070a31cc72a808f347d99393a53ef8dd0cbf2e4333a5116ec7934b"
     }
   ],
   "checks": {
@@ -391,7 +396,8 @@
       "ios_visual_case_row_whitespace": "Display-only outer whitespace normalization in three visual fields to match existing spoken summary. Four independent static synthetic cases, no Swift/native paired render claim. Previous exact copy-only native simulator run 52950763571 passed 1/1 no skips, scope unconfigured only; new whitespace source separate.",
       "windows_ics_qsavefile_native_distinct": "Actual GitHub Actions 52955485149: distinct Direct32/Replace5 isolated native synthetic local QSaveFile contract passed 5/5. Prior dual32 52952561295 remains HOLD; separate native diagnostic 52953956602 established direct DELETE access sharing violation32 and supplementary replace denial5, not a second sharing32. No actual product or user files, remote filesystem/durability acceptance.",
       "ios_visual_source_native_repeat": "Actual GitHub Actions 52954062363: latest 22-file visual whitespace source compiled and unchanged offline unconfigured smoke passed 1/1 no skips, two list copy checks, three tabs/relaunch. Paired rows not exercised; no actual phone, signing, production or release.",
-      "android_manifest_consumer_dry_run": "Actual standalone JAR 52953961650 accepted exact JAR and four entry hashes; graph-only run52954986736 exact baseline26/48/470/8 plus separate six-task review target with seven edges, registered471 and sole producer processReleaseMainManifest. No task actions/manifest content/selected AAR or APK, release not accepted."
+      "android_manifest_consumer_dry_run": "Actual standalone JAR 52953961650 accepted exact JAR and four entry hashes; graph-only run52954986736 exact baseline26/48/470/8 plus separate six-task review target with seven edges, registered471 and sole producer processReleaseMainManifest. No task actions/manifest content/selected AAR or APK, release not accepted.",
+      "v2_order_view_negative_retry_rebase": "Exact historical shared checkout source-only display predicate; 768 independent synthetic view pairs. YooKassa view unchanged, historical other-provider retry/creation retry negative only. Actual merged server source, payment, checkout/reconciliation/desktop POST and deployment not accepted."
     }
   }
 }
