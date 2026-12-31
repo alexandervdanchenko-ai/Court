@@ -1,0 +1,954 @@
+name: Android actual unsigned release APK identity proof only
+
+'on':
+  push:
+    branches:
+      - 'review/android-actual-unsigned-release-apk-20261231'
+
+permissions:
+  contents: read
+
+jobs:
+  actual-unsigned-release-apk:
+    if: >-
+      github.event_name == 'push' &&
+      github.repository == 'alexandervdanchenko-ai/Court' &&
+      github.ref == 'refs/heads/review/android-actual-unsigned-release-apk-20261231' &&
+      github.event.created == false &&
+      github.event.deleted == false &&
+      github.event.forced == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      SOURCE_COMMIT: 'ee3a4af94a23f4dcd0ff31222a397c36a095e640'
+    steps:
+      - name: Checkout the event commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 4
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify the reviewed source snapshot
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import hashlib, json, os, re, subprocess, sys
+          from pathlib import Path
+
+          def require(value):
+              if not value:
+                  raise ValueError('gate')
+
+          def git(*args):
+              return subprocess.check_output(['git', *args], stderr=subprocess.DEVNULL)
+
+          def verify():
+              safe_root = 'edaac761ab9155cc6e4d33ee49d4e087703fe1dc'
+              source = os.environ['SOURCE_COMMIT']
+              old_source = '435f2cb61d75e440612c1a5d35dbe82f18e80d6c'
+              old_tree = '75d5f7fa1783c872085e0a6baec85141989c1612'
+              old_android = '0ecad1b9009b9079ac6169f0629dacd930e827e1'
+              source_tree = '859f6ad308042f41bb0aa4549b0195832ef469d0'
+              android_tree = 'daa15a0f8bb987f4d232d67640e8e122e72c7c8c'
+              fileset = 'f75027054b75835e5d2668a9521505294d3f774a92397347b8890c8c63a6559a'
+              workflow = '.github/workflows/android-actual-unsigned-release-apk.yml'
+              require(re.fullmatch(r'[0-9a-f]{40}', source))
+              require(os.environ['GITHUB_EVENT_NAME'] == 'push')
+              require(os.environ['GITHUB_REF'] == 'refs/heads/review/android-actual-unsigned-release-apk-20261231')
+              require(os.environ['GITHUB_REPOSITORY'] == 'alexandervdanchenko-ai/Court')
+              event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_bytes())
+              require(event['created'] is False and event['deleted'] is False and event['forced'] is False)
+              require(event['ref'] == os.environ['GITHUB_REF'])
+              require(event['before'] == source and event['after'] == os.environ['GITHUB_SHA'])
+              require(git('rev-parse', 'HEAD').decode().strip() == os.environ['GITHUB_SHA'])
+              require(git('show', '-s', '--format=%P', 'HEAD').decode().strip() == source)
+              require(git('show', '-s', '--format=%P', source).decode().strip() == old_source)
+              require(git('show', '-s', '--format=%P', old_source).decode().strip() == safe_root)
+              require(git('show', '-s', '--format=%P', safe_root).decode().strip() == '')
+              require(git('rev-parse', safe_root + '^{tree}').decode().strip() == '7c1be4ca49ffc3511f6ab436260fc399a5c1cc66')
+              require(git('rev-parse', old_source + '^{tree}').decode().strip() == old_tree)
+              require(git('rev-parse', old_source + ':android').decode().strip() == old_android)
+              require(git('rev-parse', source + '^{tree}').decode().strip() == source_tree)
+              require(git('rev-parse', 'HEAD:android').decode().strip() == android_tree)
+              activity = 'android/app/src/main/java/ru/danchenko/courtmonitor/CommercialReaderActivity.kt'
+              core = 'android/core/src/main/kotlin/ru/danchenko/courtmonitor/core/CommercialPublicAgenda.kt'
+              test = 'android/core/src/test/kotlin/ru/danchenko/courtmonitor/core/CommercialHearingLabelTest.kt'
+              changed = git('diff-tree', '--no-commit-id', '--name-status', '--no-renames', '-r', '-z', old_source, source)
+              require(changed == b'M\0' + activity.encode('ascii') + b'\0M\0' + core.encode('ascii') + b'\0A\0' + test.encode('ascii') + b'\0')
+              require(git('rev-parse', old_source + ':' + activity).decode().strip() == '9a38a2cba55d3b8629483c813a42156bf13b5a7f')
+              require(git('rev-parse', source + ':' + activity).decode().strip() == 'f1bffa311c159f12f6fbb10fa3fdbfe9b49532a5')
+              require(git('rev-parse', old_source + ':' + core).decode().strip() == 'd8028624525dc0c28da81be471eac5072fb970ec')
+              require(git('rev-parse', source + ':' + core).decode().strip() == 'cb8050a0f4817a632f8e4f7368281ea7b5d06615')
+              require(git('rev-parse', source + ':' + test).decode().strip() == 'c664a9421b507fa78177332188b567ef45d9bbd5')
+              expected_change = b'A\0' + workflow.encode('ascii') + b'\0'
+              require(git('diff-tree', '--no-commit-id', '--name-status', '--no-renames', '-r', '-z', source, 'HEAD') == expected_change)
+              require(not git('status', '--porcelain', '--untracked-files=all'))
+              require(not git('clean', '-ndx'))  # preview only, includes ignored leftovers
+              rows = {}
+              workflow_seen = False
+              for record in git('ls-tree', '-r', '-z', '--full-tree', 'HEAD').split(b'\0'):
+                  if not record:
+                      continue
+                  meta, raw_path = record.split(b'\t', 1)
+                  mode, kind, oid = meta.decode('ascii').split(' ')
+                  path = raw_path.decode('utf-8', 'strict')
+                  require(re.fullmatch(r'[A-Za-z0-9._/-]+', path))
+                  require(all(p not in ('', '.', '..', '.git') for p in path.split('/')))
+                  require(kind == 'blob' and mode in ('100644', '100755'))
+                  require(re.fullmatch(r'[0-9a-f]{40}', oid))
+                  file = Path(path)
+                  require(file.is_file() and not file.is_symlink())
+                  raw = file.read_bytes()
+                  require(len(raw) == int(git('cat-file', '-s', oid)))
+                  require(raw == git('cat-file', 'blob', oid))
+                  require(git('hash-object', '--no-filters', '--', path).decode().strip() == oid)
+                  if path == workflow:
+                      require(not workflow_seen and mode == '100644')
+                      workflow_seen = True
+                  else:
+                      require(path.startswith('android/') and path not in rows)
+                      rows[path] = f'{mode} {len(raw)} {hashlib.sha256(raw).hexdigest()}  {path}\n'
+              require(workflow_seen and len(rows) == 91)
+              canonical = ''.join(rows[p] for p in sorted(rows)).encode('utf-8')
+              require(hashlib.sha256(canonical).hexdigest() == fileset)
+
+          try:
+              verify()
+          except Exception:
+              print('Source provenance gate failed.', file=sys.stderr)
+              sys.exit(1)
+          print('Reviewed source provenance gate passed.')
+          PY
+
+      - name: Verify the installed toolchain and Gradle wrapper
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -x "${JAVA_HOME_17_X64:?}/bin/java"
+          "${JAVA_HOME_17_X64}/bin/java" -version 2>&1 | grep -Eq '(openjdk|java) version "17\.'
+          test -x "${JAVA_HOME_17_X64}/bin/javac"
+          test "${ANDROID_HOME:?}" = '/usr/local/lib/android/sdk'
+          test "${ANDROID_SDK_ROOT:?}" = "$ANDROID_HOME"
+          test -r "$ANDROID_HOME/platforms/android-36/android.jar"
+          test -x "$ANDROID_HOME/build-tools/36.0.0/aapt2"
+          test -x "$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          test -x "$ANDROID_HOME/cmdline-tools/latest/bin/apkanalyzer"
+          printf '%s  %s\n' '81a82aaea5abcc8ff68b3dfcb58b3c3c429378efd98e7433460610fecd7ae45f' 'android/gradle/wrapper/gradle-wrapper.jar' | sha256sum --check --status
+          grep -Fqx 'distributionUrl=https\://services.gradle.org/distributions/gradle-8.13-bin.zip' android/gradle/wrapper/gradle-wrapper.properties
+          grep -Fqx 'distributionSha256Sum=20f1b1176237254a6fc204d8434196fa11a4cfb387567519c61556e8710aed78' android/gradle/wrapper/gradle-wrapper.properties
+          printf '%s\n' 'Pinned toolchain and wrapper checks passed.'
+
+      - name: Build sole exact unsigned release APK and verify identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          if ! scratch="$(mktemp -d "${RUNNER_TEMP:?}/courtmonitor-assembly-graph.XXXXXX" 2>/dev/null)"; then
+              echo HOLD_ASSEMBLY_GRAPH_SOURCE
+              exit 1
+          fi
+          trap 'rm -rf -- "$scratch" 2>/dev/null || true' EXIT
+          if ! mkdir -p "$scratch/source" "$scratch/home" "$scratch/gradle" 2>/dev/null ||
+             ! git archive --format=tar "$SOURCE_COMMIT" 2>/dev/null | /usr/bin/tar -xf - -C "$scratch/source" 2>/dev/null; then
+              echo HOLD_ASSEMBLY_GRAPH_SOURCE
+              exit 1
+          fi
+          verify_snapshot() {
+              python3 -I - "$scratch/source" "$SOURCE_COMMIT" "$1" <<'PY'
+          import hashlib, pathlib, re, subprocess, sys
+          try:
+              root=pathlib.Path(sys.argv[1]).resolve(strict=True)
+              commit=sys.argv[2]
+              phase=sys.argv[3]
+              assert commit=='ee3a4af94a23f4dcd0ff31222a397c36a095e640' and phase in ('before','after')
+              raw=subprocess.check_output(['git','ls-tree','-r','-z','--full-tree',commit],stderr=subprocess.DEVNULL)
+              rows={}
+              for record in raw.split(b'\0'):
+                  if not record: continue
+                  meta,p=record.split(b'\t',1)
+                  mode,kind,oid=meta.decode('ascii').split(' ')
+                  name=p.decode('ascii')
+                  assert name.startswith('android/') and re.fullmatch(r'[A-Za-z0-9._/-]+',name)
+                  assert all(x not in ('','.','..','.git') for x in name.split('/'))
+                  assert kind=='blob' and mode=='100644' and name not in rows
+                  f=root/name
+                  assert f.is_file() and not f.is_symlink() and f.resolve()==f.absolute()
+                  b=f.read_bytes()
+                  assert b==subprocess.check_output(['git','cat-file','blob',oid],stderr=subprocess.DEVNULL)
+                  rows[name]=f'{mode} {len(b)} {hashlib.sha256(b).hexdigest()}  {name}\n'
+              assert len(rows)==91 and hashlib.sha256(''.join(rows[k] for k in sorted(rows)).encode()).hexdigest()=='f75027054b75835e5d2668a9521505294d3f774a92397347b8890c8c63a6559a'
+              if phase=='before':
+                  assert {str(f.relative_to(root)) for f in root.rglob('*') if f.is_file()}==set(rows)
+                  assert not (root/'android/app/build').exists() and not (root/'android/core/build').exists()
+              else:
+                  import os
+                  pruned={'android/.gradle','android/.kotlin','android/app/build','android/core/build'}
+                  seen=set();count=0
+                  for current,dirs,files in os.walk(root,followlinks=False):
+                      d=pathlib.Path(current);count+=len(dirs)+len(files)
+                      assert count<=2048 and len(d.relative_to(root).parts)<=32
+                      for n in list(dirs):
+                          f=d/n;assert not f.is_symlink();rel=f.relative_to(root).as_posix()
+                          if rel in pruned:dirs.remove(n)
+                          if rel=='android/build':
+                              dirs.remove(n)
+                              for child,subdirs,subfiles in os.walk(f,followlinks=False):
+                                  c=pathlib.Path(child);count+=len(subdirs)+len(subfiles)
+                                  assert count<=2048 and len(c.relative_to(f).parts)<=16 and not subfiles and all(not (c/x).is_symlink() for x in subdirs)
+                      for n in files:
+                          f=d/n;rel=f.relative_to(root).as_posix();assert rel in rows and not f.is_symlink() and rel not in seen;seen.add(rel)
+                  assert seen==set(rows)
+              # No VCS ancestry for the standard VCS metadata task; no repository/user data inspection.
+              for parent in (root,*root.parents):
+                  dotgit=parent/'.git';assert not dotgit.exists() and not dotgit.is_symlink()
+              for p in ('tests/fixtures/mobile_relay','ios/CourtCore/Tests/CourtCoreTests/Fixtures','android/app/src/androidTest/assets/test_tls','tests/fixtures/signed_access'):
+                  # Never fabricate fixture dirs; any real tracked files remain as admitted source.
+                  assert not (root/p).exists()
+          except Exception:
+              print('HOLD_ASSEMBLY_GRAPH_SOURCE',file=sys.stderr)
+              sys.exit(1)
+          PY
+          }
+          verify_snapshot before
+          cat > "$scratch/graph-only.gradle" <<'GROOVY'
+          import org.gradle.api.GradleException
+          import org.gradle.api.Action
+          import org.gradle.api.artifacts.ProjectDependency
+          import org.gradle.api.artifacts.ExternalModuleDependency
+          import org.gradle.api.artifacts.FileCollectionDependency
+          import org.gradle.util.GradleVersion
+          import groovy.json.JsonOutput
+          import java.security.MessageDigest
+          import java.nio.file.Files
+          import java.nio.file.LinkOption
+          import java.nio.file.StandardOpenOption
+          import java.nio.charset.StandardCharsets
+
+          def fixedTarget=':app:assembleRelease'
+          def scope=new File(System.getenv('ASSEMBLY_SCOPE')).canonicalFile
+          def receipt=new File(scope,'graph-only.json')
+          def graphApproved=false
+          def admittedPaths=[] as Set
+          def arrived=[] as Set
+          def completed=[] as Set
+          def runtimeProven=false
+          def classReceipt=new File(scope,'compile-ok')
+          def allActionsReceipt=new File(scope,'assembly-actions-ok')
+          def runtimeReceipt=new File(scope,'runtime-coordinates.json')
+          def signingConfigAbsent={ -> gradle.rootProject.project(':app').extensions.getByName('android').buildTypes.getByName('release').signingConfig==null }
+          def appBuild=new File(scope,'source/android/app/build').absoluteFile.toPath()
+          def coreBuild=new File(scope,'source/android/core/build').absoluteFile.toPath()
+          def apkDir=appBuild.resolve('outputs/apk/release')
+          def apk=apkDir.resolve('app-release-unsigned.apk')
+          def safePath={ path -> path instanceof String && path==~ /:(app|core):[A-Za-z][A-Za-z0-9]{0,80}/ }
+          def safeClass={ name -> name instanceof String && name.length()<=240 && name==~ /(?:com[.]android[.]build[.]gradle|org[.]gradle|org[.]jetbrains[.]kotlin[.]gradle)(?:[.][A-Za-z_$][A-Za-z0-9_$]{0,100})+/ }
+          def guard={ ok -> if (!ok) throw new GradleException('HOLD_ASSEMBLY_GRAPH_METADATA') }
+          def hash={ String value -> MessageDigest.getInstance('SHA-256').digest(value.getBytes(StandardCharsets.US_ASCII)).encodeHex().toString() }
+          def inventory={ List<String> rows ->
+              guard(rows.size()<=3000 && rows.toSet().size()==rows.size())
+              [count:rows.size(),sha256:hash(rows.sort().join('\n')+(rows.isEmpty()?'':'\n'))]
+          }
+          def compileConfigurations=[]
+          def runtimeConfigurations=[]
+          gradle.beforeProject { project ->
+              if (project.path==':app') {
+                  project.pluginManager.withPlugin('com.android.application') {
+                      def components=project.extensions.getByName('androidComponents')
+                      guard(components.pluginVersion.version=='8.13.2')
+                      components.onVariants(components.selector().withName('release'), { variant ->
+                          guard(variant.name=='release' && variant.buildType=='release')
+                          compileConfigurations.add(variant.compileConfiguration)
+                          runtimeConfigurations.add(variant.runtimeConfiguration)
+                          guard(compileConfigurations.size()==1 && runtimeConfigurations.size()==1)
+                      } as Action)
+                  }
+              }
+          }
+          // Independently authenticated publisher metadata, not actual artifact-byte evidence:
+          // Both exact published runtime variants have one .aar and four variant-level attrs;
+          // each exact official component metadata declares org.gradle.status=release.
+          // Gradle 8.13.0 LazyVariantBackedConfigurationMetadata.RuleAwareVariant#getAttributes
+          // unions component + variant attrs before public AbstractComponentGraphResolveState#createVariantResult.
+          // AttributeDesugaring preserves names. Require exactly five known keys, not arbitrary extras.
+          // startup-runtime:1.1.1 module SHA256 cfd96cf6450c6e2b697598924729ad9a0495c5a4fcf4ebee7e2f81b07e415865
+          // profileinstaller:1.3.0 module SHA256 a16fe511e599c2042da122be09569aecd3f4f90cad37ef08bd0bbc39118c92c8
+          // Runtime variant name releaseVariantReleaseRuntimePublication (displayName is diagnostic only).
+          // No artifact/file/transform API, no new configuration or task, no online resolution fallback.
+          def runtimeMetadataLogger=org.gradle.api.logging.Logging.getLogger('courtmonitor.review.runtime-metadata')
+          def proveSelectedRuntimeVariants={ ->
+              def category='HOLD_VERIFIER_RUNTIME_STATE'
+              def detail='HOLD_VERIFIER_RUNTIME_DIAG_ACTION_COMPLETION'
+              try {
+                  guard(graphApproved && arrived.contains(':app:packageRelease') && completed.containsAll([':app:processReleaseMainManifest',':app:compileReleaseKotlin',':app:packageRelease']))
+                  detail='HOLD_VERIFIER_RUNTIME_DIAG_CONFIG_LOOKUP'
+                  def app=gradle.rootProject.project(':app')
+                  def cfg=app.configurations.getByName('releaseRuntimeClasspath')
+                  detail='HOLD_VERIFIER_RUNTIME_DIAG_CONFIG_IDENTITY'
+                  guard(runtimeConfigurations.size()==1 && runtimeConfigurations[0].is(cfg))
+                  detail='HOLD_VERIFIER_RUNTIME_DIAG_CONFIG_ROLE'
+                  guard(cfg.name=='releaseRuntimeClasspath' && cfg.canBeResolved && !cfg.canBeConsumed)
+                  detail='HOLD_VERIFIER_RUNTIME_DIAG_STATE_BEFORE'
+                  guard(cfg.getState()==org.gradle.api.artifacts.Configuration.State.RESOLVED)
+                  category='HOLD_VERIFIER_RUNTIME_METADATA'
+                  detail='HOLD_VERIFIER_RUNTIME_DIAG_GRAPH_RESULT'
+                  def graph=cfg.incoming.resolutionResult
+                  detail='HOLD_VERIFIER_RUNTIME_DIAG_EDGE_ACCESS'
+                  def edges=graph.allDependencies
+                  detail='HOLD_VERIFIER_RUNTIME_DIAG_EDGE_COUNT'
+                  guard(edges.size()>0 && edges.size()<=1024)
+                  detail='HOLD_VERIFIER_RUNTIME_DIAG_EDGE_TYPE'
+                  guard(edges.every{it instanceof org.gradle.api.artifacts.result.ResolvedDependencyResult})
+                  detail='HOLD_VERIFIER_RUNTIME_DIAG_COMPONENT_ACCESS'
+                  def components=graph.allComponents
+                  detail='HOLD_VERIFIER_RUNTIME_DIAG_COMPONENT_COUNT'
+                  guard(components.size()==35)
+                  def projects=[] as Set
+                  def coords=[]
+                  def selected=[:]
+                  def expectedGavs=['androidx.startup:startup-runtime:1.1.1','androidx.profileinstaller:profileinstaller:1.3.0'] as Set
+                  for (component in components) {
+                      detail='HOLD_VERIFIER_RUNTIME_DIAG_COMPONENT_ID_ACCESS'
+                      def id=component.id
+                      if (id instanceof org.gradle.api.artifacts.component.ModuleComponentIdentifier) {
+                          detail='HOLD_VERIFIER_RUNTIME_DIAG_MODULE_ID_ACCESS'
+                          def group=id.group; def module=id.module; def version=id.version
+                          detail='HOLD_VERIFIER_RUNTIME_DIAG_MODULE_GROUP'
+                          guard(group instanceof String && group==~ /[A-Za-z0-9][A-Za-z0-9_.-]{0,119}/)
+                          detail='HOLD_VERIFIER_RUNTIME_DIAG_MODULE_NAME'
+                          guard(module instanceof String && module==~ /[A-Za-z0-9][A-Za-z0-9_.-]{0,79}/)
+                          detail='HOLD_VERIFIER_RUNTIME_DIAG_MODULE_VERSION'
+                          guard(version instanceof String && version==~ /[0-9][A-Za-z0-9_.-]{0,47}/)
+                          detail='HOLD_VERIFIER_RUNTIME_DIAG_MODULE_SNAPSHOT'
+                          guard(!version.toUpperCase(java.util.Locale.ROOT).contains('SNAPSHOT'))
+                          def gav=group+':'+module+':'+version
+                          coords.add(gav)
+                          if (gav in expectedGavs) {
+                              detail='HOLD_VERIFIER_RUNTIME_DIAG_SELECTED_DUPLICATE'
+                              guard(!selected.containsKey(gav))
+                              selected[gav]=component
+                          }
+                      } else if (id instanceof org.gradle.api.artifacts.component.ProjectComponentIdentifier) {
+                          detail='HOLD_VERIFIER_RUNTIME_DIAG_PROJECT_ID'
+                          guard(id.projectPath in [':app',':core'] && projects.add(id.projectPath))
+                      } else {
+                          detail='HOLD_VERIFIER_RUNTIME_DIAG_COMPONENT_KIND'
+                          throw new GradleException('HOLD_VERIFIER_RUNTIME_METADATA')
+                      }
+                  }
+                  detail='HOLD_VERIFIER_RUNTIME_DIAG_PROJECT_SET'
+                  guard(projects==[':app',':core'].toSet())
+                  detail='HOLD_VERIFIER_RUNTIME_DIAG_COORD_COUNT'
+                  guard(coords.size()==33)
+                  detail='HOLD_VERIFIER_RUNTIME_DIAG_COORD_UNIQUE'
+                  guard(coords.toSet().size()==33)
+                  detail='HOLD_VERIFIER_RUNTIME_DIAG_COORD_PIN'
+                  guard(inventory(coords)==[count:33,sha256:'23775d95abb501fb59d9a515b781dfce412204d3f5352075df7300a1661477f9'])
+                  detail='HOLD_VERIFIER_RUNTIME_DIAG_SELECTED_SET'
+                  guard(selected.keySet()==expectedGavs)
+                  def expectedAttrs=['org.gradle.category':'library','org.gradle.dependency.bundling':'external',
+                      'org.gradle.libraryelements':'aar','org.gradle.usage':'java-runtime','org.gradle.status':'release']
+                  def verifyVariant={ variant,id ->
+                      detail='HOLD_VERIFIER_RUNTIME_DIAG_VARIANT_NULL'
+                      guard(variant!=null)
+                      detail='HOLD_VERIFIER_RUNTIME_DIAG_VARIANT_OWNER'
+                      guard(variant.owner==id)
+                      detail='HOLD_VERIFIER_RUNTIME_DIAG_VARIANT_EXTERNAL'
+                      guard(!variant.externalVariant.isPresent())
+                      detail='HOLD_VERIFIER_RUNTIME_DIAG_CAPABILITY_ACCESS'
+                      def caps=variant.capabilities
+                      detail='HOLD_VERIFIER_RUNTIME_DIAG_CAPABILITY_COUNT'
+                      guard(caps.size()==1)
+                      detail='HOLD_VERIFIER_RUNTIME_DIAG_CAPABILITY_GROUP'
+                      guard(caps[0].group==id.group)
+                      detail='HOLD_VERIFIER_RUNTIME_DIAG_CAPABILITY_NAME'
+                      guard(caps[0].name==id.module)
+                      detail='HOLD_VERIFIER_RUNTIME_DIAG_CAPABILITY_VERSION'
+                      guard(caps[0].version==id.version)
+                      detail='HOLD_VERIFIER_RUNTIME_DIAG_ATTR_ACCESS'
+                      def attrs=variant.attributes
+                      detail='HOLD_VERIFIER_RUNTIME_DIAG_ATTR_KEY_ACCESS'
+                      def keys=attrs.keySet()
+                      detail='HOLD_VERIFIER_RUNTIME_DIAG_ATTR_KEY_COUNT'
+                      guard(keys.size()==5)
+                      detail='HOLD_VERIFIER_RUNTIME_DIAG_ATTR_KEY_SET'
+                      guard(keys.collect{it.name}.toSet()==expectedAttrs.keySet())
+                      for (key in keys) {
+                          detail='HOLD_VERIFIER_RUNTIME_DIAG_ATTR_VALUE_ACCESS'
+                          def value=attrs.getAttribute(key)
+                          // Public Named and String only; never stringify unknown objects.
+                          detail='HOLD_VERIFIER_RUNTIME_DIAG_ATTR_VALUE_NORMALIZE'
+                          def actual=value instanceof String ? value : (value instanceof org.gradle.api.Named ? value.getName() : null)
+                          detail='HOLD_VERIFIER_RUNTIME_DIAG_ATTR_VALUE_TYPE'
+                          guard(actual instanceof String)
+                          detail='HOLD_VERIFIER_RUNTIME_DIAG_ATTR_VALUE_MATCH'
+                          guard(actual==expectedAttrs[key.name])
+                      }
+                  }
+                  for (gav in expectedGavs) {
+                      detail='HOLD_VERIFIER_RUNTIME_DIAG_SELECTED_ACCESS'
+                      def component=selected[gav]
+                      def id=component.id
+                      detail='HOLD_VERIFIER_RUNTIME_DIAG_VARIANT_LIST_ACCESS'
+                      def variants=component.getVariants()
+                      detail='HOLD_VERIFIER_RUNTIME_DIAG_VARIANT_COUNT'
+                      guard(variants.size()==1)
+                      detail='HOLD_VERIFIER_RUNTIME_DIAG_SELECTED_VARIANT_ACCESS'
+                      def selectedVariant=variants[0]
+                      verifyVariant(selectedVariant,id)
+                      detail='HOLD_VERIFIER_RUNTIME_DIAG_INBOUND_ACCESS'
+                      def inbound=edges.findAll{it.selected.id==id}
+                      detail='HOLD_VERIFIER_RUNTIME_DIAG_INBOUND_COUNT'
+                      guard(inbound.size()>0 && inbound.size()<=1024)
+                      detail='HOLD_VERIFIER_RUNTIME_DIAG_INBOUND_NONCONSTRAINT'
+                      guard(inbound.any{!it.isConstraint()})
+                      for (edge in inbound) {
+                          detail='HOLD_VERIFIER_RUNTIME_DIAG_INBOUND_SELECTED_ID'
+                          guard(edge.selected.id==id)
+                          detail='HOLD_VERIFIER_RUNTIME_DIAG_INBOUND_VARIANT_ACCESS'
+                          def incomingVariant=edge.getResolvedVariant()
+                          verifyVariant(incomingVariant,id)
+                          // Exact equality of public selected variant identity and metadata, not a display-name match.
+                          detail='HOLD_VERIFIER_RUNTIME_DIAG_INBOUND_VARIANT_EQUALITY'
+                          guard(incomingVariant==selectedVariant)
+                      }
+                  }
+                  category='HOLD_VERIFIER_RUNTIME_STATE'
+                  detail='HOLD_VERIFIER_RUNTIME_DIAG_STATE_AFTER'
+                  guard(cfg.getState()==org.gradle.api.artifacts.Configuration.State.RESOLVED)
+                  detail='HOLD_VERIFIER_RUNTIME_DIAG_CONFIG_IDENTITY_AFTER'
+                  guard(runtimeConfigurations[0].is(cfg))
+                  detail='HOLD_VERIFIER_RUNTIME_DIAG_SUCCESS_MARKER'
+                  guard(!runtimeReceipt.exists() && !Files.isSymbolicLink(runtimeReceipt.toPath()))
+                  def runtimeRows=coords.sort().collect{it.split(':').toList()}
+                  def encoded=JsonOutput.toJson(runtimeRows)+'\n'
+                  guard(encoded.length()>0 && encoded.length()<=65536)
+                  Files.writeString(runtimeReceipt.toPath(),encoded,StandardCharsets.US_ASCII,StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE,LinkOption.NOFOLLOW_LINKS)
+                  runtimeProven=true
+                  runtimeMetadataLogger.lifecycle('VERIFIER_RUNTIME_SELECTED_VARIANTS_MATCH_METADATA_ONLY_NO_ORIGINAL_AAR_BYTE_PROOF')
+              } catch(Exception ignored) {
+                  // Only the fixed category; never log exception messages, types, attrs, coords or paths.
+                  def allowedDetails=[
+                      'HOLD_VERIFIER_RUNTIME_DIAG_ACTION_COMPLETION',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_CONFIG_LOOKUP',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_CONFIG_IDENTITY',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_CONFIG_ROLE',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_STATE_BEFORE',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_GRAPH_RESULT',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_EDGE_ACCESS',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_EDGE_COUNT',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_EDGE_TYPE',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_COMPONENT_ACCESS',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_COMPONENT_COUNT',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_COMPONENT_ID_ACCESS',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_MODULE_ID_ACCESS',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_MODULE_GROUP',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_MODULE_NAME',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_MODULE_VERSION',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_MODULE_SNAPSHOT',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_SELECTED_DUPLICATE',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_PROJECT_ID',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_COMPONENT_KIND',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_PROJECT_SET',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_COORD_COUNT',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_COORD_UNIQUE',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_COORD_PIN',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_SELECTED_SET',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_VARIANT_NULL',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_VARIANT_OWNER',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_VARIANT_EXTERNAL',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_CAPABILITY_ACCESS',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_CAPABILITY_COUNT',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_CAPABILITY_GROUP',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_CAPABILITY_NAME',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_CAPABILITY_VERSION',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_ATTR_ACCESS',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_ATTR_KEY_ACCESS',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_ATTR_KEY_COUNT',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_ATTR_KEY_SET',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_ATTR_VALUE_ACCESS',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_ATTR_VALUE_NORMALIZE',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_ATTR_VALUE_TYPE',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_ATTR_VALUE_MATCH',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_SELECTED_ACCESS',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_VARIANT_LIST_ACCESS',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_VARIANT_COUNT',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_SELECTED_VARIANT_ACCESS',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_INBOUND_ACCESS',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_INBOUND_COUNT',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_INBOUND_NONCONSTRAINT',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_INBOUND_SELECTED_ID',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_INBOUND_VARIANT_ACCESS',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_INBOUND_VARIANT_EQUALITY',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_STATE_AFTER',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_CONFIG_IDENTITY_AFTER',
+                      'HOLD_VERIFIER_RUNTIME_DIAG_SUCCESS_MARKER'
+                  ] as Set
+                  runtimeMetadataLogger.lifecycle(category)
+                  runtimeMetadataLogger.lifecycle(detail in allowedDetails ? detail : 'HOLD_VERIFIER_RUNTIME_DIAG_UNKNOWN')
+                  throw new GradleException('HOLD_VERIFIER_RUNTIME_VARIANT_PROOF')
+              }
+          }
+          // Actual action admission is exactly the independently reviewed 64-task graph.
+          // One finalizer is AGP listing metadata only, after successful packageRelease.
+          gradle.taskGraph.beforeTask { task ->
+              guard(graphApproved && task.path in admittedPaths && arrived.add(task.path))
+              if(task.path==':app:packageRelease') {
+                  guard(signingConfigAbsent() && completed.containsAll([':app:processReleaseMainManifest',':app:compileReleaseKotlin']))
+              }
+              if(task.path==':app:writeReleaseSigningConfigVersions') guard(signingConfigAbsent())
+              if(task.path==':app:extractReleaseVersionControlInfo') {
+                  // No VCS ancestry, check only the literal .git marker, never read it.
+                  def ancestor=new File(scope,'source/android').absoluteFile.toPath()
+                  while(ancestor!=null) {
+                      def gitMarker=ancestor.resolve('.git')
+                      guard(!Files.exists(gitMarker,LinkOption.NOFOLLOW_LINKS) && !Files.isSymbolicLink(gitMarker))
+                      ancestor=ancestor.parent
+                  }
+              }
+              if(task.path==':app:createReleaseApkListingFileRedirect') {
+                  guard(completed.contains(':app:packageRelease') && runtimeProven)
+                  def listing=apkDir.resolve('output-metadata.json')
+                  guard(Files.isRegularFile(listing,LinkOption.NOFOLLOW_LINKS) && !Files.isSymbolicLink(listing) && listing.toRealPath(LinkOption.NOFOLLOW_LINKS)==listing)
+              }
+          }
+          gradle.taskGraph.afterTask { task,state ->
+              guard(graphApproved && task.path in arrived && completed.add(task.path) && state.failure==null)
+              if(task.path in [':app:compileReleaseKotlin',':app:processReleaseMainManifest',':app:packageRelease',':app:createReleaseApkListingFileRedirect']) {
+                  guard(state.executed && state.didWork && !state.skipped && !state.noSource)
+              }
+              if(task.path==':app:compileReleaseKotlin') {
+                  // Prior independently proven exact class receipt, now in actual package build.
+                  def dest=task.destinationDirectory.get().asFile.canonicalFile
+                  guard(dest.toPath().startsWith(appBuild))
+                  def file=new File(dest,'ru/danchenko/courtmonitor/CommercialReaderActivity.class')
+                  guard(file.isFile() && !Files.isSymbolicLink(file.toPath()) && file.canonicalFile==file.absoluteFile && file.length()>=8 && file.length()<=1048576)
+                  def relative=scope.toPath().relativize(file.toPath()).toString()
+                  guard(relative==~ /source\/android\/app\/build\/[A-Za-z0-9._\/-]+\/ru\/danchenko\/courtmonitor\/CommercialReaderActivity[.]class/)
+                  guard(!classReceipt.exists() && !Files.isSymbolicLink(classReceipt.toPath()))
+                  Files.writeString(classReceipt.toPath(),relative+'\n',StandardCharsets.US_ASCII,StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE,LinkOption.NOFOLLOW_LINKS)
+              }
+              if(task.path==':app:packageRelease') {
+                  guard(signingConfigAbsent())
+                  proveSelectedRuntimeVariants()
+              }
+          }
+          gradle.taskGraph.whenReady { graph ->
+              try {
+                  guard(GradleVersion.current().version=='8.13' && !gradle.startParameter.dryRun && gradle.startParameter.rerunTasks && !gradle.startParameter.offline)
+                  guard(gradle.startParameter.taskNames == [fixedTarget])
+                  guard(gradle.startParameter.excludedTaskNames.isEmpty() && !gradle.startParameter.parallelProjectExecutionEnabled && gradle.startParameter.maxWorkerCount==1)
+                  guard(!gradle.startParameter.configurationCacheRequested && gradle.includedBuilds.isEmpty())
+                  guard(gradle.rootProject.rootDir.canonicalFile == new File(scope,'source/android').canonicalFile)
+                  guard(gradle.rootProject.allprojects*.path.toSet() == [':',':app',':core'].toSet())
+                  def app=gradle.rootProject.project(':app')
+                  guard(app.extensions.getByName('androidComponents').pluginVersion.version == '8.13.2')
+                  // Test null only, never inspect signing material or credentials.
+                  guard(app.extensions.getByName('android').buildTypes.getByName('release').signingConfig==null)
+                  def cfg=app.configurations.getByName('releaseCompileClasspath')
+                  def runtime=app.configurations.getByName('releaseRuntimeClasspath')
+                  guard(compileConfigurations.size()==1 && compileConfigurations[0].is(cfg) && cfg.canBeResolved && !cfg.canBeConsumed)
+                  guard(runtimeConfigurations.size()==1 && runtimeConfigurations[0].is(runtime) && runtime.canBeResolved && !runtime.canBeConsumed)
+                  def declared=app.configurations.getByName('implementation').dependencies.withType(ProjectDependency)
+                  guard(declared.size()==1 && declared.iterator().next().getPath()==':core')
+                  def inherited=cfg.allDependencies.withType(ProjectDependency)
+                  guard(inherited.size()==1 && inherited.iterator().next().getPath()==':core')
+                  def tasks=graph.allTasks
+                  guard(tasks.size()==64 && !graphApproved && arrived.isEmpty() && completed.isEmpty())
+                  def names=tasks*.path
+                  guard(names.every{safePath(it)} && names.toSet().size()==names.size())
+                  guard(names.findAll{it.toLowerCase(java.util.Locale.ROOT).contains('sign')}==[':app:writeReleaseSigningConfigVersions'])
+                  guard(!names.any{it==~ /(?i).*:(?:install|uninstall|publish|upload).*/})
+                  guard(!names.contains(':app:bundleRelease'))
+
+                  def target=tasks.find{it.path==fixedTarget}
+                  def jar=tasks.find{it.path==':core:jar'}
+                  guard(target!=null && jar!=null && jar instanceof org.gradle.api.tasks.bundling.Jar)
+                  def closure={ seed ->
+                      def reached=[] as Set
+                      def pending=[seed]
+                      while(!pending.isEmpty()) {
+                          def task=pending.remove(pending.size()-1)
+                          guard(task in tasks)
+                          if(reached.add(task)) {
+                              guard(reached.size()<=128)
+                              pending.addAll(graph.getDependencies(task))
+                          }
+                      }
+                      reached
+                  }
+                  def direct=closure(target)
+                  // Exact previously commissioned public project artifact producer root; metadata only.
+                  def roots=cfg.getBuildDependencies().getDependencies(null)
+                  guard(roots.size()==1 && roots.contains(jar))
+                  def producer=closure(jar)
+                  guard(producer*.path.toSet()==[':core:checkKotlinGradlePluginConfigurationErrors',':core:classes',':core:compileJava',':core:compileKotlin',':core:jar',':core:processResources'].toSet())
+                  def finalizers=[]; def edges=[]; def rows=[]
+                  for (task in tasks) {
+                      def finals=task.getFinalizedBy().getDependencies(task)
+                      guard(finals.size()<=128)
+                      finals.each { dep -> guard(dep in tasks && safePath(dep.path));finalizers.add(task.path+'\t'+dep.path) }
+                      graph.getDependencies(task).each { dep -> guard(dep in tasks && safePath(dep.path));edges.add(task.path+'\t'+dep.path) }
+                      guard(finalizers.size()<=128 && edges.size()<=1024)
+                      // Public task metadata only. Strip solely Gradle generated Decorated subclass label.
+                      Class taskType=task.getClass()
+                      if(taskType.name.endsWith('_Decorated')) taskType=taskType.superclass
+                      guard(taskType!=null && safeClass(taskType.name))
+                      def outputs=task.outputs.files.files
+                      guard(outputs.size()<=128)
+                      int appCount=0;int coreCount=0;int apkCount=0
+                      for (output in outputs) {
+                          def path=output.absoluteFile.toPath()
+                          guard(path.isAbsolute() && path.normalize()==path)
+                          guard(path.startsWith(appBuild) || path.startsWith(coreBuild))
+                          // Only owned known roots; no enumeration or file content reads.
+                          guard(output.canonicalFile.toPath()==path)
+                          def lower=output.name.toLowerCase(java.util.Locale.ROOT)
+                          guard(!(lower==~ /.*[.](aab|aar|apks|idsig)/))
+                          guard(!path.startsWith(appBuild.resolve('outputs/bundle')))
+                          if(path.startsWith(appBuild.resolve('outputs/apk'))) {
+                              guard(path.startsWith(apkDir))
+                              if(lower.endsWith('.apk')) guard(path==apk)
+                              apkCount++
+                          } else {
+                              guard(!lower.endsWith('.apk'))
+                              if(path.startsWith(appBuild)) appCount++ else coreCount++
+                          }
+                      }
+                      def scopedTypes=[
+                          ':app:writeReleaseSigningConfigVersions':'com.android.build.gradle.internal.tasks.SigningConfigVersionsWriterTask',
+                          ':app:extractReleaseVersionControlInfo':'com.android.build.gradle.internal.tasks.ExtractVersionControlInfoTask',
+                          ':app:generateReleaseLintVitalReportModel':'com.android.build.gradle.internal.lint.LintModelWriterTask',
+                          ':app:lintVitalAnalyzeRelease':'com.android.build.gradle.internal.lint.AndroidLintAnalysisTask',
+                          ':app:lintVitalRelease':'com.android.build.gradle.internal.lint.AndroidLintTextOutputTask',
+                          ':app:lintVitalReportRelease':'com.android.build.gradle.internal.lint.AndroidLintTask',
+                          ':app:packageRelease':'com.android.build.gradle.tasks.PackageApplication'
+                      ]
+                      if(scopedTypes.containsKey(task.path)) guard(taskType.name==scopedTypes[task.path])
+                      if(task.path==':app:createReleaseApkListingFileRedirect') {
+                          guard(taskType.name=='com.android.build.gradle.internal.tasks.ListingFileRedirectTask')
+                          def redirect=appBuild.resolve('intermediates/apk_ide_redirect_file/release/createReleaseApkListingFileRedirect/redirect.txt')
+                          guard(outputs.size()==1 && outputs.iterator().next().absoluteFile.toPath()==redirect)
+                          def inputs=task.inputs.files.files
+                          guard(inputs.size()==1 && inputs.iterator().next().absoluteFile.toPath()==apkDir.resolve('output-metadata.json'))
+                      }
+                      def coverage=(task in direct?'D':'-')+(task in producer?'P':'-')
+                      rows.add([task.path,taskType.name,appCount,coreCount,apkCount,coverage])
+                  }
+                  guard(rows.size()==tasks.size() && edges.toSet().size()==edges.size() && finalizers.toSet().size()==finalizers.size())
+                  // Same previously commissioned task registry and declared external buildscript classpath pins.
+                  def registry=[]; def classpath=[]
+                  gradle.rootProject.allprojects.sort{it.path}.each { p ->
+                      def registered=p.tasks.getNames().toList()
+                      guard(registered.size()>0 && registered.size()<=1000 && registered.size()==registered.toSet().size())
+                      guard(registered.every{it==~ /[A-Za-z_][A-Za-z0-9_.-]{0,127}/})
+                      registered.each{registry.add(p.path+'\t'+it)}
+                      def cp=p.buildscript.configurations.getByName('classpath')
+                      def recordDeps={ depSet,label ->
+                          def deps=depSet.toList()
+                          guard(deps.size()<=100 && deps.every{it instanceof ExternalModuleDependency && !(it instanceof FileCollectionDependency)})
+                          deps.each { d ->
+                              guard([d.group,d.name,d.version].every{it instanceof String && it==~ /[A-Za-z0-9][A-Za-z0-9._-]{0,127}/})
+                              guard(!d.version.toUpperCase(Locale.ROOT).endsWith('SNAPSHOT'))
+                              def vc=d.versionConstraint
+                              guard(vc.requiredVersion==d.version && vc.preferredVersion=='' && vc.strictVersion=='' && vc.rejectedVersions.isEmpty() && vc.branch==null)
+                              guard(d.artifacts.isEmpty() && d.excludeRules.isEmpty() && d.targetConfiguration==null)
+                              classpath.add(p.path+'\t'+label+'\t'+d.group+':'+d.name+':'+d.version+'\t'+d.transitive+'\t'+d.changing+'\t'+d.endorsingStrictVersions)
+                          }
+                      }
+                      recordDeps(cp.dependencies,'direct');recordDeps(cp.allDependencies,'all')
+                  }
+                  def registryPin=inventory(registry);def classpathPin=inventory(classpath)
+                  guard(registryPin==[count:470,sha256:'f78068ea367948092ba4fcfc4562b5f89a95d6be5b752d1af8c88d4f0ea0b76e'])
+                  guard(classpathPin==[count:8,sha256:'faa22de5432b7d461d2d2b12a623ab0633b1ffc85b1a13147c6f9c96266289a1'])
+                  guard(direct.size()==63 && producer.size()==6)
+                  guard((tasks.toSet()-direct-producer)*.path.toSet()==[':app:createReleaseApkListingFileRedirect'].toSet())
+                  guard(finalizers==[':app:packageRelease\t:app:createReleaseApkListingFileRedirect'])
+                  def taskPin=inventory(rows.collect{it.join('\t')})
+                  def edgePin=inventory(edges)
+                  def finalPin=inventory(finalizers)
+                  guard(taskPin==[count:64,sha256:'729b1c002bc85ced89d63ff37d02bbfe95f59b861abfef30cda8c6efb67f878d'])
+                  guard(edgePin==[count:155,sha256:'d9c5aca7fe27f17646aaf5328b222eff1af73530f9d7de97e35d5eaa74d98f11'])
+                  guard(finalPin==[count:1,sha256:'5f5d5d9f2ba0720cce3188b8e29d03c412b136957643bc2893145e0ce5225272'])
+                  // Exact previously reviewed graph pins before any actual task action.
+                  def data=[tasks:rows.sort{it[0]},edges:edges.sort(),finalizers:finalizers.sort(),registry:registryPin,classpath:classpathPin,
+                      direct:direct*.path.toList().sort(),producer:producer*.path.toList().sort()]
+                  guard(!receipt.exists() && !Files.isSymbolicLink(receipt.toPath()))
+                  def encoded=JsonOutput.toJson(data)+'\n'
+                  guard(encoded.length()>0 && encoded.length()<=131072)
+                  Files.writeString(receipt.toPath(),encoded,StandardCharsets.US_ASCII,StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE,LinkOption.NOFOLLOW_LINKS)
+                  admittedPaths=names.toSet()
+                  graphApproved=true
+              } catch(Exception ignored) {
+                  throw new GradleException('HOLD_ASSEMBLY_GRAPH_METADATA')
+              }
+          }
+          gradle.buildFinished { result ->
+              if(result.failure!=null) return
+              guard(graphApproved && admittedPaths.size()==64 && arrived==admittedPaths && completed==admittedPaths && runtimeProven && signingConfigAbsent())
+              guard(classReceipt.isFile() && !Files.isSymbolicLink(classReceipt.toPath()) && classReceipt.length()>0 && classReceipt.length()<=512)
+              guard(runtimeReceipt.isFile() && !Files.isSymbolicLink(runtimeReceipt.toPath()) && runtimeReceipt.length()>0 && runtimeReceipt.length()<=65536)
+              guard(!allActionsReceipt.exists() && !Files.isSymbolicLink(allActionsReceipt.toPath()))
+              Files.writeString(allActionsReceipt.toPath(),'ASSEMBLY_EXACT_64_ACTION_RECEIPT_VERIFIED\n',StandardCharsets.US_ASCII,StandardOpenOption.CREATE_NEW,StandardOpenOption.WRITE,LinkOption.NOFOLLOW_LINKS)
+          }
+          GROOVY
+          # Exact reviewed native assembly graph only. No signing configuration, signing input,
+          # other target, install, upload or publication. Fresh isolated job HOME/cache.
+          if ! (
+              cd "$scratch/source/android"
+              java_home="${JAVA_HOME_17_X64:?}"
+              timeout 600 env -i HOME="$scratch/home" GRADLE_USER_HOME="$scratch/gradle" JAVA_HOME="$java_home" PATH="$java_home/bin:/usr/bin:/bin" ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" ASSEMBLY_SCOPE="$scratch" LC_ALL=C.UTF-8 "$java_home/bin/java" -classpath gradle/wrapper/gradle-wrapper.jar org.gradle.wrapper.GradleWrapperMain --rerun-tasks --no-daemon --no-build-cache --no-configuration-cache --no-parallel --max-workers=1 --console=plain --quiet --warning-mode=none -Pandroid.builder.sdkDownload=false -Porg.gradle.java.installations.auto-download=false --init-script "$scratch/graph-only.gradle" :app:assembleRelease
+          ) >"$scratch/assembly.log" 2>&1; then
+              for marker in HOLD_VERIFIER_RUNTIME_STATE HOLD_VERIFIER_RUNTIME_METADATA; do
+                  if [ "$(grep -Fxc "$marker" "$scratch/assembly.log" || true)" = 1 ]; then printf '%s\n' "$marker"; fi
+              done
+              echo HOLD_UNSIGNED_APK_ASSEMBLY
+              exit 1
+          fi
+          verify_snapshot after
+          python3 -I - "$scratch" <<'PY'
+          import hashlib,json,os,pathlib,re,stat,sys
+          def require(x):
+              if not x: raise ValueError()
+          def unique(pairs):
+              d={}
+              for k,v in pairs:require(k not in d);d[k]=v
+              return d
+          def pin(rows):
+              require(rows==sorted(set(rows)))
+              b=('\n'.join(rows)+('\n' if rows else '')).encode('ascii')
+              return len(rows),hashlib.sha256(b).hexdigest()
+          try:
+              root=pathlib.Path(sys.argv[1]).resolve(strict=True)
+              receipt=root/'graph-only.json';m=receipt.lstat()
+              require(stat.S_ISREG(m.st_mode) and m.st_nlink==1 and receipt.resolve(strict=True)==receipt.absolute() and 0<m.st_size<=131072)
+              stamp=lambda x:(x.st_dev,x.st_ino,x.st_size,x.st_mtime_ns,x.st_nlink)
+              with os.fdopen(os.open(receipt,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as f:
+                  require(stamp(os.fstat(f.fileno()))==stamp(m));raw=f.read(131073);require(len(raw)==m.st_size and stamp(os.fstat(f.fileno()))==stamp(m))
+              require(stamp(receipt.lstat())==stamp(m))
+              obj=json.loads(raw.decode('ascii'),object_pairs_hook=unique)
+              require(type(obj) is dict and set(obj)=={'tasks','edges','finalizers','registry','classpath','direct','producer'})
+              require(obj['registry']=={'count':470,'sha256':'f78068ea367948092ba4fcfc4562b5f89a95d6be5b752d1af8c88d4f0ea0b76e'})
+              require(obj['classpath']=={'count':8,'sha256':'faa22de5432b7d461d2d2b12a623ab0633b1ffc85b1a13147c6f9c96266289a1'})
+              safe=lambda x:type(x) is str and re.fullmatch(r':(?:app|core):[A-Za-z][A-Za-z0-9]{0,80}',x)
+              safe_type=lambda x:type(x) is str and len(x)<=240 and re.fullmatch(r'(?:com\.android\.build\.gradle|org\.gradle|org\.jetbrains\.kotlin\.gradle)(?:\.[A-Za-z_$][A-Za-z0-9_$]{0,100})+',x)
+              tasks=obj['tasks'];edges=obj['edges'];finalizers=obj['finalizers'];direct=obj['direct'];producer=obj['producer']
+              require(type(tasks) is list and 1<=len(tasks)<=128)
+              require(all(type(row) is list and len(row)==6 and safe(row[0]) and safe_type(row[1]) and all(type(n) is int and 0<=n<=128 for n in row[2:5]) and sum(row[2:5])<=128 and row[5] in {'D-','-P','DP','--'} for row in tasks))
+              names=[r[0] for r in tasks];require(names==sorted(set(names)) and ':app:assembleRelease' in names and ':core:jar' in names)
+              require(type(direct) is list and direct==sorted(set(direct)) and ':app:assembleRelease' in direct and all(x in names for x in direct))
+              known_core={':core:checkKotlinGradlePluginConfigurationErrors',':core:classes',':core:compileJava',':core:compileKotlin',':core:jar',':core:processResources'}
+              require(type(producer) is list and producer==sorted(known_core) and all(x in names for x in producer))
+              require(all(row[5]==('D' if row[0] in direct else '-')+('P' if row[0] in producer else '-') for row in tasks))
+              def check_pairs(rows,cap):
+                  require(type(rows) is list and len(rows)<=cap and rows==sorted(set(rows)))
+                  require(all(type(x) is str and x.count('\t')==1 and all(y in names for y in x.split('\t')) for x in rows))
+              check_pairs(edges,1024);check_pairs(finalizers,128)
+              def closure(seed):
+                  reached=set();pending=[seed]
+                  while pending:
+                      x=pending.pop();require(x in names)
+                      if x not in reached:
+                          reached.add(x);require(len(reached)<=128)
+                          pending.extend(e.split('\t')[1] for e in edges if e.split('\t')[0]==x)
+                  return reached
+              require(closure(':app:assembleRelease')==set(direct) and closure(':core:jar')==set(producer))
+              rows=['\t'.join(map(str,row)) for row in tasks]
+              task_count,task_sha=pin(rows);edge_count,edge_sha=pin(edges);final_count,final_sha=pin(finalizers)
+              require((task_count,task_sha)==(64,'729b1c002bc85ced89d63ff37d02bbfe95f59b861abfef30cda8c6efb67f878d'))
+              require((edge_count,edge_sha)==(155,'d9c5aca7fe27f17646aaf5328b222eff1af73530f9d7de97e35d5eaa74d98f11'))
+              require((final_count,final_sha)==(1,'5f5d5d9f2ba0720cce3188b8e29d03c412b136957643bc2893145e0ce5225272'))
+              require(finalizers==[':app:packageRelease\t:app:createReleaseApkListingFileRedirect'])
+              require(len(direct)==63 and len(producer)==6 and set(names)-set(direct)-set(producer)=={':app:createReleaseApkListingFileRedirect'})
+              result='ASSEMBLY_EXACT_GRAPH_64_155_ONE_LISTING_FINALIZER_VERIFIED\n'
+          except Exception:
+              print('HOLD_ASSEMBLY_GRAPH_METADATA',file=sys.stderr);sys.exit(1)
+          print(result,end='')
+          PY
+          python3 -I - "$scratch" "$JAVA_HOME_17_X64" "$ANDROID_HOME" <<'PY'
+          import hashlib,json,os,pathlib,re,resource,stat,struct,subprocess,sys,xml.etree.ElementTree as ET,zipfile
+          stage='HOLD_UNSIGNED_APK_RECEIPT'
+          def require(x):
+              if not x: raise ValueError()
+          def unique(pairs):
+              d={}
+              for k,v in pairs:require(k not in d);d[k]=v
+              return d
+          def stamp(m):return (m.st_dev,m.st_ino,m.st_mode,m.st_size,m.st_mtime_ns,m.st_ctime_ns,m.st_nlink)
+          def known_path(p,base):
+              require(p.is_absolute() and p.is_relative_to(base) and p!=base and '..' not in p.parts)
+              # No symlink in the fixed owned relative chain before canonical check.
+              cur=base
+              require(cur.is_dir() and not cur.is_symlink() and cur.resolve(strict=True)==cur.absolute())
+              for part in p.relative_to(base).parts:
+                  cur=cur/part;require(not cur.is_symlink())
+              require(p.resolve(strict=True)==p.absolute())
+              return p
+          def file_meta(p,base,limit):
+              known_path(p,base);m=p.lstat()
+              require(stat.S_ISREG(m.st_mode) and m.st_nlink==1 and 0<m.st_size<=limit)
+              return m
+          def fixed(p,base,limit):
+              m=file_meta(p,base,limit)
+              with os.fdopen(os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as f:
+                  require(stamp(os.fstat(f.fileno()))==stamp(m));b=f.read(limit+1)
+                  require(len(b)==m.st_size and stamp(os.fstat(f.fileno()))==stamp(m))
+              require(stamp(p.lstat())==stamp(m));return b
+          def limited_tool(args,destination,maximum,seconds,env):
+              require(not destination.exists() and not destination.is_symlink())
+              def cap():resource.setrlimit(resource.RLIMIT_FSIZE,(maximum,maximum))
+              with destination.open('xb') as f:
+                  result=subprocess.run(args,stdout=f,stderr=subprocess.DEVNULL,timeout=seconds,env=env,preexec_fn=cap)
+              require(result.returncode==0)
+              return fixed(destination,destination.parent,maximum)
+          def coords_from(raw):
+              rows=json.loads(raw.decode('ascii'),object_pairs_hook=unique)
+              require(type(rows) is list and len(rows)==33)
+              vals=[]
+              for row in rows:
+                  require(type(row) is list and len(row)==3 and all(type(x) is str for x in row))
+                  g,a,v=row
+                  require(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,119}',g) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,79}',a) and re.fullmatch(r'[0-9][A-Za-z0-9_.-]{0,47}',v) and 'SNAPSHOT' not in v.upper())
+                  vals.append(':'.join(row))
+              require(vals==sorted(set(vals)))
+              require(hashlib.sha256(('\n'.join(vals)+'\n').encode('ascii')).hexdigest()=='23775d95abb501fb59d9a515b781dfce412204d3f5352075df7300a1661477f9')
+              return set(vals)
+          def report_proof(raw,coords,gradle_root):
+              # Exact prior native merger report grammar; parse records only, never open a report path.
+              require(0<len(raw)<=524288)
+              data=raw.decode('utf-8','strict');require(all(c in '\t\n' or '\x20'<=c<='\x7e' for c in data))
+              lines=data.splitlines();header='-- Merging decision tree log ---'
+              require(2<=len(lines)<=10000 and lines[0]==header and lines.count(header)==1 and all(len(s)<=8192 for s in lines))
+              action=r'(ADDED|INJECTED|MERGED|REJECTED|IMPLIED|CONVERTED)'
+              node_action=re.compile(action+r' from .+')
+              record=re.compile(action+r' from \[([A-Za-z0-9_.-]+):([A-Za-z0-9_.-]+):([A-Za-z0-9_.-]+)\] (.+)')
+              location=re.compile(r'(/[^\t\r\n]+/AndroidManifest[.]xml)(:[0-9]{1,6}(?::[0-9]{1,6})?(?:-[0-9]{1,6}(?::[0-9]{1,6})?)?)')
+              attribute=re.compile(r'\t[A-Za-z][A-Za-z0-9_.:-]{0,160}')
+              attr_action=re.compile(r'\t\t'+action+r' from .+')
+              node_header=re.compile(r'[A-Za-z][A-Za-z0-9_.:-]*(?:#[\x20-\x7e]{1,512})?')
+              def safe_record(line):
+                  m=record.fullmatch(line);require(m is not None)
+                  gav=':'.join(m.group(2,3,4));require(gav in coords)
+                  loc=location.fullmatch(m.group(5));require(loc is not None)
+                  local=loc.group(1);require(local.startswith(str(gradle_root)+'/') and len(local)<=4096 and all(p not in ('','.','..') for p in local[1:].split('/')))
+                  return m.group(1),gav
+              headers=[i for i,line in enumerate(lines) if line.startswith('provider#')]
+              require(len(headers)==1);i=headers[0];require(lines[i]=='provider#androidx.startup.InitializationProvider')
+              j=i+1;nodes=[]
+              while j<len(lines) and node_action.fullmatch(lines[j]):
+                  nodes.append(safe_record(lines[j]));require(len(nodes)<=16);j+=1
+              attrs=[];block=0
+              while j<len(lines) and lines[j].startswith('\t'):
+                  require(attribute.fullmatch(lines[j]));block+=1;require(block<=32);j+=1;count=0
+                  while j<len(lines) and attr_action.fullmatch(lines[j]):
+                      action_value,gav=safe_record(lines[j][2:]);attrs.append((block,action_value,gav));require(len(attrs)<=64);count+=1;j+=1
+                  require(count>0)
+              if j<len(lines):require(not node_action.fullmatch(lines[j]) and node_header.fullmatch(lines[j]))
+              require(nodes==[('ADDED','androidx.profileinstaller:profileinstaller:1.3.0'),('MERGED','androidx.startup:startup-runtime:1.1.1'),('MERGED','androidx.startup:startup-runtime:1.1.1')])
+              require(attrs==[(i,'ADDED','androidx.profileinstaller:profileinstaller:1.3.0') for i in range(1,5)])
+          def verify_manifest(raw):
+              require(0<len(raw)<=1048576 and b'\x00' not in raw and b'<!DOCTYPE' not in raw.upper() and b'<!ENTITY' not in raw.upper())
+              root=ET.fromstring(raw.decode('utf-8','strict'));ns='{http://schemas.android.com/apk/res/android}'
+              stack=[(root,0)];n=0
+              while stack:
+                  e,depth=stack.pop();n+=1;require(n<=1024 and depth<=24 and len(e.attrib)<=128 and all(len(k)<=256 and len(v)<=4096 for k,v in e.attrib.items()));stack.extend((c,depth+1) for c in e)
+              require(root.tag=='manifest' and root.get('package')=='ru.danchenko.courtmonitor.commercial')
+              require(ns+'sharedUserId' not in root.attrib and ns+'sharedUserLabel' not in root.attrib)
+              require(root.get(ns+'versionCode')=='1' and root.get(ns+'versionName')=='0.1.0-core' and root.get(ns+'versionCodeMajor') in (None,'0'))
+              sdk=root.findall('uses-sdk');require(len(sdk)==1 and sdk[0].get(ns+'minSdkVersion')=='26' and sdk[0].get(ns+'targetSdkVersion')=='36')
+              apps=root.findall('application');require(len(apps)==1);app=apps[0]
+              require(app.get(ns+'allowBackup')=='false' and app.get(ns+'usesCleartextTraffic')=='false' and app.get(ns+'debuggable') in (None,'false'))
+              providers=[e for e in root.iter() if e.tag.rsplit('}',1)[-1]=='provider']
+              require(len(providers)==1 and providers[0] in list(app) and providers[0].tag=='provider')
+              provider=providers[0]
+              require(provider.attrib=={ns+'name':'androidx.startup.InitializationProvider',ns+'authorities':'ru.danchenko.courtmonitor.commercial.androidx-startup',ns+'exported':'false'})
+              require(len(provider)==1 and provider[0].tag=='meta-data' and len(provider[0])==0)
+              require(provider[0].attrib=={ns+'name':'androidx.profileinstaller.ProfileInstallerInitializer',ns+'value':'androidx.startup'})
+              require(not (provider.text or '').strip() and not (provider[0].tail or '').strip() and not (provider[0].text or '').strip())
+              activities=app.findall('activity');expected={'ru.danchenko.courtmonitor.MainActivity':'true','ru.danchenko.courtmonitor.CommercialReaderActivity':'false'}
+              require(len(activities)==2 and {e.get(ns+'name'):e.get(ns+'exported') for e in activities}==expected)
+              require(not any(e.tag.rsplit('}',1)[-1]=='activity-alias' for e in root.iter()))
+          def verify_apk(p,base):
+              m=file_meta(p,base,536870912)
+              with os.fdopen(os.open(p,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK),'rb') as f:
+                  require(stamp(os.fstat(f.fileno()))==stamp(m));require(f.read(4)==b'PK\x03\x04')
+                  # Exact standard non-ZIP64 single-disk EOCD, no appended bytes, no signing block.
+                  take=min(m.st_size,65557);f.seek(m.st_size-take);tail=f.read(take);pos=tail.rfind(b'PK\x05\x06')
+                  require(pos>=0 and len(tail)-pos>=22)
+                  sig,disk,cd_disk,n1,n2,cd_size,cd_offset,comment=struct.unpack_from('<4s4H2LH',tail,pos)
+                  eocd=m.st_size-take+pos
+                  require(sig==b'PK\x05\x06' and disk==cd_disk==0 and n1==n2 and 0<n1<=20000 and cd_size!=0xffffffff and cd_offset!=0xffffffff and cd_offset+cd_size==eocd and pos+22+comment==len(tail))
+                  with zipfile.ZipFile(f) as z:
+                      infos=z.infolist();require(len(infos)==n1 and z.start_dir==cd_offset)
+                      names=set();total=0
+                      for info in infos:
+                          name=info.filename;parts=name.rstrip('/').split('/')
+                          require(name not in names and 0<len(name)<=512 and not name.startswith('/') and '\\' not in name and '\x00' not in name and all(ord(c)>=32 and ord(c)!=127 for c in name) and all(x not in ('','.','..') for x in parts))
+                          names.add(name);total+=info.file_size
+                          require(0<=info.file_size<=268435456 and total<=1073741824 and not (info.flag_bits&1) and info.compress_type in (zipfile.ZIP_STORED,zipfile.ZIP_DEFLATED))
+                          require(stat.S_IFMT(info.external_attr>>16) in (0,stat.S_IFREG,stat.S_IFDIR))
+                          upper=name.upper();require(not (upper.startswith('META-INF/') and (upper.endswith(('.SF','.RSA','.DSA','.EC')) or upper.startswith('META-INF/SIG-'))))
+                      require('AndroidManifest.xml' in names and 'classes.dex' in names and z.testzip() is None)
+                      require(cd_offset>=16);f.seek(cd_offset-16);require(f.read(16)!=b'APK Sig Block 42')
+                  f.seek(0);h=hashlib.sha256();n=0
+                  while True:
+                      b=f.read(1048576)
+                      if not b:break
+                      n+=len(b);require(n<=m.st_size);h.update(b)
+                  require(n==m.st_size and stamp(os.fstat(f.fileno()))==stamp(m))
+              require(stamp(p.lstat())==stamp(m));return m,h.hexdigest()
+          try:
+              scope=pathlib.Path(sys.argv[1]).resolve(strict=True);source=scope/'source/android';app=source/'app';app_build=app/'build';core_build=source/'core/build'
+              java=pathlib.Path(sys.argv[2]);sdk=pathlib.Path(sys.argv[3]);require(sdk==pathlib.Path('/usr/local/lib/android/sdk'))
+              env={'HOME':str(scope/'home'),'JAVA_HOME':str(java),'PATH':str(java/'bin')+':/usr/bin:/bin','ANDROID_HOME':str(sdk),'ANDROID_SDK_ROOT':str(sdk),'LC_ALL':'C.UTF-8'}
+              require(fixed(scope/'assembly-actions-ok',scope,128)==b'ASSEMBLY_EXACT_64_ACTION_RECEIPT_VERIFIED\n')
+              stage='HOLD_UNSIGNED_APK_CLASS'
+              rel=fixed(scope/'compile-ok',scope,512).decode('ascii').removesuffix('\n')
+              require(re.fullmatch(r'source/android/app/build/[A-Za-z0-9._/-]+/ru/danchenko/courtmonitor/CommercialReaderActivity[.]class',rel) and all(x not in ('','.','..') for x in rel.split('/')))
+              cls=scope/rel;classbytes=fixed(cls,app_build,1048576);require(8<=len(classbytes) and classbytes[:4]==b'\xca\xfe\xba\xbe')
+              dis=limited_tool([str(java/'bin/javap'),'-p','-c',str(cls)],scope/'class-readback',1048576,30,env)
+              require(b'CommercialReaderActivity' in dis and re.search(rb'invokevirtual[^\r\n]{0,255}CommercialPublicAgenda\$Companion[.]hearingLabel:\(Lru/danchenko/courtmonitor/core/CommercialPublicCaseRow;\)Ljava/lang/String;',dis))
+              stage='HOLD_UNSIGNED_APK_PROVIDER_REPORT'
+              coords=coords_from(fixed(scope/'runtime-coordinates.json',scope,65536));gradle_root=scope/'gradle';known_path(gradle_root,scope)
+              report_proof(fixed(app_build/'outputs/logs/manifest-merger-release-report.txt',app_build,524288),coords,gradle_root)
+              stage='HOLD_UNSIGNED_APK_OUTPUT_SCOPE'
+              apk_dir=app_build/'outputs/apk/release';apk=apk_dir/'app-release-unsigned.apk';known_path(apk_dir,app_build)
+              found=[];count=0
+              for build in (app_build,core_build):
+                  known_path(build,source)
+                  for current,dirs,files in os.walk(build,followlinks=False):
+                      d=pathlib.Path(current);count+=len(dirs)+len(files);require(count<=40000 and len(d.relative_to(build).parts)<=32)
+                      for name in dirs+files:
+                          p=d/name;require(not p.is_symlink());lower=p.suffix.lower()
+                          require(lower not in ('.aab','.apks','.aar','.idsig','.jks','.keystore','.p12','.pfx','.pk8','.pem','.key'))
+                          if lower=='.apk':found.append(p)
+                      require(not (build/'outputs/bundle').exists())
+              require(found==[apk])
+              listing=fixed(apk_dir/'output-metadata.json',app_build,65536);metadata=json.loads(listing.decode('utf-8','strict'),object_pairs_hook=unique)
+              require(type(metadata) is dict and metadata.get('version')==3 and metadata.get('applicationId')=='ru.danchenko.courtmonitor.commercial' and metadata.get('variantName')=='release')
+              require(type(metadata.get('artifactType')) is dict and metadata['artifactType'].get('type')=='APK')
+              elements=metadata.get('elements');require(type(elements) is list and len(elements)==1 and type(elements[0]) is dict)
+              elem=elements[0];require(elem.get('type')=='SINGLE' and elem.get('filters')==[] and elem.get('outputFile')=='app-release-unsigned.apk' and type(elem.get('versionCode')) is int and elem['versionCode']==1 and elem.get('versionName')=='0.1.0-core')
+              # Finalizer output is known ordinary listing redirect metadata; never dereference its contents.
+              fixed(app_build/'intermediates/apk_ide_redirect_file/release/createReleaseApkListingFileRedirect/redirect.txt',app_build,65536)
+              stage='HOLD_UNSIGNED_APK_STRUCTURE_OR_SIGNATURE'
+              apk_meta,digest=verify_apk(apk,apk_dir)
+              sig=subprocess.run([str(sdk/'build-tools/36.0.0/apksigner'),'verify',str(apk)],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=60,env=env)
+              require(sig.returncode>0 and stamp(apk.lstat())==stamp(apk_meta))
+              stage='HOLD_UNSIGNED_APK_BINARY_MANIFEST'
+              xml=limited_tool([str(sdk/'cmdline-tools/latest/bin/apkanalyzer'),'manifest','print',str(apk)],scope/'apk-manifest-readback',1048576,60,env)
+              verify_manifest(xml)
+              require(stamp(apk.lstat())==stamp(apk_meta))
+              stage='HOLD_UNSIGNED_APK_SOURCE_IDENTITY'
+              cfg=fixed(app/'build.gradle.kts',source,65536).decode('utf-8','strict')
+              require(cfg.count('namespace = "ru.danchenko.courtmonitor"')==1 and cfg.count('applicationId = "ru.danchenko.courtmonitor.commercial"')==1 and cfg.count('applicationIdSuffix = ".agendapreview"')==1)
+              # Existing intentionally disabled/empty authority stays unchanged; no operational commercial claim.
+              require(cfg.count('buildConfigField("boolean", "COMMERCIAL_READER_EXPERIMENTAL", "false")')==2 and cfg.count('buildConfigField("String", "COMMERCIAL_READER_ORIGIN", "\\"\\"")')==2)
+              print('ANDROID_UNSIGNED_APK_SIZE_SHA256 '+str(apk_meta.st_size)+' '+digest)
+              print('ANDROID_UNSIGNED_APK_EXACT_IDENTITY_AND_PROVIDER_REPORT_VERIFIED_NO_SIGN_NO_UPLOAD_NO_INSTALL')
+              print('ANDROID_UNSIGNED_APK_REPORT_ATTRIBUTION_ONLY_NO_MERGER_BYTE_LINEAGE_PROOF')
+          except Exception:
+              print(stage,file=sys.stderr);sys.exit(1)
+          PY
