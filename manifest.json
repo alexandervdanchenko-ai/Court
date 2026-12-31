@@ -222,6 +222,21 @@
       "path": "patches/server/robokassa-invoice-binding-test.py.txt",
       "bytes": 8284,
       "sha256": "cd8972feebc56c0bcc99951ce7a842f88e789db58eaffb8011b44ea2a3655bec"
+    },
+    {
+      "path": "patches/ios/hearing-zone-neutral-wording.patch",
+      "bytes": 3359,
+      "sha256": "35f6c67a584eaf798bfd8cf91cb25336a4557e0e8717765757d41ce38c44afe5"
+    },
+    {
+      "path": "patches/android/hearing-label-neutral-presentation.patch",
+      "bytes": 7867,
+      "sha256": "ef3644b35117eebe59b819568a5ccc1cc2b22ca46a30e89c0de24c41e66a3324"
+    },
+    {
+      "path": "patches/android/CommercialHearingLabelTest.kt.txt",
+      "bytes": 3316,
+      "sha256": "5b05aa579f139457ed186c49ffd6a1c86689a4976577abe7d4b0578fa38a8b90"
     }
   ],
   "checks": {
@@ -244,7 +259,8 @@
       "ios_truthful_copy_unsigned_compile": 52900475019,
       "macos_synthetic_qt_bundle": 52899605180,
       "macos_responsive_component": 52900090009,
-      "macos_standard_theme_fixture": 52904056333
+      "macos_standard_theme_fixture": 52904056333,
+      "ios_neutral_wording_unsigned_compile": 52928933439
     },
     "latest_native_proof_scope": {
       "android_calendar_unsigned_compile": "Release-variant unsigned compile only; no APK uploaded, no device acceptance.",
@@ -258,7 +274,8 @@
       "ios_truthful_copy_unsigned_compile": "Unsigned iOS commercial scheme compile only; archived pure localized-copy test is not a native UI or device proof.",
       "macos_synthetic_qt_bundle": "Synthetic native Qt bundle build and smoke only; not a commercial application or installer.",
       "macos_responsive_component": "Isolated two-wheel offscreen native component tests only; not commercial Darwin startup acceptance.",
-      "macos_standard_theme_fixture": "Five fake Standard theme unit tests and synthetic native offscreen/Cocoa fixture success only; not a commercial macOS app or approved normal launch. Standalone test text duplicates test contained in patch for review, not second application."
+      "macos_standard_theme_fixture": "Five fake Standard theme unit tests and synthetic native offscreen/Cocoa fixture success only; not a commercial macOS app or approved normal launch. Standalone test text duplicates test contained in patch for review, not second application.",
+      "ios_neutral_wording_unsigned_compile": "Unsigned compile of exact neutral-copy revision only; prior simulator success is a different revision; no device, signing, IPA or release."
     },
     "local_synthetic_metadata_only": {
       "android_release_metadata_r2": {
@@ -280,7 +297,8 @@
       "windows_client_directory_empty_state": "Synthetic test-only revised 7/7 local checks; no Qt, real client records, profile or actual commercial build.",
       "windows_client_directory_edit_focus": "Seven exact synthetic tests independent pass; whole private source derivative not independently reconstructed, no Qt or commercial build/native proof. Test-only R2 real clear delta depends on empty-state patch.",
       "v2_payment_provider_visibility": "Synthetic Flask route regression: baseline 9/12, revised 12/12; six existing YooKassa selection/status checks and two ownership/final-lease guard checks preserved. No live provider, payment, license, real account or production deployment verified.",
-      "robokassa_invoice_binding_fixture": "Nonshipping synthetic invoice binding only. Author 20/20 incl file/reopen/concurrent; independently exact bytes checked and 17 methods run against separate in-memory subclass, plus 11 invalid-input negatives; no independent repeat of 3 actual file/reopen/concurrency tests. Not migration, real Robokassa integration or authority, payment/license/SBP/fiscal acceptance."
+      "robokassa_invoice_binding_fixture": "Nonshipping synthetic invoice binding only. Author 20/20 incl file/reopen/concurrent; independently exact bytes checked and 17 methods run against separate in-memory subclass, plus 11 invalid-input negatives; no independent repeat of 3 actual file/reopen/concurrency tests. Not migration, real Robokassa integration or authority, payment/license/SBP/fiscal acceptance.",
+      "android_hearing_label_neutral": "Exact source-only review; full91 focused JVM run52929175030 failed execution, no native PASS or APK. Standalone .kt.txt duplicates test already inside patch; do not apply twice."
     }
   }
 }
