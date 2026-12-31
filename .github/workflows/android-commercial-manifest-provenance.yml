@@ -1,0 +1,399 @@
+name: Android commercial manifest-merger provider provenance (review only)
+
+'on':
+  push:
+    branches:
+      - 'review/android-commercial-manifest-provenance-r4-20261231'
+
+permissions:
+  contents: read
+
+jobs:
+  manifest_provenance:
+    if: >-
+      github.event_name == 'push' &&
+      github.repository == 'alexandervdanchenko-ai/Court' &&
+      github.ref == 'refs/heads/review/android-commercial-manifest-provenance-r4-20261231' &&
+      github.event.created == false &&
+      github.event.deleted == false &&
+      github.event.forced == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      SOURCE_COMMIT: '435f2cb61d75e440612c1a5d35dbe82f18e80d6c'
+    steps:
+      - name: Checkout the event commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify the reviewed source snapshot
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import hashlib, json, os, re, subprocess, sys
+          from pathlib import Path
+
+          def require(value):
+              if not value:
+                  raise ValueError('gate')
+
+          def git(*args):
+              return subprocess.check_output(['git', *args], stderr=subprocess.DEVNULL)
+
+          def verify():
+              safe_root = 'edaac761ab9155cc6e4d33ee49d4e087703fe1dc'
+              source = os.environ['SOURCE_COMMIT']
+              source_tree = '75d5f7fa1783c872085e0a6baec85141989c1612'
+              android_tree = '0ecad1b9009b9079ac6169f0629dacd930e827e1'
+              fileset = 'd59fbbbc5b1b4cdce5712e4cbdd4528985c5139e8b8b6145b6b91df1cba1ab91'
+              workflow = '.github/workflows/android-commercial-manifest-provenance.yml'
+              require(re.fullmatch(r'[0-9a-f]{40}', source))
+              require(os.environ['GITHUB_EVENT_NAME'] == 'push')
+              require(os.environ['GITHUB_REF'] == 'refs/heads/review/android-commercial-manifest-provenance-r4-20261231')
+              require(os.environ['GITHUB_REPOSITORY'] == 'alexandervdanchenko-ai/Court')
+              event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_bytes())
+              require(event['created'] is False and event['deleted'] is False and event['forced'] is False)
+              require(event['ref'] == os.environ['GITHUB_REF'])
+              require(event['before'] == source and event['after'] == os.environ['GITHUB_SHA'])
+              require(git('rev-parse', 'HEAD').decode().strip() == os.environ['GITHUB_SHA'])
+              require(git('show', '-s', '--format=%P', 'HEAD').decode().strip() == source)
+              require(git('show', '-s', '--format=%P', source).decode().strip() == safe_root)
+              require(git('show', '-s', '--format=%P', safe_root).decode().strip() == '')
+              require(git('rev-parse', safe_root + '^{tree}').decode().strip() == '7c1be4ca49ffc3511f6ab436260fc399a5c1cc66')
+              require(git('rev-parse', source + '^{tree}').decode().strip() == source_tree)
+              require(git('rev-parse', 'HEAD:android').decode().strip() == android_tree)
+              expected_change = b'A\0' + workflow.encode('ascii') + b'\0'
+              require(git('diff-tree', '--no-commit-id', '--name-status', '--no-renames', '-r', '-z', source, 'HEAD') == expected_change)
+              require(not git('status', '--porcelain', '--untracked-files=all'))
+              require(not git('clean', '-ndx'))  # preview only, includes ignored leftovers
+              rows = {}
+              workflow_seen = False
+              for record in git('ls-tree', '-r', '-z', '--full-tree', 'HEAD').split(b'\0'):
+                  if not record:
+                      continue
+                  meta, raw_path = record.split(b'\t', 1)
+                  mode, kind, oid = meta.decode('ascii').split(' ')
+                  path = raw_path.decode('utf-8', 'strict')
+                  require(re.fullmatch(r'[A-Za-z0-9._/-]+', path))
+                  require(all(p not in ('', '.', '..', '.git') for p in path.split('/')))
+                  require(kind == 'blob' and mode in ('100644', '100755'))
+                  require(re.fullmatch(r'[0-9a-f]{40}', oid))
+                  file = Path(path)
+                  require(file.is_file() and not file.is_symlink())
+                  raw = file.read_bytes()
+                  require(len(raw) == int(git('cat-file', '-s', oid)))
+                  require(raw == git('cat-file', 'blob', oid))
+                  require(git('hash-object', '--no-filters', '--', path).decode().strip() == oid)
+                  if path == workflow:
+                      require(not workflow_seen and mode == '100644')
+                      workflow_seen = True
+                  else:
+                      require(path.startswith('android/') and path not in rows)
+                      rows[path] = f'{mode} {len(raw)} {hashlib.sha256(raw).hexdigest()}  {path}\n'
+              require(workflow_seen and len(rows) == 90)
+              canonical = ''.join(rows[p] for p in sorted(rows)).encode('utf-8')
+              require(hashlib.sha256(canonical).hexdigest() == fileset)
+
+          try:
+              verify()
+          except Exception:
+              print('Source provenance gate failed.', file=sys.stderr)
+              sys.exit(1)
+          print('Reviewed source provenance gate passed.')
+          PY
+      - name: Verify the installed toolchain and Gradle wrapper
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -x "${JAVA_HOME_17_X64:?}/bin/java"
+          "${JAVA_HOME_17_X64}/bin/java" -version 2>&1 | grep -Eq '(openjdk|java) version "17\.'
+          test "${ANDROID_HOME:?}" = '/usr/local/lib/android/sdk'
+          test "${ANDROID_SDK_ROOT:?}" = "$ANDROID_HOME"
+          test -r "$ANDROID_HOME/platforms/android-36/android.jar"
+          test -x "$ANDROID_HOME/build-tools/36.0.0/aapt2"
+          printf '%s  %s\n' '81a82aaea5abcc8ff68b3dfcb58b3c3c429378efd98e7433460610fecd7ae45f' 'android/gradle/wrapper/gradle-wrapper.jar' | sha256sum --check --status
+          grep -Fqx 'distributionUrl=https\://services.gradle.org/distributions/gradle-8.13-bin.zip' android/gradle/wrapper/gradle-wrapper.properties
+          grep -Fqx 'distributionSha256Sum=20f1b1176237254a6fc204d8434196fa11a4cfb387567519c61556e8710aed78' android/gradle/wrapper/gradle-wrapper.properties
+          printf '%s\n' 'Pinned toolchain and wrapper checks passed.'
+      - name: Generate the release manifest and bounded provenance metadata only
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd android
+          audit_root="$(mktemp -d)"
+          trap 'rm -rf -- "$audit_root" 2>/dev/null || true' EXIT
+          isolated_home="$audit_root/home"
+          gradle_home="$audit_root/gradle"
+          mkdir -p "$isolated_home" "$gradle_home"
+          java_home="${JAVA_HOME_17_X64:?}"
+          cat >"$audit_root/review.init.gradle" <<'GROOVY'
+          import groovy.json.JsonOutput
+          import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+          import org.gradle.api.artifacts.component.ProjectComponentIdentifier
+
+          def state = new File(System.getenv('REVIEW_STATE'))
+          def reportDestination = new File(System.getenv('REVIEW_METADATA'))
+          gradle.projectsEvaluated {
+              def app = gradle.rootProject.project(':app')
+              state.text = 'HOLD_AGP_VERSION'
+              if (app.extensions.getByName('androidComponents').pluginVersion.version != '8.13.2') {
+                  throw new GradleException('Manifest review AGP version mismatch.')
+              }
+              state.text = 'HOLD_TASK_EXECUTION'
+              app.tasks.named('processReleaseMainManifest').configure { manifestTask ->
+                  manifestTask.doLast {
+                      state.text = 'HOLD_RESOLUTION_METADATA'
+                      def cfg = app.configurations.getByName('releaseRuntimeClasspath')
+                      if (!cfg.canBeResolved) throw new GradleException('Manifest review configuration unavailable.')
+                      def components = []
+                      cfg.incoming.resolutionResult.allComponents.each { c ->
+                          if (c.id instanceof ModuleComponentIdentifier) {
+                              components.add([group: c.id.group, artifact: c.id.module, version: c.id.version])
+                          } else if (!(c.id instanceof ProjectComponentIdentifier)) {
+                              throw new GradleException('Unexpected manifest review component type.')
+                          }
+                      }
+                      if (components.size() < 1 || components.size() > 150) {
+                          throw new GradleException('Manifest review component count exceeded.')
+                      }
+                      state.text = 'HOLD_TASK_OUTPUT_SCHEMA'
+                      // AGP's actual task output properties, verified against declared task outputs.
+                      File merged = manifestTask.mergedManifest.get().asFile
+                      File mergerReport = manifestTask.reportFile.get().asFile
+                      def outputs = manifestTask.outputs.files.files
+                      if (!outputs.contains(merged) || !outputs.contains(mergerReport)) {
+                          throw new GradleException('Unrecognized manifest review task outputs.')
+                      }
+                      def inputs = manifestTask.inputs.files.files.findAll {
+                          it.name == 'AndroidManifest.xml'
+                      }.collect { it.absolutePath }
+                      if (inputs.size() < 1 || inputs.size() > 128 ||
+                          inputs.any { it.length() > 4096 } ||
+                          merged.absolutePath.length() > 4096 || mergerReport.absolutePath.length() > 4096) {
+                          throw new GradleException('Manifest review path count or length exceeded.')
+                      }
+                      reportDestination.text = JsonOutput.toJson([
+                          components: components,
+                          manifestInputs: inputs,
+                          mergedManifest: merged.absolutePath,
+                          mergerReport: mergerReport.absolutePath
+                      ])
+                      state.text = 'READY_METADATA'
+                  }
+              }
+          }
+          gradle.taskGraph.whenReady { graph ->
+              def allowed = [
+                  ':app:preBuild',
+                  ':app:preReleaseBuild',
+                  ':app:extractDeepLinksRelease',
+                  ':app:generateReleaseResValues',
+                  ':app:processReleaseNavigationResources',
+                  ':app:processReleaseMainManifest'
+              ] as Set
+              def paths = graph.allTasks*.path
+              if (paths.count(':app:processReleaseMainManifest') != 1 ||
+                  paths.size() > allowed.size() || !allowed.containsAll(paths)) {
+                  state.text = 'HOLD_TASK_GRAPH'
+                  throw new GradleException('Unexpected manifest review task graph.')
+              }
+          }
+          GROOVY
+          if ! env -i HOME="$isolated_home" GRADLE_USER_HOME="$gradle_home" JAVA_HOME="$java_home" PATH="$java_home/bin:/usr/bin:/bin" ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" REVIEW_METADATA="$audit_root/metadata.json" REVIEW_STATE="$audit_root/state.txt" LC_ALL=C.UTF-8 bash ./gradlew --no-daemon --no-build-cache --no-configuration-cache --console=plain --quiet --warning-mode=none -Pandroid.builder.sdkDownload=false -Porg.gradle.java.installations.auto-download=false --init-script "$audit_root/review.init.gradle" :app:processReleaseMainManifest >"$audit_root/manifest.log" 2>&1; then
+              # Never print the local state file itself or the Gradle log.
+              if [[ -f "$audit_root/state.txt" && ! -L "$audit_root/state.txt" && "$(wc -c <"$audit_root/state.txt")" -le 64 ]]; then
+                  case "$(<"$audit_root/state.txt")" in
+                      HOLD_TASK_GRAPH) printf '%s\n' 'HOLD_TASK_GRAPH' >&2 ;;
+                      HOLD_AGP_VERSION) printf '%s\n' 'HOLD_AGP_VERSION' >&2 ;;
+                      HOLD_RESOLUTION_METADATA) printf '%s\n' 'HOLD_RESOLUTION_METADATA' >&2 ;;
+                      HOLD_TASK_OUTPUT_SCHEMA) printf '%s\n' 'HOLD_TASK_OUTPUT_SCHEMA' >&2 ;;
+                      *) printf '%s\n' 'HOLD_TASK_EXECUTION' >&2 ;;
+                  esac
+              else
+                  printf '%s\n' 'HOLD_TASK_EXECUTION' >&2
+              fi
+              exit 1
+          fi
+          if [[ ! -f "$audit_root/state.txt" || -L "$audit_root/state.txt" || "$(wc -c <"$audit_root/state.txt")" -gt 64 || "$(<"$audit_root/state.txt")" != 'READY_METADATA' ]]; then
+              printf '%s\n' 'HOLD_TASK_OUTPUT_SCHEMA' >&2
+              exit 1
+          fi
+          if ! git diff --quiet HEAD -- 2>/dev/null; then
+              printf '%s\n' 'HOLD_SOURCE_CHANGED' >&2
+              exit 1
+          fi
+          if ! tracked="$(git status --porcelain --untracked-files=no 2>/dev/null)" || [[ -n "$tracked" ]]; then
+              printf '%s\n' 'HOLD_SOURCE_CHANGED' >&2
+              exit 1
+          fi
+          if [[ -e app/build/outputs/apk || -e app/build/outputs/bundle ]]; then
+              printf '%s\n' 'HOLD_UNEXPECTED_BUILD_OUTPUT' >&2
+              exit 1
+          fi
+          python3 -I - "$audit_root/metadata.json" "$gradle_home" "$PWD" <<'PY'
+          import json, re, sys
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          NS = '{http://schemas.android.com/apk/res/android}'
+          HEADER = '-- Merging decision tree log ---'
+          CLASS = re.compile(r'androidx(?:\.[A-Za-z0-9_$]+)+')
+          GROUP = re.compile(r'androidx(?:\.[a-z0-9]+)+')
+          ARTIFACT = re.compile(r'[a-z0-9][a-z0-9_.-]{0,79}')
+          VERSION = re.compile(r'[0-9][a-zA-Z0-9_.-]{0,47}')
+          METADATA_TOKEN = re.compile(r'[A-Za-z0-9_.-]{1,120}')
+          ACTION = re.compile(r'(?:ADDED|INJECTED|MERGED|REJECTED|IMPLIED|CONVERTED) from .+')
+          ADD = re.compile(r'ADDED from \[([a-z0-9.]+):([a-z0-9_.-]+):([A-Za-z0-9_.-]+)\] (.+)')
+          POSITION = re.compile(r':[0-9]{1,6}(?::[0-9]{1,6})?(?:-[0-9]{1,6}(?::[0-9]{1,6})?)?')
+          ATTRIBUTE = re.compile(r'\t[A-Za-z][A-Za-z0-9_.:-]{0,160}')
+          ATTR_ACTION = re.compile(r'\t\t(?:ADDED|INJECTED|MERGED|REJECTED|IMPLIED|CONVERTED) from .+')
+          NODE_HEADER = re.compile(r'[A-Za-z][A-Za-z0-9_.:-]*(?:#[\x20-\x7e]{1,512})?')
+          HOLDS = frozenset({
+              'HOLD_METADATA', 'HOLD_COORDINATE', 'HOLD_MAPPING', 'HOLD_REPORT',
+              'HOLD_SCHEMA_CHARSET', 'HOLD_SCHEMA_HEADER', 'HOLD_SCHEMA_LINE_BOUND', 'HOLD_SCHEMA_PROVIDER_COUNT', 'HOLD_SCHEMA_NODE_COUNT', 'HOLD_SCHEMA_ORIGIN_FORMAT', 'HOLD_SCHEMA_ATTR_HEADER', 'HOLD_SCHEMA_ATTR_COUNT', 'HOLD_SCHEMA_BOUNDARY', 'HOLD_IDENTITY', 'HOLD_SOURCE_MANIFEST', 'HOLD_INTERNAL',
+          })
+
+          class Hold(Exception):
+              pass
+
+          def require(condition, code):
+              if not condition:
+                  raise Hold(code)
+
+          def regular_bounded(path, root, limit, code):
+              require(path.is_absolute() and path.is_relative_to(root) and '..' not in path.parts, code)
+              canonical = path.resolve(strict=True)
+              require(canonical == path and canonical.is_relative_to(root), code)
+              require(not path.is_symlink() and path.is_file(), code)
+              require(0 < canonical.stat().st_size <= limit, code)
+              raw = canonical.read_bytes()
+              require(0 < len(raw) <= limit, code)
+              return raw
+
+          def strict_json_object(pairs):
+              result = {}
+              for key, value in pairs:
+                  require(key not in result, 'HOLD_METADATA')
+                  result[key] = value
+              return result
+
+          def coordinate(row):
+              require(isinstance(row, dict) and set(row) == {'group', 'artifact', 'version'}, 'HOLD_METADATA')
+              vals = tuple(row[k] for k in ('group', 'artifact', 'version'))
+              require(all(isinstance(v, str) and METADATA_TOKEN.fullmatch(v) for v in vals), 'HOLD_METADATA')
+              return vals
+
+          def xml(raw, code):
+              require(b'<!DOCTYPE' not in raw.upper() and b'<!ENTITY' not in raw.upper(), code)
+              try:
+                  doc = ET.fromstring(raw)
+              except ET.ParseError:
+                  raise Hold(code)
+              require(doc.tag == 'manifest', code)
+              return doc
+
+          def provider(doc, code):
+              apps = doc.findall('application')
+              require(len(apps) == 1, code)
+              direct = apps[0].findall('provider')
+              require(len(direct) == 1 and len(doc.findall('.//provider')) == 1, code)
+              name = direct[0].get(NS + 'name')
+              require(isinstance(name, str) and len(name) <= 160 and CLASS.fullmatch(name), code)
+              return name
+
+          def origin_line(report, name):
+              try:
+                  data = report.decode('utf-8', 'strict')
+              except UnicodeError:
+                  raise Hold('HOLD_REPORT')
+              require(all(c in '\t\n' or '\x20' <= c <= '\x7e' for c in data), 'HOLD_SCHEMA_CHARSET')
+              lines = data.splitlines()
+              require(2 <= len(lines) <= 10000 and lines[0] == HEADER and lines.count(HEADER) == 1, 'HOLD_SCHEMA_HEADER')
+              require(all(len(s) <= 8192 for s in lines), 'HOLD_SCHEMA_LINE_BOUND')
+              provider_headers = [i for i, s in enumerate(lines) if s.startswith('provider#')]
+              require(len(provider_headers) == 1, 'HOLD_SCHEMA_PROVIDER_COUNT')
+              i = provider_headers[0]
+              require(lines[i] == 'provider#' + name and i + 1 < len(lines), 'HOLD_IDENTITY')
+              j = i + 1
+              nodes = []
+              while j < len(lines) and ACTION.fullmatch(lines[j]):
+                  nodes.append(lines[j]); j += 1
+              # An ADDED node record is the only admitted origin. Attribute records are never origins.
+              require(len(nodes) == 1, 'HOLD_SCHEMA_NODE_COUNT')
+              added = ADD.fullmatch(nodes[0])
+              require(added is not None, 'HOLD_SCHEMA_ORIGIN_FORMAT')
+              # Recognize the documented tab-separated record structure; never interpret an attribute as a node.
+              while j < len(lines) and lines[j].startswith('\t'):
+                  require(ATTRIBUTE.fullmatch(lines[j]) is not None, 'HOLD_SCHEMA_ATTR_HEADER')
+                  j += 1
+                  attrs = 0
+                  while j < len(lines) and ATTR_ACTION.fullmatch(lines[j]):
+                      j += 1; attrs += 1
+                  require(attrs > 0, 'HOLD_SCHEMA_ATTR_COUNT')
+              if j < len(lines):
+                  require(not ACTION.fullmatch(lines[j]) and NODE_HEADER.fullmatch(lines[j]), 'HOLD_SCHEMA_BOUNDARY')
+              coord = tuple(added.group(k) for k in (1, 2, 3))
+              g, a, v = coord
+              require(len(g) <= 120 and GROUP.fullmatch(g) and ARTIFACT.fullmatch(a) and VERSION.fullmatch(v), 'HOLD_COORDINATE')
+              require('SNAPSHOT' not in v.upper() and '+' not in v, 'HOLD_COORDINATE')
+              return coord, added.group(4)
+
+          def audit(meta_file, gradle_root, android_root):
+              audit_root = gradle_root.parent
+              raw = regular_bounded(meta_file, audit_root, 256 * 1024, 'HOLD_METADATA')
+              try:
+                  meta = json.loads(raw.decode('utf-8', 'strict'), object_pairs_hook=strict_json_object)
+              except (ValueError, UnicodeError):
+                  raise Hold('HOLD_METADATA')
+              require(isinstance(meta, dict) and set(meta) == {'components', 'manifestInputs', 'mergedManifest', 'mergerReport'}, 'HOLD_METADATA')
+              rows = meta['components']
+              require(isinstance(rows, list) and 1 <= len(rows) <= 150, 'HOLD_METADATA')
+              coords = [coordinate(r) for r in rows]
+              require(len(set(coords)) == len(coords) and ('androidx.core', 'core-ktx', '1.17.0') in coords, 'HOLD_COORDINATE')
+              inputs = meta['manifestInputs']
+              require(isinstance(inputs, list) and 1 <= len(inputs) <= 128, 'HOLD_METADATA')
+              require(all(isinstance(p, str) and 1 <= len(p) <= 4096 and '\x00' not in p and '\n' not in p and '\r' not in p for p in inputs), 'HOLD_MAPPING')
+              require(len(set(inputs)) == len(inputs), 'HOLD_MAPPING')
+              require(all(Path(p).is_absolute() and Path(p).name == 'AndroidManifest.xml' and '..' not in Path(p).parts for p in inputs), 'HOLD_MAPPING')
+              app_build = android_root / 'app' / 'build'
+              require(isinstance(meta['mergedManifest'], str) and len(meta['mergedManifest']) <= 4096, 'HOLD_METADATA')
+              merged = Path(meta['mergedManifest'])
+              require(merged.name == 'AndroidManifest.xml', 'HOLD_IDENTITY')
+              merged_xml = xml(regular_bounded(merged, app_build, 256 * 1024, 'HOLD_IDENTITY'), 'HOLD_IDENTITY')
+              require(merged_xml.get('package') == 'ru.danchenko.courtmonitor.commercial', 'HOLD_IDENTITY')
+              require(merged_xml.get(NS + 'sharedUserId') is None, 'HOLD_IDENTITY')
+              name = provider(merged_xml, 'HOLD_IDENTITY')
+              main = android_root / 'app' / 'src' / 'main' / 'AndroidManifest.xml'
+              main_xml = xml(regular_bounded(main, android_root, 256 * 1024, 'HOLD_SOURCE_MANIFEST'), 'HOLD_SOURCE_MANIFEST')
+              require(not main_xml.findall('.//provider'), 'HOLD_SOURCE_MANIFEST')
+              expected_report = app_build / 'outputs' / 'logs' / 'manifest-merger-release-report.txt'
+              require(isinstance(meta['mergerReport'], str) and meta['mergerReport'] == str(expected_report), 'HOLD_REPORT')
+              report = regular_bounded(expected_report, app_build, 512 * 1024, 'HOLD_REPORT')
+              coord, location = origin_line(report, name)
+              require(coords.count(coord) == 1, 'HOLD_COORDINATE')
+              # Do not dereference a path from the report. Intersect the actual node record
+              # with exactly one declared Gradle task input, then restrict that input to the
+              # fresh isolated Gradle home. No cache directory traversal or filename guessing.
+              matches = [p for p in inputs if location.startswith(p) and POSITION.fullmatch(location[len(p):])]
+              require(len(matches) == 1, 'HOLD_MAPPING')
+              source = Path(matches[0])
+              source_xml = xml(regular_bounded(source, gradle_root, 256 * 1024, 'HOLD_SOURCE_MANIFEST'), 'HOLD_SOURCE_MANIFEST')
+              require(provider(source_xml, 'HOLD_SOURCE_MANIFEST') == name, 'HOLD_MAPPING')
+              return coord, name
+
+          try:
+              gradle_root = Path(sys.argv[2]).resolve(strict=True)
+              android_root = Path(sys.argv[3]).resolve(strict=True)
+              coord, name = audit(Path(sys.argv[1]), gradle_root, android_root)
+          except Hold as err:
+              code = err.args[0] if err.args and err.args[0] in HOLDS else 'HOLD_INTERNAL'
+              raise SystemExit(code)
+          except Exception:
+              raise SystemExit('HOLD_INTERNAL')
+          print('PROVENANCE_DISCOVERED_NOT_ACCEPTED coordinate=' + ':'.join(coord) + ' class=' + name)
+          PY
