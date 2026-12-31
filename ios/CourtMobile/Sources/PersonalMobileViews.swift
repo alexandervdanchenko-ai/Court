@@ -126,14 +126,17 @@ struct PersonalCaseList: View {
     }
 
     private func row(_ c:PersonalReaderCase,agenda:Bool,reference:Date) -> some View {
-        VStack(alignment:.leading,spacing:5) {
-            Text("№ "+(c.number.isEmpty ? "не указан" : c.number)).font(.headline).foregroundStyle(CourtDesign.text)
+        let number=c.number.trimmingCharacters(in:.whitespacesAndNewlines)
+        let court=c.court_name.trimmingCharacters(in:.whitespacesAndNewlines)
+        let instance=c.instance.trimmingCharacters(in:.whitespacesAndNewlines)
+        return VStack(alignment:.leading,spacing:5) {
+            Text("№ "+(number.isEmpty ? "не указан" : number)).font(.headline).foregroundStyle(CourtDesign.text)
                 .fixedSize(horizontal:false,vertical:true)
-            Text(c.court_name.isEmpty ? "Суд не указан" : c.court_name)
+            Text(court.isEmpty ? "Суд не указан" : court)
                 .font(.subheadline).foregroundStyle(CourtDesign.muted)
                 .fixedSize(horizontal:false,vertical:true)
-            if !c.instance.isEmpty {
-                Text(c.instance).font(.caption).foregroundStyle(CourtDesign.muted)
+            if !instance.isEmpty {
+                Text(instance).font(.caption).foregroundStyle(CourtDesign.muted)
                     .fixedSize(horizontal:false,vertical:true)
             }
             if let hearing=PersonalHearingDate.parse(c.next_hearing) {
