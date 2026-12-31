@@ -267,6 +267,21 @@
       "path": "patches/macos/native-two-process-lock-fixture.patch",
       "bytes": 8167,
       "sha256": "77610b8c364adf3eb4841f8391b57afde9537ba67b9ed3583153d4a58b95eae4"
+    },
+    {
+      "path": "patches/windows/registry-search-ics-preservation-union.patch",
+      "bytes": 6645,
+      "sha256": "89671f6c9863ec6058b249cf4bd1eeb26f417e7e9c70793eede1d1c48688beae"
+    },
+    {
+      "path": "patches/windows/update-progress-display-boundary.patch",
+      "bytes": 6427,
+      "sha256": "c51b207eb0816ce7056cbd892ab6ea9bfc417a9e6704ae4ca64178970a25a2a5"
+    },
+    {
+      "path": "patches/windows/register-xlsx-literal-text.patch",
+      "bytes": 4180,
+      "sha256": "ee49d430140d67cd6be098741cdb6f2974eaf65b128a899a316ea4e4def5ca6c"
     }
   ],
   "checks": {
@@ -344,7 +359,11 @@
       "robokassa_invoice_binding_fixture": "Nonshipping synthetic invoice binding only. Author 20/20 incl file/reopen/concurrent; independently exact bytes checked and 17 methods run against separate in-memory subclass, plus 11 invalid-input negatives; no independent repeat of 3 actual file/reopen/concurrency tests. Not migration, real Robokassa integration or authority, payment/license/SBP/fiscal acceptance.",
       "android_hearing_label_neutral": "Exact source-only review; full91 focused JVM run52929175030 failed execution, no native PASS or APK. Standalone .kt.txt duplicates test already inside patch; do not apply twice.",
       "v2_retry_visibility": "Minimal order_view non-YooKassa retry flag false. Author isolated GET Flask 5/13 baseline, 13/13 revised; independent exact source and 384 synthetic order_view scenarios pass; no independent Flask run, no live payment or provider acceptance.",
-      "macos_bundle_namespace": "Dormant pure lexical bundle namespace planner and separate exact synthetic test patch. Independent 4/4 CPython tests, no real filesystem/profile, runtime caller, macOS startup or commercial acceptance."
+      "macos_bundle_namespace": "Dormant pure lexical bundle namespace planner and separate exact synthetic test patch. Independent 4/4 CPython tests, no real filesystem/profile, runtime caller, macOS startup or commercial acceptance.",
+      "windows_registry_ics_union": "Exact current-parent source-only union, eight independent AST-isolated synthetic tests passed (registry four, ICS four). Existing export is not truncated when generation fails; no general atomic-write guarantee. Native Qt and installer not accepted.",
+      "windows_update_progress_display": "Five independent synthetic tests and two reproduced initial display defects. Presentation only; normal byte range preserved, future huge-size case normalized, unknown total uses busy display. No updater logic, native Qt or installer acceptance.",
+      "windows_register_xlsx_literal_text": "Independent actual openpyxl synthetic serialization/readback: baseline 1/3, corrected 3/3 twice; text, leading zero, date, ordinal and structure preserved. No spreadsheet app execution, native Excel or installer acceptance.",
+      "android_two_actual_compiles": "GitHub Actions 52946410359: both exact baseline and offline-overlay compile class receipts passed. Subsequent 52948222089 stopped at graph stability check; no manifest identity, APK, device, selected AAR identity or release acceptance."
     }
   }
 }

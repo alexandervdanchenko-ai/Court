@@ -1,0 +1,141 @@
+--- a/courtmon/ui_main.py
++++ b/courtmon/ui_main.py
+@@ -124,11 +124,12 @@
+ 
+ def _registry_matches_text(case, groups_of, text):
+     """Match the normalized filter; avoid materializing fields for a blank filter."""
++    text = " ".join(text.split())
+     if not text:
+         return True
+     hay = " ".join([str(case[k] or "") for k in ("client", "number", "uid", "court_name", "parties", "notes",
+                                                   "result", "opponent")] + [g for _i, g in groups_of.get(case["id"], [])]).lower()
+-    return text in hay
++    return text in " ".join(hay.split())
+ 
+ STATE_FILTERS = [
+     ("active", "Все, кроме архива"),
+@@ -1695,8 +1696,9 @@
+         if not path:
+             return
+         try:
++            payload = CAL.ics_bytes(self.db)
+             with open(path, "wb") as f:
+-                f.write(CAL.ics_bytes(self.db))
++                f.write(payload)
+         except OSError as ex:
+             QMessageBox.warning(self, "Календарь", f"Не удалось сохранить файл: {ex}"); return
+         if QMessageBox.question(self, "Календарь", "Файл сохранён. Открыть его сейчас (события будут предложены к "
+--- a/tests/test_registry_blank_filter.py
++++ b/tests/test_registry_blank_filter.py
+@@ -43,3 +43,26 @@
+         text = raw.lower().strip()
+         assert [_registry_matches_text(c, groups, text) for c in cases] == [
+             _previous(c, groups, text) for c in cases]
++
++
++def test_registry_filter_matches_pasted_and_parsed_whitespace_in_names():
++    for value in ("Учебный Клиент", "Учебный  Клиент", "Учебный\u00a0Клиент",
++                  "Учебный\tКлиент", "Учебный\nКлиент"):
++        case = _case(1)
++        case["client"] = value
++        for query in ("УЧЕБНЫЙ КЛИЕНТ", "учебный  клиент", "учебный\u00a0клиент",
++                      "учебный\tклиент", "учебный\nклиент"):
++            assert _registry_matches_text(case, {}, query.lower().strip())
++        assert not _registry_matches_text(case, {}, "учебныйклиент")
++        assert not _registry_matches_text(case, {}, "учебный другой")
++
++
++def test_registry_filter_whitespace_in_groups_and_blank_shortcut():
++    case = _case(1)
++    groups = {1: [(1, "Новая\nГруппа")]}
++    assert _registry_matches_text(case, groups, "новая группа")
++    assert _registry_matches_text(case, groups, "новая\u00a0группа")
++    assert not _registry_matches_text(case, groups, "новая другая")
++    case.reads = 0
++    assert _registry_matches_text(case, groups, " \t\n\u00a0")
++    assert case.reads == 0
+--- /dev/null
++++ b/tests/test_ics_export_preparation.py
+@@ -0,0 +1,82 @@
++"""Offline regression: an ICS generation failure must not truncate an existing export."""
++import ast
++import pathlib
++import tempfile
++import types
++import sys
++import unittest
++from unittest.mock import patch, Mock
++
++SOURCE = None
++
++
++def load_export_method(source, globals_):
++    """Compile the actual UI method only; no Qt or application profile required."""
++    tree = ast.parse(source)
++    matches = [node for node in ast.walk(tree)
++               if isinstance(node, ast.FunctionDef) and node.name == "export_ics"]
++    if len(matches) != 1:
++        raise AssertionError("Expected one export_ics implementation")
++    ns = dict(globals_)
++    exec(compile(ast.Module(body=matches, type_ignores=[]), "ui_main.py", "exec"), ns)
++    return ns["export_ics"]
++
++
++class IcsExportPreparationTests(unittest.TestCase):
++    def setUp(self):
++        self.temp = tempfile.TemporaryDirectory()
++        self.addCleanup(self.temp.cleanup)
++        self.root = pathlib.Path(self.temp.name)
++        self.path = self.root / "synthetic.ics"
++
++    def run_export(self, generate, *, selected=True):
++        package = types.ModuleType("offline_calendar_export_fixture")
++        package.calendar_sync = types.SimpleNamespace(ics_bytes=generate)
++        messages = types.SimpleNamespace(warning=Mock(), question=Mock(return_value=0), Yes=1)
++        opener = types.SimpleNamespace(openUrl=Mock())
++        dialog = types.SimpleNamespace(getSaveFileName=Mock(return_value=(
++            str(self.path) if selected else "", "")))
++        source = SOURCE or (pathlib.Path(__file__).resolve().parents[1] /
++                            "courtmon" / "ui_main.py").read_text(encoding="utf-8")
++        with patch.dict(sys.modules, {package.__name__: package}):
++            method = load_export_method(source, {
++                "__package__": package.__name__, "QFileDialog": dialog,
++                "QMessageBox": messages, "QDesktopServices": opener,
++                "QUrl": types.SimpleNamespace(fromLocalFile=lambda path: path),
++                "app_dir": lambda: self.root,
++            })
++            method(types.SimpleNamespace(db=object()))
++        return messages, opener
++
++    def test_existing_export_survives_generation_failure(self):
++        self.path.write_bytes(b"synthetic previous export")
++        messages, opener = self.run_export(Mock(side_effect=OSError("synthetic read failure")))
++        self.assertEqual(self.path.read_bytes(), b"synthetic previous export")
++        messages.warning.assert_called_once()
++        messages.question.assert_not_called()
++        opener.openUrl.assert_not_called()
++
++    def test_generation_failure_does_not_create_new_file(self):
++        messages, opener = self.run_export(Mock(side_effect=OSError("synthetic read failure")))
++        self.assertFalse(self.path.exists())
++        messages.warning.assert_called_once()
++        opener.openUrl.assert_not_called()
++
++    def test_successful_explicit_replace_keeps_existing_behavior(self):
++        self.path.write_bytes(b"old synthetic export")
++        messages, opener = self.run_export(Mock(return_value=b"BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n"))
++        self.assertEqual(self.path.read_bytes(), b"BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n")
++        messages.warning.assert_not_called()
++        messages.question.assert_called_once()
++        opener.openUrl.assert_not_called()
++
++    def test_cancel_does_not_generate_or_touch_existing(self):
++        self.path.write_bytes(b"old synthetic export")
++        generate = Mock()
++        self.run_export(generate, selected=False)
++        generate.assert_not_called()
++        self.assertEqual(self.path.read_bytes(), b"old synthetic export")
++
++
++if __name__ == "__main__":
++    unittest.main()
