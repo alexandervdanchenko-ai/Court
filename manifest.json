@@ -398,6 +398,14 @@
       "ios_visual_source_native_repeat": "Actual GitHub Actions 52954062363: latest 22-file visual whitespace source compiled and unchanged offline unconfigured smoke passed 1/1 no skips, two list copy checks, three tabs/relaunch. Paired rows not exercised; no actual phone, signing, production or release.",
       "android_manifest_consumer_dry_run": "Actual standalone JAR 52953961650 accepted exact JAR and four entry hashes; graph-only run52954986736 exact baseline26/48/470/8 plus separate six-task review target with seven edges, registered471 and sole producer processReleaseMainManifest. No task actions/manifest content/selected AAR or APK, release not accepted.",
       "v2_order_view_negative_retry_rebase": "Exact historical shared checkout source-only display predicate; 768 independent synthetic view pairs. YooKassa view unchanged, historical other-provider retry/creation retry negative only. Actual merged server source, payment, checkout/reconciliation/desktop POST and deployment not accepted."
-    }
+    },
+    "evidence_indexes": [
+      {
+        "path": "evidence/native-mobile-20261231.md",
+        "bytes": 4210,
+        "sha256": "6a67a953f8a4b18337939dfbf1296607d34a8dcb4060a16805472b4482323318",
+        "scope": "Public CI evidence only; not a release or deliverable binary."
+      }
+    ]
   }
 }
