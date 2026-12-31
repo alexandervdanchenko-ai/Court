@@ -1,0 +1,141 @@
+name: Qt Windows inventory only
+"on":
+  push:
+    branches: [lab/qt6121-inventory-r1]
+    paths: [.github/workflows/qt6121-inventory.yml]
+permissions: {}
+jobs:
+  inventory:
+    if: >-
+      github.repository == 'alexandervdanchenko-ai/Court' &&
+      github.event.repository.private == false &&
+      github.event.repository.visibility == 'public' &&
+      github.event.repository.fork == false &&
+      github.ref == 'refs/heads/lab/qt6121-inventory-r1' &&
+      github.event.created == false &&
+      github.event.before == 'edaac761ab9155cc6e4d33ee49d4e087703fe1dc' &&
+      github.event.after == github.sha &&
+      github.event.forced == false && github.event.deleted == false &&
+      github.run_attempt == '1'
+    runs-on: windows-2022
+    timeout-minutes: 4
+    steps:
+      - name: Numeric inventory only
+        shell: python -I -B -S {0}
+        run: |
+          import ctypes as ct
+          import os
+          from pathlib import Path
+          import re
+          import shutil
+          import subprocess
+          import sys
+
+          def check(value):
+              if not value:
+                  raise ValueError()
+
+          def number(value):
+              check(re.fullmatch(r"[0-9]{1,6}(?:[.][0-9]{1,6}){1,3}", value))
+              return value
+
+          def field(label, actual, pin):
+              print(label, number(actual), "MATCH" if actual == pin else "DIFF")
+              return actual == pin
+
+          def version(path):
+              # Numeric VS_FIXEDFILEINFO only. No compiler or linker invocation.
+              api = ct.WinDLL("version", winmode=0x800)
+              size = api.GetFileVersionInfoSizeW(str(path), None)
+              check(0 < size <= 1048576)
+              blob = ct.create_string_buffer(size)
+              check(api.GetFileVersionInfoW(str(path), 0, size, blob))
+              words = ct.POINTER(ct.c_uint32)()
+              n = ct.c_uint()
+              check(api.VerQueryValueW(blob, chr(92), ct.byref(words), ct.byref(n)))
+              check(n.value >= 52 and words[0] == 0xFEEF04BD)
+              return ".".join(str(x) for v in (words[2], words[3]) for x in (v >> 16, v & 65535))
+
+          def tool(label, exe, pattern, pin):
+              try:
+                  p = Path(shutil.which(exe)).resolve(strict=True)
+                  check(p.is_file() and any(p.is_relative_to(base) for base in trusted))
+                  r = subprocess.run([str(p), "--version"], stdin=subprocess.DEVNULL,
+                                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                     cwd=system, timeout=10, check=True)
+                  first = r.stdout.splitlines()[0].decode("ascii")
+                  return field(label, re.fullmatch(pattern, first)[1], pin)
+              except Exception:
+                  print(label, "UNAVAILABLE")
+                  return None
+
+          def main():
+              global trusted, system
+              check(sys.platform == "win32" and sys.maxsize > 2**32)
+              check(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted")
+              check(os.environ.get("RUNNER_ARCH") == "X64")
+              system = Path(os.environ["SystemRoot"]) / "System32"
+              pf = Path(os.environ["ProgramFiles"])
+              trusted = [pf, Path(os.environ["ProgramData"]) / "chocolatey",
+                         Path(os.environ["RUNNER_TOOL_CACHE"]), pf.parent / "tools" / "ninja"]
+              image = os.environ.get("ImageVersion", "")
+              print("IMAGE", image if re.fullmatch(r"[0-9]{8}[.][0-9]{1,6}[.][0-9]{1,5}", image) else "UNKNOWN")
+              free = shutil.disk_usage(os.environ["RUNNER_TEMP"]).free // (1024 * 1024)
+              print("TEMP_FREE_MIB", free)
+              active = ".".join(map(str, sys.version_info[:3]))
+              field("PYTHON_DEFAULT", active, "3.14.11")
+              cached = trusted[2] / "Python" / "3.14.11" / "x64" / "python.exe"
+              try:
+                  check(cached.resolve(strict=True).is_relative_to(trusted[2]))
+                  r = subprocess.run([str(cached), "-I", "-B", "-S", "-c",
+                      "import sys; print(sys.version.split()[0] if sys.implementation.name=='cpython' and sys.maxsize>2**32 else 'X')"],
+                      stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL,
+                      cwd=system, timeout=10, check=True)
+                  py = field("PYTHON_CACHE_X64", r.stdout.decode("ascii").strip(), "3.14.11")
+              except Exception:
+                  py = None
+                  print("PYTHON_CACHE_X64 UNAVAILABLE")
+              cm = tool("CMAKE", "cmake.exe", r"cmake version ([0-9.]+)", "4.3.2")
+              nj = tool("NINJA", "ninja.exe", r"([0-9.]+)", "1.10.2")
+              kits = Path(os.environ["ProgramFiles(x86)"]) / "Windows Kits" / "10"
+              sdk = []
+              for inc in sorted((kits / "Include").glob("10.*")):
+                  v = number(inc.name)
+                  if all((kits / path).is_file() for path in (
+                      f"Include/{v}/um/Windows.h", f"Include/{v}/ucrt/stdio.h",
+                      f"Lib/{v}/um/x64/kernel32.lib", f"Lib/{v}/ucrt/x64/ucrt.lib",
+                      f"bin/{v}/x64/rc.exe", f"bin/{v}/x64/mt.exe")):
+                      sdk.append(v)
+              print("SDK_X64_COMPONENTS", ",".join(sdk) or "UNAVAILABLE")
+              print("VENDOR_SDK UNKNOWN")
+              pairs = []
+              incomplete_pair = False
+              vs = pf / "Microsoft Visual Studio" / "2022"
+              for folder in sorted(vs.glob("*/VC/Tools/MSVC/14.*")):
+                  root = folder / "bin" / "Hostx64" / "x64"
+                  try:
+                      check(root.resolve(strict=True).is_relative_to(vs))
+                      cl = version(root / "cl.exe")
+                      link = version(root / "link.exe")
+                      print("MSVC_TOOLSET", number(folder.name))
+                      a = field("CL_FILE", cl, "19.44.35227.0")
+                      b = field("LINK_FILE", link, "14.44.35227.0")
+                      pairs.append(a and b)
+                  except Exception:
+                      incomplete_pair = True
+                      print("MSVC_PAIR UNAVAILABLE")
+              if not pairs:
+                  print("MSVC_X64 UNAVAILABLE")
+              complete = bool(not incomplete_pair and pairs and sdk and None not in (cm, nj, py))
+              matched = complete and any(pairs) and cm and nj and py
+              print("KNOWN_FILE_PINS", "MATCH" if matched else "DIFF" if complete else "INCOMPLETE")
+              print("ABI HOLD")
+              return 0 if complete else 1
+
+          try:
+              result = main()
+          except Exception:
+              print("INVENTORY INCOMPLETE")
+              print("ABI HOLD")
+              result = 1
+          sys.exit(result)
