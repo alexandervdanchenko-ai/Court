@@ -1,0 +1,275 @@
+name: Synthetic macOS DateButton glyph R2
+'on':
+  push:
+    branches: ['review/macos-date-glyph-r2-20270101']
+    paths: ['.github/workflows/macos-date-glyph-r2.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  glyph:
+    if: github.repository == 'alexandervdanchenko-ai/Court' && github.event_name == 'push' && github.ref == 'refs/heads/review/macos-date-glyph-r2-20270101' && github.event.created == false && github.event.deleted == false && github.event.forced == false
+    runs-on: macos-15
+    timeout-minutes: 12
+
+    steps:
+      - name: Checkout exact synthetic fixture
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 3
+          submodules: false
+          lfs: false
+
+      - name: Verify isolated source and runtime
+        env:
+          CM_SOURCE_COMMIT: 'a988aab6aaa1e2e939f275b773c9982569bcf12a'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]
+          [[ "$(/usr/bin/uname -s)" == Darwin ]]
+          [[ "$(/usr/bin/uname -m)" == arm64 ]]
+          [[ "${ImageVersion:-}" == 20261215.0602.1 ]]
+
+          /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+            GITHUB_SHA="$GITHUB_SHA" GITHUB_EVENT_PATH="$GITHUB_EVENT_PATH" \
+            CM_SOURCE_COMMIT="$CM_SOURCE_COMMIT" /usr/bin/python3 -I -B - <<'PY'
+          import hashlib, json, os, pathlib, re, subprocess
+
+          def git(*args):
+              return subprocess.check_output(["/usr/bin/git", *args])
+
+          def one(*args):
+              return git(*args).decode("ascii").strip()
+
+          def parents(commit):
+              header = git("cat-file", "-p", commit).split(b"\n\n", 1)[0]
+              return [
+                  line.split()[1].decode("ascii")
+                  for line in header.splitlines()
+                  if line.startswith(b"parent ")
+              ]
+
+          def files(commit):
+              result = {}
+              for entry in git("ls-tree", "-r", "-z", "--full-tree", commit).split(b"\0"):
+                  if entry:
+                      meta, raw_path = entry.split(b"\t", 1)
+                      mode, kind, oid = meta.decode("ascii").split()
+                      path = raw_path.decode("utf-8")
+                      assert mode == "100644" and kind == "blob"
+                      assert path not in result
+                      result[path] = oid
+              return result
+
+          root = "edaac761ab9155cc6e4d33ee49d4e087703fe1dc"
+          source = os.environ["CM_SOURCE_COMMIT"]
+          head = os.environ["GITHUB_SHA"]
+          fixture = "date-glyph-native.py"
+          workflow = ".github/workflows/macos-date-glyph-r2.yml"
+          fixture_blob = "18ed7a8992b532069b267f668e92971fff09e952"
+          fixture_hash = "dca393963a7e9836977eec11ccc69f9870cdaeb20fabd2da6fe0f4ea7e75ebc3"
+
+          assert source == "a988aab6aaa1e2e939f275b773c9982569bcf12a"
+          assert re.fullmatch(r"[a-f0-9]{40}", head)
+
+          event = json.loads(pathlib.Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+          assert event["before"] == source and event["after"] == head
+          assert event["ref"] == "refs/heads/review/macos-date-glyph-r2-20270101"
+          assert all(event.get(k) is False for k in ("created", "deleted", "forced"))
+
+          assert one("rev-parse", "HEAD") == head
+          assert parents(head) == [source]
+          assert parents(source) == [root]
+          assert parents(root) == []
+          assert one("rev-parse", root + "^{tree}") == "7c1be4ca49ffc3511f6ab436260fc399a5c1cc66"
+          assert one("rev-parse", source + "^{tree}") == "8f4b787587dc847aafda9ea72e8394825b14ea69"
+
+          assert files(source) == {fixture: fixture_blob}
+          current = files(head)
+          assert set(current) == {fixture, workflow}
+          assert current[fixture] == fixture_blob
+
+          delta = git(
+              "diff-tree", "--no-commit-id", "--name-status",
+              "-z", "--no-renames", "-r", source, head
+          )
+          assert delta == b"A\0" + workflow.encode() + b"\0"
+
+          for path, oid in current.items():
+              p = pathlib.Path(path)
+              assert p.is_file() and not p.is_symlink()
+              assert one("hash-object", "--no-filters", path) == oid
+
+          binary = pathlib.Path(fixture).read_bytes()
+          assert len(binary) == 9404
+          assert hashlib.sha256(binary).hexdigest() == fixture_hash
+
+          print("EXACT_SYNTHETIC_GLYPH_R2_SOURCE_VERIFIED")
+          PY
+
+      - name: Run pinned offline synthetic Qt fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          [[ "$RUNNER_TEMP" == /* && -d "$RUNNER_TEMP" && ! -L "$RUNNER_TEMP" ]]
+          [[ "$RUNNER_TOOL_CACHE" == /* && -d "$RUNNER_TOOL_CACHE" && ! -L "$RUNNER_TOOL_CACHE" ]]
+
+          base="$RUNNER_TOOL_CACHE/Python/3.12.10/arm64"
+          python="$base/bin/python3.12"
+          [[ -x "$python" ]] || { echo "HOLD_EXACT_CACHED_PYTHON"; exit 2; }
+
+          scratch="$(/usr/bin/mktemp -d "$RUNNER_TEMP/cm-date-glyph-r2-XXXXXX")"
+          trap '/bin/rm -rf -- "$scratch"' EXIT
+          /bin/mkdir -m 700 "$scratch/home" "$scratch/tmp" "$scratch/wheels"
+
+          clean() {
+            /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+              HOME="$scratch/home" \
+              TMPDIR="$scratch/tmp" \
+              LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 \
+              QT_QPA_PLATFORM=offscreen "$@"
+          }
+
+          clean "$python" -I -B - "$base" "$python" <<'PY'
+          import pathlib, platform, sys
+
+          base = pathlib.Path(sys.argv[1])
+          framework = pathlib.Path("/Library/Frameworks/Python.framework/Versions/3.12")
+          expected = (framework / "bin/python3.12").resolve(strict=True)
+          assert sys.version_info[:3] == (3, 12, 10)
+          assert sys.platform == "darwin" and platform.machine() == "arm64"
+          assert base.resolve(strict=True) == base
+          assert framework.resolve(strict=True) == framework
+          assert expected.is_file() and expected.is_relative_to(framework)
+          assert pathlib.Path(sys.argv[2]).resolve(strict=True) == expected
+          assert pathlib.Path(sys.executable).resolve(strict=True) == expected
+          base_prefix = pathlib.Path(sys.base_prefix).resolve(strict=True)
+          assert base_prefix in (framework, base)
+          assert pathlib.Path(sys.base_exec_prefix).resolve(strict=True) == base_prefix
+          assert pathlib.Path(sys.prefix).resolve(strict=True) == base_prefix
+          assert pathlib.Path(sys.exec_prefix).resolve(strict=True) == base_prefix
+          PY
+
+          clean "$python" -I -B -m venv --symlinks "$scratch/venv"
+          py="$scratch/venv/bin/python"
+
+          clean "$py" -I -B - "$base" "$scratch/venv" "$py" <<'PY'
+          import pathlib, platform, sys, sysconfig
+
+          base = pathlib.Path(sys.argv[1])
+          venv = pathlib.Path(sys.argv[2]).resolve(strict=True)
+          entry = pathlib.Path(sys.argv[3])
+          framework = pathlib.Path("/Library/Frameworks/Python.framework/Versions/3.12")
+          expected = (framework / "bin/python3.12").resolve(strict=True)
+
+          assert sys.version_info[:3] == (3, 12, 10)
+          assert sys.platform == "darwin" and platform.machine() == "arm64"
+          assert not pathlib.Path(sys.argv[2]).is_symlink()
+          assert entry.is_symlink() and entry.resolve(strict=True) == expected
+          assert pathlib.Path(sys.executable).parent.resolve(strict=True) == venv / "bin"
+          assert pathlib.Path(sys.executable).resolve(strict=True) == expected
+          assert pathlib.Path(sys._base_executable).resolve(strict=True) == expected
+
+          base_prefix = pathlib.Path(sys.base_prefix).resolve(strict=True)
+          assert base_prefix in (framework, base)
+          assert pathlib.Path(sys.base_exec_prefix).resolve(strict=True) == base_prefix
+          assert pathlib.Path(sys.prefix).resolve(strict=True) == venv
+          assert pathlib.Path(sys.exec_prefix).resolve(strict=True) == venv
+          assert venv != base_prefix
+          assert pathlib.Path(sysconfig.get_path("purelib")).resolve(strict=True).is_relative_to(venv)
+          config = {}
+          for line in (venv / "pyvenv.cfg").read_text().splitlines():
+              if "=" in line:
+                  key, value = line.split("=", 1)
+                  config[key.strip()] = value.strip()
+          assert config.get("include-system-site-packages") == "false"
+          PY
+
+          cat > "$scratch/requirements.txt" <<'REQ'
+          PySide6-Essentials==6.12.1 --hash=sha256:57145211a3d42fef0e03053e2e95558e9f46e719a7144533b04d50820666c66c
+          shiboken6==6.12.1 --hash=sha256:65674daaf4722d392c7d01859bf26a38e878a7a7d9d49ae2a8eba49ff70df084
+          REQ
+
+          clean "$py" -I -B -m pip --isolated --disable-pip-version-check download \
+            --index-url https://pypi.org/simple \
+            --no-cache-dir --no-deps --only-binary=:all: --require-hashes \
+            --dest "$scratch/wheels" -r "$scratch/requirements.txt"
+
+          clean "$py" -I -B - "$scratch/wheels" <<'PY'
+          import hashlib, pathlib, sys
+
+          expected = {
+              "pyside6_essentials-6.12.1-cp310-abi3-macosx_14_0_universal2.whl": (
+                  116204328,
+                  "57145211a3d42fef0e03053e2e95558e9f46e719a7144533b04d50820666c66c",
+              ),
+              "shiboken6-6.12.1-cp310-abi3-macosx_14_0_universal2.whl": (
+                  498476,
+                  "65674daaf4722d392c7d01859bf26a38e878a7a7d9d49ae2a8eba49ff70df084",
+              ),
+          }
+          paths = list(pathlib.Path(sys.argv[1]).iterdir())
+          assert len(paths) == len(expected)
+          assert {p.name for p in paths} == set(expected)
+
+          for p in paths:
+              assert p.is_file() and not p.is_symlink()
+              size, expected_hash = expected[p.name]
+              assert p.stat().st_size == size
+              with p.open("rb") as f:
+                  assert hashlib.file_digest(f, "sha256").hexdigest() == expected_hash
+          PY
+
+          clean "$py" -I -B -m pip --isolated --disable-pip-version-check install \
+            --no-index --no-cache-dir --no-deps --only-binary=:all: \
+            --require-hashes --find-links "$scratch/wheels" \
+            -r "$scratch/requirements.txt"
+
+          clean "$py" -I -B -m pip --isolated check
+
+          set +e
+          clean "$py" -I -B date-glyph-native.py > "$scratch/result.txt" 2>&1
+          rc=$?
+          set -e
+
+          /usr/bin/grep '^DATE_GLYPH_' "$scratch/result.txt" || true
+          [[ "$rc" == 0 ]] || { echo "HOLD_NATIVE_FIXTURE_EXIT"; exit 2; }
+
+          clean "$py" -I -B - "$scratch/result.txt" <<'PY'
+          import pathlib, re, sys
+
+          lines = pathlib.Path(sys.argv[1]).read_text().splitlines()
+          terminal = [l for l in lines if l.startswith("DATE_GLYPH_NATIVE ")]
+          assert terminal == ["DATE_GLYPH_NATIVE PASS_FITTING_MATRIX 12/12"]
+
+          cases = [l for l in lines if l.startswith("DATE_GLYPH_CASE ")]
+          assert len(cases) == 12
+
+          observed = set()
+          for line in cases:
+              m = re.fullmatch(
+                  r"DATE_GLYPH_CASE width=(\d+) scale=(\d+) old=-?\d+ "
+                  r"span=\d+ advance=\d+ render=FULL outcome=PASS_FITTING_GLYPH",
+                  line
+              )
+              assert m is not None
+              observed.add(tuple(map(int, m.groups())))
+
+          assert observed == {
+              (w, scale)
+              for w in (40, 56, 93, 150)
+              for scale in (100, 150, 200)
+          }
+
+          narrow = [l for l in lines if l.startswith("DATE_GLYPH_NARROW ")]
+          assert len(narrow) == 1
+          assert narrow[0].endswith(" outcome=HOLD_TOO_NARROW")
+
+          print("SYNTHETIC_MACOS_QT_GLYPH_R2_12_OF_12")
+          PY
