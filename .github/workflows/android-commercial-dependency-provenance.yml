@@ -1,0 +1,293 @@
+name: Android commercial dependency provider provenance (review only)
+
+'on':
+  push:
+    branches:
+      - 'review/android-commercial-dependency-provenance-20261231'
+
+permissions:
+  contents: read
+
+jobs:
+  compile:
+    if: >-
+      github.event_name == 'push' &&
+      github.repository == 'alexandervdanchenko-ai/Court' &&
+      github.ref == 'refs/heads/review/android-commercial-dependency-provenance-20261231' &&
+      github.event.created == false &&
+      github.event.deleted == false &&
+      github.event.forced == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      SOURCE_COMMIT: '435f2cb61d75e440612c1a5d35dbe82f18e80d6c'
+    steps:
+      - name: Checkout the event commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 3
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify the reviewed source snapshot
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 -I - <<'PY'
+          import hashlib, json, os, re, subprocess, sys
+          from pathlib import Path
+
+          def require(value):
+              if not value:
+                  raise ValueError('gate')
+
+          def git(*args):
+              return subprocess.check_output(['git', *args], stderr=subprocess.DEVNULL)
+
+          def verify():
+              safe_root = 'edaac761ab9155cc6e4d33ee49d4e087703fe1dc'
+              source = os.environ['SOURCE_COMMIT']
+              source_tree = '75d5f7fa1783c872085e0a6baec85141989c1612'
+              android_tree = '0ecad1b9009b9079ac6169f0629dacd930e827e1'
+              fileset = 'd59fbbbc5b1b4cdce5712e4cbdd4528985c5139e8b8b6145b6b91df1cba1ab91'
+              workflow = '.github/workflows/android-commercial-dependency-provenance.yml'
+              require(re.fullmatch(r'[0-9a-f]{40}', source))
+              require(os.environ['GITHUB_EVENT_NAME'] == 'push')
+              require(os.environ['GITHUB_REF'] == 'refs/heads/review/android-commercial-dependency-provenance-20261231')
+              require(os.environ['GITHUB_REPOSITORY'] == 'alexandervdanchenko-ai/Court')
+              event = json.loads(Path(os.environ['GITHUB_EVENT_PATH']).read_bytes())
+              require(event['created'] is False and event['deleted'] is False and event['forced'] is False)
+              require(event['ref'] == os.environ['GITHUB_REF'])
+              require(event['before'] == source and event['after'] == os.environ['GITHUB_SHA'])
+              require(git('rev-parse', 'HEAD').decode().strip() == os.environ['GITHUB_SHA'])
+              require(git('show', '-s', '--format=%P', 'HEAD').decode().strip() == source)
+              require(git('show', '-s', '--format=%P', source).decode().strip() == safe_root)
+              require(git('show', '-s', '--format=%P', safe_root).decode().strip() == '')
+              require(git('rev-parse', safe_root + '^{tree}').decode().strip() == '7c1be4ca49ffc3511f6ab436260fc399a5c1cc66')
+              require(git('rev-parse', source + '^{tree}').decode().strip() == source_tree)
+              require(git('rev-parse', 'HEAD:android').decode().strip() == android_tree)
+              expected_change = b'A\0' + workflow.encode('ascii') + b'\0'
+              require(git('diff-tree', '--no-commit-id', '--name-status', '--no-renames', '-r', '-z', source, 'HEAD') == expected_change)
+              require(not git('status', '--porcelain', '--untracked-files=all'))
+              require(not git('clean', '-ndx'))  # preview only, includes ignored leftovers
+              rows = {}
+              workflow_seen = False
+              for record in git('ls-tree', '-r', '-z', '--full-tree', 'HEAD').split(b'\0'):
+                  if not record:
+                      continue
+                  meta, raw_path = record.split(b'\t', 1)
+                  mode, kind, oid = meta.decode('ascii').split(' ')
+                  path = raw_path.decode('utf-8', 'strict')
+                  require(re.fullmatch(r'[A-Za-z0-9._/-]+', path))
+                  require(all(p not in ('', '.', '..', '.git') for p in path.split('/')))
+                  require(kind == 'blob' and mode in ('100644', '100755'))
+                  require(re.fullmatch(r'[0-9a-f]{40}', oid))
+                  file = Path(path)
+                  require(file.is_file() and not file.is_symlink())
+                  raw = file.read_bytes()
+                  require(len(raw) == int(git('cat-file', '-s', oid)))
+                  require(raw == git('cat-file', 'blob', oid))
+                  require(git('hash-object', '--no-filters', '--', path).decode().strip() == oid)
+                  if path == workflow:
+                      require(not workflow_seen and mode == '100644')
+                      workflow_seen = True
+                  else:
+                      require(path.startswith('android/') and path not in rows)
+                      rows[path] = f'{mode} {len(raw)} {hashlib.sha256(raw).hexdigest()}  {path}\n'
+              require(workflow_seen and len(rows) == 90)
+              canonical = ''.join(rows[p] for p in sorted(rows)).encode('utf-8')
+              require(hashlib.sha256(canonical).hexdigest() == fileset)
+
+          try:
+              verify()
+          except Exception:
+              print('Source provenance gate failed.', file=sys.stderr)
+              sys.exit(1)
+          print('Reviewed source provenance gate passed.')
+          PY
+      - name: Verify the installed toolchain and Gradle wrapper
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -x "${JAVA_HOME_17_X64:?}/bin/java"
+          "${JAVA_HOME_17_X64}/bin/java" -version 2>&1 | grep -Eq '(openjdk|java) version "17\.'
+          test "${ANDROID_HOME:?}" = '/usr/local/lib/android/sdk'
+          test "${ANDROID_SDK_ROOT:?}" = "$ANDROID_HOME"
+          test -r "$ANDROID_HOME/platforms/android-36/android.jar"
+          test -x "$ANDROID_HOME/build-tools/36.0.0/aapt2"
+          test -x "$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          printf '%s  %s\n' '81a82aaea5abcc8ff68b3dfcb58b3c3c429378efd98e7433460610fecd7ae45f' 'android/gradle/wrapper/gradle-wrapper.jar' | sha256sum --check --status
+          grep -Fqx 'distributionUrl=https\://services.gradle.org/distributions/gradle-8.13-bin.zip' android/gradle/wrapper/gradle-wrapper.properties
+          grep -Fqx 'distributionSha256Sum=20f1b1176237254a6fc204d8434196fa11a4cfb387567519c61556e8710aed78' android/gradle/wrapper/gradle-wrapper.properties
+          printf '%s\n' 'Pinned toolchain and wrapper checks passed.'
+      - name: Resolve release runtime dependency provenance only (no APK build)
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd android
+          audit_root="$(mktemp -d)"
+          trap 'rm -rf -- "$audit_root"' EXIT
+          isolated_home="$audit_root/home"
+          gradle_home="$audit_root/gradle"
+          mkdir -p "$isolated_home" "$gradle_home"
+          java_home="${JAVA_HOME_17_X64:?}"
+          cat >"$audit_root/review.init.gradle" <<'GROOVY'
+          import groovy.json.JsonOutput
+          import org.gradle.api.artifacts.component.ModuleComponentIdentifier
+          import org.gradle.api.artifacts.component.ProjectComponentIdentifier
+          
+          gradle.projectsEvaluated {
+              def app = gradle.rootProject.project(':app')
+              app.tasks.register('reviewReleaseRuntimeDependencyProvenance') {
+                  doLast {
+                      def cfg = app.configurations.getByName('releaseRuntimeClasspath')
+                      if (!cfg.canBeResolved) throw new GradleException('Review configuration not resolvable.')
+                      def coordinates = { id ->
+                          [group: id.group, artifact: id.module, version: id.version]
+                      }
+                      def components = []
+                      cfg.incoming.resolutionResult.allComponents.each { c ->
+                          if (c.id instanceof ModuleComponentIdentifier) {
+                              components.add(coordinates(c.id))
+                          } else if (!(c.id instanceof ProjectComponentIdentifier)) {
+                              throw new GradleException('Unexpected review component type.')
+                          }
+                      }
+                      def rows = []
+                      cfg.incoming.artifactView {
+                          componentFilter { it instanceof ModuleComponentIdentifier }
+                          lenient(false)
+                      }.artifacts.artifacts.each { a ->
+                          def id = a.id.componentIdentifier
+                          if (!(id instanceof ModuleComponentIdentifier)) throw new GradleException('Unexpected artifact component.')
+                          rows.add(coordinates(id) + [path: a.file.absolutePath])
+                      }
+                      if (components.size() > 150 || rows.size() > 180) throw new GradleException('Review count exceeded.')
+                      def destination = new File(System.getenv('REVIEW_REPORT'))
+                      destination.text = JsonOutput.toJson([components: components, artifacts: rows])
+                  }
+              }
+          }
+          gradle.taskGraph.whenReady { graph ->
+              if (graph.allTasks*.path != [':app:reviewReleaseRuntimeDependencyProvenance']) {
+                  throw new GradleException('Unexpected review task graph.')
+              }
+          }
+          GROOVY
+          if ! env -i HOME="$isolated_home" GRADLE_USER_HOME="$gradle_home" JAVA_HOME="$java_home" PATH="$java_home/bin:/usr/bin:/bin" ANDROID_HOME="$ANDROID_HOME" ANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" REVIEW_REPORT="$audit_root/resolved.json" LC_ALL=C.UTF-8 bash ./gradlew --no-daemon --no-build-cache --no-configuration-cache --console=plain --quiet --warning-mode=none -Pandroid.builder.sdkDownload=false -Porg.gradle.java.installations.auto-download=false --init-script "$audit_root/review.init.gradle" :app:reviewReleaseRuntimeDependencyProvenance >"$audit_root/resolve.log" 2>&1; then
+              printf '%s\n' 'Dependency provenance HOLD: resolution-only task failed; raw logs suppressed.' >&2
+              exit 1
+          fi
+          python3 -I - "$audit_root/resolved.json" "$gradle_home/caches/modules-2/files-2.1" <<'PY'
+          import hashlib, json, re, sys, zipfile
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          GROUP = re.compile(r'(?:androidx(?:\.[a-z0-9]+)+|org\.jetbrains(?:\.kotlin(?:x)?|\.annotations)?|org\.bouncycastle|org\.jsoup|org\.jspecify|com\.google\.(?:guava|errorprone|j2objc|code\.findbugs))')
+          ARTIFACT = re.compile(r'[a-z0-9][a-z0-9_.-]{0,79}')
+          VERSION = re.compile(r'[0-9][a-zA-Z0-9_.-]{0,47}')
+          CLASS = re.compile(r'androidx(?:\.[A-Za-z0-9_$]+)+')
+          NS = '{http://schemas.android.com/apk/res/android}'
+          MAX_ARTIFACT = 64 * 1024 * 1024
+          MAX_TOTAL = 512 * 1024 * 1024
+          MAX_MANIFEST = 256 * 1024
+          def require(condition):
+              if not condition:
+                  raise ValueError('review gate')
+          def coordinate(row):
+              values = tuple(row[k] for k in ('group', 'artifact', 'version'))
+              require(all(isinstance(v, str) for v in values))
+              g, a, v = values
+              require(GROUP.fullmatch(g) and ARTIFACT.fullmatch(a) and VERSION.fullmatch(v))
+              require('SNAPSHOT' not in v.upper() and '+' not in v)
+              return values
+          def tri(value):
+              require(value in (None, 'true', 'false'))
+              return 'absent' if value is None else value
+          def summarize_manifest(raw):
+              require(0 < len(raw) <= MAX_MANIFEST)
+              require(b'<!DOCTYPE' not in raw and b'<!ENTITY' not in raw)
+              root = ET.fromstring(raw)
+              require(root.tag == 'manifest')
+              providers = []
+              for p in root.findall('.//provider'):
+                  name = p.get(NS + 'name')
+                  require(isinstance(name, str) and len(name) <= 160 and CLASS.fullmatch(name))
+                  authority = p.get(NS + 'authorities')
+                  scope = 'APP_ID_ANDROIDX_STARTUP' if authority == '${applicationId}.androidx-startup' else 'UNREVIEWED'
+                  export = tri(p.get(NS + 'exported'))
+                  grant = tri(p.get(NS + 'grantUriPermissions'))
+                  multi = tri(p.get(NS + 'multiprocess'))
+                  grants = 'present' if p.findall('grant-uri-permission') or p.findall('path-permission') else 'absent'
+                  process = 'custom' if p.get(NS + 'process') is not None else 'absent'
+                  providers.append((name, scope, export, grant, multi, grants, process))
+              require(len(providers) <= 8)
+              return providers
+          def audit(report, cache):
+              require(report.is_file() and not report.is_symlink() and report.stat().st_size <= 256 * 1024)
+              obj = json.loads(report.read_text(encoding='utf-8'))
+              require(set(obj) == {'components', 'artifacts'})
+              components, artifacts = obj['components'], obj['artifacts']
+              require(isinstance(components, list) and isinstance(artifacts, list))
+              require(1 <= len(components) <= 150 and 1 <= len(artifacts) <= 180)
+              coords = {coordinate(r) for r in components}
+              require(len(coords) == len(components))
+              require(('androidx.core', 'core-ktx', '1.17.0') in coords)
+              seen, lines, aar_count, provider_count, total = set(), [], 0, 0, 0
+              expected_declarations = True
+              for row in artifacts:
+                  c = coordinate(row)
+                  require(c in coords and set(row) == {'group','artifact','version','path'})
+                  value = row['path']
+                  require(isinstance(value, str) and len(value) <= 4096)
+                  path = Path(value)
+                  require(path.is_absolute() and path.is_file() and not path.is_symlink())
+                  real = path.resolve(strict=True)
+                  relative = real.relative_to(cache)
+                  require(len(relative.parts) == 5 and tuple(relative.parts[:3]) == c)
+                  require(re.fullmatch(r'[0-9a-f]{40}', relative.parts[3]))
+                  require(real.suffix in ('.aar', '.jar'))
+                  key = (c, real.name)
+                  require(key not in seen); seen.add(key)
+                  size = real.stat().st_size
+                  require(0 < size <= MAX_ARTIFACT); total += size; require(total <= MAX_TOTAL)
+                  sha1 = hashlib.sha1(); sha256 = hashlib.sha256()
+                  with real.open('rb') as f:
+                      while chunk := f.read(1024 * 1024):
+                          sha1.update(chunk); sha256.update(chunk)
+                  require(sha1.hexdigest() == relative.parts[3])
+                  exact_hash = sha256.hexdigest()
+                  coordinate_text = ':'.join(c)
+                  lines.append('DEPENDENCY_ARTIFACT ' + coordinate_text + ' ' + real.suffix[1:] + ' SHA256 ' + exact_hash)
+                  if real.suffix == '.aar':
+                      aar_count += 1
+                      with zipfile.ZipFile(real) as z:
+                          infos = [i for i in z.infolist() if i.filename == 'AndroidManifest.xml']
+                          require(len(infos) == 1 and 0 < infos[0].file_size <= MAX_MANIFEST)
+                          raw = z.read(infos[0])
+                      for name, scope, export, grant, multi, grants, process in summarize_manifest(raw):
+                          provider_count += 1
+                          require(provider_count <= 16)
+                          expected_declarations = expected_declarations and (
+                              name == 'androidx.startup.InitializationProvider' and
+                              scope == 'APP_ID_ANDROIDX_STARTUP' and export == 'false' and
+                              grant in ('absent','false') and multi in ('absent','false') and
+                              grants == 'absent' and process == 'absent')
+                          lines.append('DEPENDENCY_PROVIDER ' + coordinate_text + ' SHA256 ' + exact_hash +
+                                       ' class=' + name + ' authority=' + scope + ' exported=' + export +
+                                       ' grantUriPermissions=' + grant + ' multiprocess=' + multi +
+                                       ' uriOrPathGrants=' + grants + ' process=' + process)
+              require(aar_count > 0)
+              require(provider_count > 0)
+              return sorted('DEPENDENCY_COMPONENT ' + ':'.join(c) for c in coords) + sorted(lines), aar_count, provider_count, expected_declarations
+          try:
+              lines, aars, providers, expected = audit(Path(sys.argv[1]), Path(sys.argv[2]).resolve(strict=True))
+          except Exception:
+              raise SystemExit('Dependency provenance HOLD: unresolved artifact, cache, manifest or bounded output check.')
+          for line in lines:
+              print(line)
+          print(f'Dependency provenance evidence only: AARs={aars}, providerDeclarations={providers}; not merged APK acceptance.')
+          if not expected:
+              raise SystemExit('Dependency provenance HOLD: declarations do not all match expected AndroidX startup template.')
+          print('Dependency provenance startup-template match only; merged APK identity gate remains HOLD.')
+          PY
