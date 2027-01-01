@@ -1,0 +1,555 @@
+# INERT PROPOSAL. Exact source and base64 transport pins; conditional final review.
+# Do not add a workflow ref before independent final review and admission.
+name: Actual isolated DateButton widget R3 diagnostics DPR matrix
+'on':
+  push:
+    branches: ['review/macos-datebutton-actual-widget-r3-20270101']
+    paths: ['.github/workflows/macos-date-widget-r3.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  widget:
+    if: github.repository == 'alexandervdanchenko-ai/Court' && github.event_name == 'push' && github.ref == 'refs/heads/review/macos-datebutton-actual-widget-r3-20270101' && github.event.created == false && github.event.deleted == false && github.event.forced == false
+    runs-on: macos-15
+    timeout-minutes: 18
+    env:
+      CM_SOURCE_COMMIT: '139cce0e1bbda3600fe10cc0205ebdf356f5db04'
+      CM_SOURCE_TREE: '332e598b57ba34fa9f5ebf57fcc4282a56261f45'
+      CM_REGULAR_B64_GIT: 'b5c0fa15c8985b1644ed5a09186be45295d62e48'
+      CM_REGULAR_B64_SHA256: '528bea3addf3e87ac35450504348ca27d29bcc889de6fee811e2eee4ee42de2a'
+      CM_BOLD_B64_GIT: 'e91f12f90932b59930bccce43349787206bf67f4'
+      CM_BOLD_B64_SHA256: '9794ae53fcdc799fa53d857e90df6ec8b86f10ec3bb8b91283231a1e6e63f257'
+
+    steps:
+      - name: Checkout exact synthetic fixture
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 3
+          submodules: false
+          lfs: false
+
+      - name: Verify isolated source and runtime
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]
+          [[ "$(/usr/bin/uname -s)" == Darwin ]]
+          [[ "$(/usr/bin/uname -m)" == arm64 ]]
+          [[ "${ImageVersion:-}" == 20261215.0602.1 ]]
+
+          /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+            GITHUB_SHA="$GITHUB_SHA" GITHUB_EVENT_PATH="$GITHUB_EVENT_PATH" \
+            CM_SOURCE_COMMIT="$CM_SOURCE_COMMIT" CM_SOURCE_TREE="$CM_SOURCE_TREE" \
+            CM_REGULAR_B64_GIT="$CM_REGULAR_B64_GIT" CM_REGULAR_B64_SHA256="$CM_REGULAR_B64_SHA256" \
+            CM_BOLD_B64_GIT="$CM_BOLD_B64_GIT" CM_BOLD_B64_SHA256="$CM_BOLD_B64_SHA256" \
+            /usr/bin/python3 -I -B - <<'PY'
+          import hashlib, json, os, pathlib, re, subprocess
+
+          def git(*args):
+              return subprocess.check_output(["/usr/bin/git", *args])
+
+          def one(*args):
+              return git(*args).decode("ascii").strip()
+
+          def parents(commit):
+              header = git("cat-file", "-p", commit).split(b"\n\n", 1)[0]
+              return [
+                  line.split()[1].decode("ascii")
+                  for line in header.splitlines()
+                  if line.startswith(b"parent ")
+              ]
+
+          def files(commit):
+              result = {}
+              for entry in git("ls-tree", "-r", "-z", "--full-tree", commit).split(b"\0"):
+                  if entry:
+                      meta, raw_path = entry.split(b"\t", 1)
+                      mode, kind, oid = meta.decode("ascii").split()
+                      path = raw_path.decode("utf-8")
+                      assert mode == "100644" and kind == "blob"
+                      assert path not in result and re.fullmatch(r"[a-f0-9]{40}", oid)
+                      result[path] = oid
+              return result
+
+          root = "edaac761ab9155cc6e4d33ee49d4e087703fe1dc"
+          source = os.environ["CM_SOURCE_COMMIT"]
+          tree = os.environ["CM_SOURCE_TREE"]
+          head = os.environ["GITHUB_SHA"]
+          workflow = ".github/workflows/macos-date-widget-r3.yml"
+
+          # Only approved ordinary UI, independent native harness and the
+          # unchanged licensed font subset transported as canonical UTF-8 text.
+          pins = {
+              "courtmon/ui_calendar_visual.py": (
+                  "5cd58dec4eebd404f5430caea8e27a6de10b5623", 10768,
+                  "7fddf8a2e7ebfff6b33e369bed1df6868ba89ced1551861f2e03d217a885c305",
+              ),
+              "datebutton-actual-widget-native.py": (
+                  "50ad781fee9542780f998e058f869b8131aa761e", 18796,
+                  "cbc879b41f2e8806be3f9ecb7564555a12006d75dc2b2ab232b252378da59929",
+              ),
+              "assets/fonts/IBMPlexSans-Regular.ttf.b64": (
+                  os.environ["CM_REGULAR_B64_GIT"], 277025,
+                  os.environ["CM_REGULAR_B64_SHA256"],
+              ),
+              "assets/fonts/IBMPlexSans-Bold.ttf.b64": (
+                  os.environ["CM_BOLD_B64_GIT"], 276529,
+                  os.environ["CM_BOLD_B64_SHA256"],
+              ),
+              "assets/fonts/IBMPlexSans-OFL.txt": (
+                  "f72f76504cd73cf2c00b140b2743c138320597b6", 4360,
+                  "91c25c350d3cac39da2736d74f7ba37ef648f5237a4e330a240615bc8d8c4360",
+              ),
+          }
+
+          assert all(re.fullmatch(r"[a-f0-9]{40}", x) for x in (source, tree, head))
+          for oid, size, sha in pins.values():
+              assert re.fullmatch(r"[a-f0-9]{40}", oid)
+              assert size > 0 and re.fullmatch(r"[a-f0-9]{64}", sha)
+
+          event = json.loads(pathlib.Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+          assert event["before"] == source and event["after"] == head
+          assert event["ref"] == "refs/heads/review/macos-datebutton-actual-widget-r3-20270101"
+          assert all(event.get(k) is False for k in ("created", "deleted", "forced"))
+
+          assert one("rev-parse", "HEAD") == head
+          assert parents(head) == [source]
+          assert parents(source) == [root]
+          assert parents(root) == []
+          assert one("rev-parse", root + "^{tree}") == "7c1be4ca49ffc3511f6ab436260fc399a5c1cc66"
+          assert one("rev-parse", source + "^{tree}") == tree
+
+          expected = {p: value[0] for p, value in pins.items()}
+          assert files(source) == expected
+          current = files(head)
+          assert set(current) == set(pins) | {workflow}
+          assert all(current[p] == oid for p, oid in expected.items())
+
+          delta = git(
+              "diff-tree", "--no-commit-id", "--name-status",
+              "-z", "--no-renames", "-r", source, head
+          )
+          assert delta == b"A\0" + workflow.encode() + b"\0"
+
+          for path, oid in current.items():
+              p = pathlib.Path(path)
+              assert p.is_file() and not p.is_symlink()
+              assert one("hash-object", "--no-filters", path) == oid
+
+          for path, (_, size, sha) in pins.items():
+              binary = pathlib.Path(path).read_bytes()
+              assert len(binary) == size and hashlib.sha256(binary).hexdigest() == sha
+
+          print("EXACT_ACTUAL_WIDGET_R3_SOURCE_TRANSPORT_VERIFIED")
+          PY
+
+      - name: Run pinned isolated actual DateButton fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          [[ "$RUNNER_TEMP" == /* && -d "$RUNNER_TEMP" && ! -L "$RUNNER_TEMP" ]]
+          [[ "$RUNNER_TOOL_CACHE" == /* && -d "$RUNNER_TOOL_CACHE" && ! -L "$RUNNER_TOOL_CACHE" ]]
+
+          base="$RUNNER_TOOL_CACHE/Python/3.12.10/arm64"
+          python="$base/bin/python3.12"
+          [[ -x "$python" ]] || { echo "HOLD_EXACT_CACHED_PYTHON"; exit 2; }
+
+          scratch="$(/usr/bin/mktemp -d "$RUNNER_TEMP/cm-date-widget-r2-XXXXXX")"
+          scratch="$(cd "$scratch" && /bin/pwd -P)"
+          trap '/bin/rm -rf -- "$scratch"' EXIT
+          /bin/mkdir -m 700 "$scratch/home" "$scratch/tmp" "$scratch/wheels"
+
+          clean() {
+            /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+              HOME="$scratch/home" \
+              TMPDIR="$scratch/tmp" \
+              LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 \
+              QT_QPA_PLATFORM=offscreen "$@"
+          }
+
+          clean "$python" -I -B - "$base" "$python" <<'PY'
+          import pathlib, platform, sys
+
+          base = pathlib.Path(sys.argv[1])
+          framework = pathlib.Path("/Library/Frameworks/Python.framework/Versions/3.12")
+          expected = (framework / "bin/python3.12").resolve(strict=True)
+          assert sys.version_info[:3] == (3, 12, 10)
+          assert sys.platform == "darwin" and platform.machine() == "arm64"
+          assert base.resolve(strict=True) == base
+          assert framework.resolve(strict=True) == framework
+          assert expected.is_file() and expected.is_relative_to(framework)
+          assert pathlib.Path(sys.argv[2]).resolve(strict=True) == expected
+          assert pathlib.Path(sys.executable).resolve(strict=True) == expected
+          base_prefix = pathlib.Path(sys.base_prefix).resolve(strict=True)
+          assert base_prefix in (framework, base)
+          assert pathlib.Path(sys.base_exec_prefix).resolve(strict=True) == base_prefix
+          assert pathlib.Path(sys.prefix).resolve(strict=True) == base_prefix
+          assert pathlib.Path(sys.exec_prefix).resolve(strict=True) == base_prefix
+          PY
+
+          clean "$python" -I -B -m venv --symlinks "$scratch/venv"
+          py="$scratch/venv/bin/python"
+
+          clean "$py" -I -B - "$base" "$scratch/venv" "$py" <<'PY'
+          import pathlib, platform, sys, sysconfig
+
+          base = pathlib.Path(sys.argv[1])
+          venv = pathlib.Path(sys.argv[2]).resolve(strict=True)
+          entry = pathlib.Path(sys.argv[3])
+          framework = pathlib.Path("/Library/Frameworks/Python.framework/Versions/3.12")
+          expected = (framework / "bin/python3.12").resolve(strict=True)
+
+          assert sys.version_info[:3] == (3, 12, 10)
+          assert sys.platform == "darwin" and platform.machine() == "arm64"
+          assert not pathlib.Path(sys.argv[2]).is_symlink()
+          assert entry.is_symlink() and entry.resolve(strict=True) == expected
+          assert pathlib.Path(sys.executable).parent.resolve(strict=True) == venv / "bin"
+          assert pathlib.Path(sys.executable).resolve(strict=True) == expected
+          assert pathlib.Path(sys._base_executable).resolve(strict=True) == expected
+
+          base_prefix = pathlib.Path(sys.base_prefix).resolve(strict=True)
+          assert base_prefix in (framework, base)
+          assert pathlib.Path(sys.base_exec_prefix).resolve(strict=True) == base_prefix
+          assert pathlib.Path(sys.prefix).resolve(strict=True) == venv
+          assert pathlib.Path(sys.exec_prefix).resolve(strict=True) == venv
+          assert venv != base_prefix
+          assert pathlib.Path(sysconfig.get_path("purelib")).resolve(strict=True).is_relative_to(venv)
+          config = {}
+          for line in (venv / "pyvenv.cfg").read_text().splitlines():
+              if "=" in line:
+                  key, value = line.split("=", 1)
+                  config[key.strip()] = value.strip()
+          assert config.get("include-system-site-packages") == "false"
+          PY
+
+          cat > "$scratch/requirements.txt" <<'REQ'
+          PySide6-Essentials==6.12.1 --hash=sha256:57145211a3d42fef0e03053e2e95558e9f46e719a7144533b04d50820666c66c
+          shiboken6==6.12.1 --hash=sha256:65674daaf4722d392c7d01859bf26a38e878a7a7d9d49ae2a8eba49ff70df084
+          REQ
+
+          clean "$py" -I -B -m pip --isolated --disable-pip-version-check download \
+            --index-url https://pypi.org/simple \
+            --no-cache-dir --no-deps --only-binary=:all: --require-hashes \
+            --dest "$scratch/wheels" -r "$scratch/requirements.txt"
+
+          clean "$py" -I -B - "$scratch/wheels" <<'PY'
+          import hashlib, pathlib, sys
+
+          expected = {
+              "pyside6_essentials-6.12.1-cp310-abi3-macosx_14_0_universal2.whl": (
+                  116204328,
+                  "57145211a3d42fef0e03053e2e95558e9f46e719a7144533b04d50820666c66c",
+              ),
+              "shiboken6-6.12.1-cp310-abi3-macosx_14_0_universal2.whl": (
+                  498476,
+                  "65674daaf4722d392c7d01859bf26a38e878a7a7d9d49ae2a8eba49ff70df084",
+              ),
+          }
+          paths = list(pathlib.Path(sys.argv[1]).iterdir())
+          assert len(paths) == len(expected)
+          assert {p.name for p in paths} == set(expected)
+
+          for p in paths:
+              assert p.is_file() and not p.is_symlink()
+              size, expected_hash = expected[p.name]
+              assert p.stat().st_size == size
+              with p.open("rb") as f:
+                  assert hashlib.file_digest(f, "sha256").hexdigest() == expected_hash
+          PY
+
+          clean "$py" -I -B -m pip --isolated --disable-pip-version-check install \
+            --no-index --no-cache-dir --no-deps --only-binary=:all: \
+            --require-hashes --find-links "$scratch/wheels" \
+            -r "$scratch/requirements.txt"
+
+          clean "$py" -I -B -m pip --isolated check
+
+          # Decode only the admitted canonical text transport into a new root.
+          # The harness stays a sibling: its own root closure admits only four files.
+          clean "$py" -I -B - "$scratch" "$CM_REGULAR_B64_SHA256" "$CM_BOLD_B64_SHA256" <<'PY'
+          import base64, hashlib, pathlib, re, stat, sys
+
+          temp = pathlib.Path(sys.argv[1])
+          assert temp.is_absolute() and not temp.is_symlink()
+          assert temp.resolve(strict=True) == temp and stat.S_ISDIR(temp.lstat().st_mode)
+          fixture = temp / "fixture"
+          fixture.mkdir(mode=0o700)
+          (fixture / "courtmon").mkdir(mode=0o700)
+          (fixture / "assets").mkdir(mode=0o700)
+          (fixture / "assets" / "fonts").mkdir(mode=0o700)
+
+          def checked(path, size, sha):
+              assert re.fullmatch(r"[a-f0-9]{64}", sha)
+              p = pathlib.Path(path)
+              assert p.is_file() and not p.is_symlink()
+              data = p.read_bytes()
+              assert len(data) == size and hashlib.sha256(data).hexdigest() == sha
+              return data
+
+          def write_exact(target, data):
+              with target.open("xb") as stream:
+                  assert stream.write(data) == len(data)
+              assert not target.is_symlink() and stat.S_ISREG(target.lstat().st_mode)
+              assert target.read_bytes() == data
+
+          def decode_font(rel, encoded_size, encoded_sha, decoded_size, decoded_sha):
+              transport = checked(rel + ".b64", encoded_size, encoded_sha)
+              assert transport.endswith(b"\n") and transport.count(b"\n") == 1
+              binary = base64.b64decode(transport[:-1], validate=True)
+              assert base64.b64encode(binary) + b"\n" == transport
+              assert len(binary) == decoded_size
+              assert hashlib.sha256(binary).hexdigest() == decoded_sha
+              write_exact(fixture / rel, binary)
+
+          visual = "courtmon/ui_calendar_visual.py"
+          harness = "datebutton-actual-widget-native.py"
+          ofl = "assets/fonts/IBMPlexSans-OFL.txt"
+          write_exact(fixture / visual, checked(
+              visual, 10768, "7fddf8a2e7ebfff6b33e369bed1df6868ba89ced1551861f2e03d217a885c305"
+          ))
+          write_exact(temp / harness, checked(
+              harness, 18796, "cbc879b41f2e8806be3f9ecb7564555a12006d75dc2b2ab232b252378da59929"
+          ))
+          write_exact(fixture / ofl, checked(
+              ofl, 4360, "91c25c350d3cac39da2736d74f7ba37ef648f5237a4e330a240615bc8d8c4360"
+          ))
+
+          decode_font("assets/fonts/IBMPlexSans-Regular.ttf",
+                      277025, sys.argv[2], 207768,
+                      "b47ebd72b5ce53b60f909033ff84d6fc12358cc147e2981f8c321ad3f36246b6")
+          decode_font("assets/fonts/IBMPlexSans-Bold.ttf",
+                      276529, sys.argv[3], 207396,
+                      "22f59d358e8b9b9fb38ac6ee26a7ea7263ffa1c89a9056c101acff5add91f5d6")
+
+          print("ACTUAL_WIDGET_R3_DECODED_EXACT_FONT_SUBSET")
+          PY
+
+          # Separate interpreter, temporary HOME and TMPDIR for each DPR.
+          # A DPR is a physical device pixel ratio, not logical font enlargement.
+          successes=0
+          for scale in 1 1.5 2; do
+            case "$scale" in
+              1) key=100 ;;
+              1.5) key=150 ;;
+              2) key=200 ;;
+              *) exit 2 ;;
+            esac
+
+            /bin/mkdir -m 700 "$scratch/home-$key" "$scratch/tmp-$key"
+
+            set +e
+            /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+              HOME="$scratch/home-$key" TMPDIR="$scratch/tmp-$key" \
+              LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 \
+              QT_QPA_PLATFORM=offscreen QT_SCALE_FACTOR="$scale" \
+              "$py" -I -B "$scratch/datebutton-actual-widget-native.py" \
+              --root "$scratch/fixture" --scale "$scale" \
+              > "$scratch/widget-$key.stdout" 2> "$scratch/widget-$key.stderr"
+            native_rc=$?
+            set -e
+
+            # Never stream raw native logs. Only bounded, validated static
+            # grammar is reported; any missing/malformed marker remains HOLD.
+            set +e
+            clean "$py" -I -B - "$scale" "$native_rc" "$scratch/widget-$key.stdout" <<'PY'
+          import pathlib, re, sys
+
+          scale = sys.argv[1]
+          assert scale in ("1", "1.5", "2")
+          rc = int(sys.argv[2])
+          log = pathlib.Path(sys.argv[3])
+          if log.stat().st_size > 65536:
+              print("DATE_WIDGET_DPR %s HOLD_LOG_SIZE" % scale)
+              sys.exit(2)
+
+          outcomes = {
+              "PASS_WIDGET_DATE_INK",
+              "HOLD_TOO_NARROW",
+              "HOLD_REFERENCE_OVERHANG_OR_BORDER",
+              "HOLD_REFERENCE_EMPTY",
+              "HOLD_WIDGET_PIXEL_MISMATCH",
+          }
+          cases, terminals = {}, []
+          valid = True
+          pending_diag = None
+          diag_keys = set()
+          dpr2 = {"1": 2, "1.5": 3, "2": 4}[scale]
+          diag_prefix = (r"DATE_WIDGET_DIAG width=(40|56|93|150) selected=([01]) "
+                         r"scale=(1|1\.5|2) label=")
+
+          def parse_diag(line):
+              unavailable = re.fullmatch(diag_prefix + r"DIAG_UNAVAILABLE", line)
+              if unavailable:
+                  width, selected, reported_scale = unavailable.groups()
+                  if reported_scale != scale:
+                      return None
+                  key = (int(width), int(selected))
+                  return key, ("DATE_WIDGET_DIAG width=%d selected=%d scale=%s label=DIAG_UNAVAILABLE"
+                               % (key[0], key[1], scale))
+
+              m = re.fullmatch(
+                  diag_prefix +
+                  r"(REFERENCE_CANVAS_EDGE|DATE_AND_SAFE_BORDER_WHOLE_PIXEL|DATE_SPAN_WHOLE_PIXEL|"
+                  r"SAFE_BORDER_WHOLE_PIXEL|ROI_FRACTIONAL_BOUNDARY|ROI_ORACLE_INCONSISTENT)"
+                  r" ink_l=(-?[0-9]{1,4}) ink_t=(-?[0-9]{1,4})"
+                  r" ink_r=(-?[0-9]{1,4}) ink_b=(-?[0-9]{1,4})"
+                  r" roi_l=(-?[0-9]{1,4}) roi_t=(-?[0-9]{1,4})"
+                  r" roi_r=(-?[0-9]{1,4}) roi_b=(-?[0-9]{1,4})"
+                  r" date_l2=([0-9]{1,4}) date_r2=([0-9]{1,4})"
+                  r" date_mask=([0-9]{1,2}) border_mask=([0-9]{1,2}) canvas_edge=([01])",
+                  line
+              )
+              if not m:
+                  return None
+              width, selected, reported_scale, label, *raw_numbers = m.groups()
+              if reported_scale != scale:
+                  return None
+              key = (int(width), int(selected))
+              w = key[0]
+              numbers = tuple(map(int, raw_numbers))
+              if any(str(n) != raw for n, raw in zip(numbers, raw_numbers)):
+                  return None
+              (ink_l, ink_t, ink_r, ink_b, roi_l, roi_t, roi_r, roi_b,
+               date_l2, date_r2, date_mask, border_mask, canvas_edge) = numbers
+              if not (all(-4096 <= n <= 4096 for n in numbers[:8])
+                      and ink_l < ink_r and ink_t < ink_b
+                      and 0 <= date_l2 < date_r2 <= w*dpr2
+                      and date_l2 % dpr2 == 0 and date_r2 % dpr2 == 0
+                      and 0 <= date_mask <= 15 and 0 <= border_mask <= 15
+                      and canvas_edge in (0, 1)):
+                  return None
+
+              edges2 = (max(date_l2, 3*dpr2), 3*dpr2,
+                        min(date_r2, (w-3)*dpr2), (46-3)*dpr2)
+              expected_roi = ((edges2[0]+1)//2, (edges2[1]+1)//2,
+                              edges2[2]//2, edges2[3]//2)
+              if not ((roi_l, roi_t, roi_r, roi_b) == expected_roi
+                      and roi_l < roi_r and roi_t < roi_b
+                      and (ink_l < roi_l or ink_r > roi_r
+                           or ink_t < roi_t or ink_b > roi_b)):
+                  return None
+
+              def outside_mask(l2, t2, r2, b2):
+                  return (int(2*(ink_l+1) <= l2) |
+                          (int(2*(ink_r-1) >= r2) << 1) |
+                          (int(2*(ink_t+1) <= t2) << 2) |
+                          (int(2*(ink_b-1) >= b2) << 3))
+
+              if date_mask != outside_mask(date_l2, 0, date_r2, 46*dpr2):
+                  return None
+              if border_mask != outside_mask(3*dpr2, 3*dpr2,
+                                             (w-3)*dpr2, (46-3)*dpr2):
+                  return None
+
+              # The emitted bit is bounded but actual canvas dimensions
+              # are intentionally not logged. Confirm classification precedence.
+              if canvas_edge:
+                  expected_label = "REFERENCE_CANVAS_EDGE"
+              elif date_mask and border_mask:
+                  expected_label = "DATE_AND_SAFE_BORDER_WHOLE_PIXEL"
+              elif date_mask:
+                  expected_label = "DATE_SPAN_WHOLE_PIXEL"
+              elif border_mask:
+                  expected_label = "SAFE_BORDER_WHOLE_PIXEL"
+              elif any(n % 2 for n in edges2):
+                  expected_label = "ROI_FRACTIONAL_BOUNDARY"
+              else:
+                  expected_label = "ROI_ORACLE_INCONSISTENT"
+              if label != expected_label:
+                  return None
+
+              message = ("DATE_WIDGET_DIAG width=%d selected=%d scale=%s label=%s"
+                         " ink_l=%d ink_t=%d ink_r=%d ink_b=%d roi_l=%d roi_t=%d roi_r=%d roi_b=%d"
+                         " date_l2=%d date_r2=%d date_mask=%d border_mask=%d canvas_edge=%d"
+                         % ((key[0], key[1], scale, expected_label) + numbers))
+              return key, message
+
+          for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+              # A diagnostic is valid only on the line immediately preceding
+              # its own original reference-overhang HOLD case.
+              if pending_diag is not None and not line.startswith("DATE_WIDGET_CASE"):
+                  valid = False
+                  pending_diag = None
+
+              if line.startswith("DATE_WIDGET_DIAG"):
+                  diag = parse_diag(line)
+                  if diag is None or diag[0] in diag_keys or diag[0] in cases:
+                      valid = False
+                      continue
+                  diag_keys.add(diag[0])
+                  pending_diag = diag
+              elif line.startswith("DATE_WIDGET_CASE"):
+                  diag = pending_diag
+                  pending_diag = None
+                  m = re.fullmatch(
+                      r"DATE_WIDGET_CASE width=(40|56|93|150) selected=([01]) "
+                      r"scale=(1|1\.5|2) outcome=([A-Z_]+)", line
+                  )
+                  if not m:
+                      valid = False
+                      continue
+                  width, selected, reported_scale, outcome = m.groups()
+                  key = (int(width), int(selected))
+                  if reported_scale != scale or outcome not in outcomes or key in cases:
+                      valid = False
+                      continue
+                  if outcome == "HOLD_REFERENCE_OVERHANG_OR_BORDER":
+                      if diag is None or diag[0] != key:
+                          valid = False
+                      else:
+                          print(diag[1])
+                  elif diag is not None:
+                      valid = False
+                  cases[key] = outcome
+                  print("DATE_WIDGET_CASE width=%d selected=%d scale=%s outcome=%s" %
+                        (key[0], key[1], scale, outcome))
+              elif line.startswith("DATE_WIDGET_NATIVE"):
+                  if terminals:
+                      valid = False
+                      continue
+                  if line == "DATE_WIDGET_NATIVE HOLD_CONTRACT":
+                      terminals.append(("HOLD_CONTRACT", 0))
+                      print("DATE_WIDGET_NATIVE HOLD_CONTRACT")
+                  else:
+                      m = re.fullmatch(r"DATE_WIDGET_NATIVE (PASS|HOLD) ([0-8])/8", line)
+                      if not m:
+                          valid = False
+                          continue
+                      status, count = m.groups()
+                      terminals.append((status, int(count)))
+                      print("DATE_WIDGET_NATIVE %s %d/8" % (status, int(count)))
+              elif line.startswith("DATE_WIDGET_"):
+                  valid = False
+
+          if pending_diag is not None or diag_keys != {
+              key for key, outcome in cases.items() if outcome == "HOLD_REFERENCE_OVERHANG_OR_BORDER"
+          }:
+              valid = False
+
+          expected = {(width, selected) for width in (40, 56, 93, 150)
+                      for selected in (0, 1)}
+          passed = (rc == 0 and valid and terminals == [("PASS", 8)]
+                    and set(cases) == expected and not diag_keys
+                    and all(v == "PASS_WIDGET_DATE_INK" for v in cases.values()))
+          print("DATE_WIDGET_DPR %s %s" % (scale, "PASS_8_OF_8" if passed else "HOLD"))
+          sys.exit(0 if passed else 2)
+          PY
+            checker_rc=$?
+            set -e
+
+            if [[ "$checker_rc" == 0 ]]; then
+              successes=$((successes + 1))
+            fi
+          done
+
+          if [[ "$successes" != 3 ]]; then
+            echo "ACTUAL_DATE_WIDGET_R3_DPR HOLD"
+            exit 2
+          fi
+          echo "ACTUAL_DATE_WIDGET_R3_DPR PASS_24_OF_24"
