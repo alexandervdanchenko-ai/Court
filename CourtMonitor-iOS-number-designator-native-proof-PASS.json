@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "status": "PASS_ACTUAL_NATIVE_SYNTHETIC_IOS_SIMULATOR_ROW_ONLY",
+  "source": {
+    "repository": "alexandervdanchenko-ai/Court",
+    "source_commit": "90cf0f3916bd1d88fd1308e07e31cc4b67f3bacf",
+    "source_tree": "489dba4a12f23a1e3cd4e0cb7c292ba2d19d7c2e",
+    "source_fileset_sha256": "02a630db83d34b67b76026bfa1717bf5762d5e15f926f29e351125c930918333",
+    "workflow_head": "530e340c0ffa4bc03e42c0346a21ecf074a0ee58",
+    "workflow_path": ".github/workflows/ios-number-designator-exact-row.yml",
+    "reviewed_workflow_sha256": "10767fe1815ff1a45b4662f44d37d3c23a6bfc9e04da7e77fe53655820d944e9",
+    "run_link": "https://github.com/alexandervdanchenko-ai/Court/actions/runs/53136558743",
+    "job_link": "https://github.com/alexandervdanchenko-ai/Court/actions/runs/53136558743/job/164544620370"
+  },
+  "review": {
+    "matched_via_exact_commit_push_run_query": true,
+    "run_status": "completed",
+    "run_conclusion": "success",
+    "run_id": 53136558743,
+    "job_id": 164544620370,
+    "job_status": "completed",
+    "job_conclusion": "success",
+    "completed_steps": 7,
+    "all_steps_success": true,
+    "terminal_markers_exact": [
+      "EXACT_SYNTHETIC_NUMBER_PUSH_VERIFIED",
+      "EXACT_SEVEN_FILE_SYNTHETIC_NUMBER_SOURCE_VERIFIED",
+      "FRESH_SEVEN_FILE_SYNTHETIC_NUMBER_STAGE_VERIFIED",
+      "SYNTHETIC_NUMBER_PLIST_ATS_VERIFIED",
+      "FRESH_SYNTHETIC_IPHONE_17E_IOS_26_5_VERIFIED",
+      "EXACT_SYNTHETIC_NUMBER_BUNDLE_VERIFIED",
+      "SYNTHETIC_NUMBER_DESIGNATOR_XCTEST_PASS 1/1; NO_SKIPS",
+      "PINNED_NUMBER_VISUAL_PASS_ASSERTION; BARE_PREFIX_ATTACHED_EXACT_RGBA_EQUAL; EMPTY_WHITESPACE_PREFIXONLY_EXACT_RGBA_EQUAL; DISTINCT_GROUPS_DIFFER; SEVEN_CASE_AX_CONTRACT",
+      "SYNTHETIC_DTO_PARSER_ONLY; NO_PRODUCT_READER_DATA_SIGNING_IPA_RELEASE; NOT_INSTALLED_APP_ACCEPTANCE"
+    ],
+    "artifact_count": 0
+  },
+  "scope": "Actual completed synthetic SwiftUI row in fresh iPhone 17e iOS 26.5 simulator. Exact normalized RGBA comparison and seven number/accessibility cases; one XCTest passed, zero skips. No product reader, actual product app runtime admission, signing, IPA, physical device, installation, or release acceptance. No artifact retained; no rerun performed."
+}
