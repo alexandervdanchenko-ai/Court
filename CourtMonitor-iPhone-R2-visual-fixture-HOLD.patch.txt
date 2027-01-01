@@ -1,0 +1,145 @@
+diff --git a/ios/SyntheticMissingHearingFixture/SyntheticMissingHearingFixtureApp.swift b/ios/SyntheticMissingHearingFixture/SyntheticMissingHearingFixtureApp.swift
+--- a/ios/SyntheticMissingHearingFixture/SyntheticMissingHearingFixtureApp.swift
++++ b/ios/SyntheticMissingHearingFixture/SyntheticMissingHearingFixtureApp.swift
+@@ -1,4 +1,5 @@
+ import CourtCore
++import CoreGraphics
+ import Foundation
+ import SwiftUI
+ 
+@@ -7,6 +8,13 @@
+     let id: String
+     let record: PersonalReaderCase
+     let agenda: Bool
++}
++
++// In-memory normalized sRGB premultiplied RGBA; no image files or uploads.
++private struct CanonicalRowImage: Equatable {
++    let width: Int
++    let height: Int
++    let rgba: Data
+ }
+ 
+ @main
+@@ -19,6 +27,7 @@
+ @MainActor
+ private struct SyntheticMissingHearingFixtureRoot: View {
+     private let reference = Date(timeIntervalSince1970: 0)
++    @State private var visualContract = "SYNTHETIC_HEARING_VISUAL_PENDING"
+     private let rows = [
+         SyntheticMissingRow(id: "empty", record: PersonalReaderCase(
+             number: " \t ", court_name: "\u{00a0}", instance: "\n", next_hearing: ""), agenda: false),
+@@ -43,11 +52,72 @@
+             agenda.instance == nil
+     }
+ 
++    // Identical actual rows except the hearing input. Render only after the
++    // fixture appears, not while recursively evaluating its SwiftUI body.
++    private func renderedRow(hearing: String) -> CanonicalRowImage? {
++        let record = PersonalReaderCase(number: "Учебная запись", court_name: "Учебный суд",
++                                        instance: "", next_hearing: hearing)
++        let row = PersonalCasePresentationRow(c: record, agenda: false, reference: reference)
++            .frame(width: 320)
++            .environment(\.colorScheme, .light)
++            .environment(\.dynamicTypeSize, .large)
++            .environment(\.locale, Locale(identifier: "ru_RU"))
++            .environment(\.layoutDirection, .leftToRight)
++        let renderer = ImageRenderer(content: row)
++        renderer.proposedSize = ProposedViewSize(width: 320, height: nil)
++        renderer.scale = 2
++        guard let image = renderer.cgImage, image.width == 640,
++              image.height > 0, image.height <= 4096,
++              let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
++
++        let bytesPerRow = image.width * 4
++        var rgba = Data(count: bytesPerRow * image.height)
++        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
++        let normalized = rgba.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) -> Bool in
++            guard let address = bytes.baseAddress,
++                  let context = CGContext(data: address, width: image.width, height: image.height,
++                                          bitsPerComponent: 8, bytesPerRow: bytesPerRow,
++                                          space: colorSpace, bitmapInfo: bitmapInfo) else { return false }
++            context.setBlendMode(.copy)
++            context.interpolationQuality = .none
++            context.draw(image, in: CGRect(x: 0, y: 0, width: CGFloat(image.width), height: CGFloat(image.height)))
++            context.flush()
++            return true
++        }
++        guard normalized, rgba.count == bytesPerRow * image.height, !rgba.isEmpty else { return nil }
++        // Reject empty or uniform renders: identity alone must not pass a blank image.
++        let hasVisibleVariation = rgba.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) -> Bool in
++            let pixels = bytes.bindMemory(to: UInt8.self)
++            guard pixels.count >= 8 else { return false }
++            var nontransparent = false
++            var varied = false
++            for offset in stride(from: 0, to: pixels.count, by: 4) {
++                if pixels[offset + 3] != 0 { nontransparent = true }
++                if pixels[offset] != pixels[0] || pixels[offset + 1] != pixels[1] ||
++                    pixels[offset + 2] != pixels[2] || pixels[offset + 3] != pixels[3] { varied = true }
++                if nontransparent && varied { return true }
++            }
++            return false
++        }
++        guard hasVisibleVariation else { return nil }
++        return CanonicalRowImage(width: image.width, height: image.height, rgba: rgba)
++    }
++
++    private func visualEquality() -> Bool {
++        guard let empty = renderedRow(hearing: ""),
++              let whitespace = renderedRow(hearing: " \t\n\u{00a0}"),
++              let invalid = renderedRow(hearing: "SYNTHETIC_UNPARSEABLE") else { return false }
++        // Exact dimensions and every normalized pixel; negative control must differ.
++        return empty == whitespace && invalid.rgba != empty.rgba
++    }
++
+     var body: some View {
+         ScrollView {
+             VStack(alignment: .leading, spacing: 8) {
+                 Text(exactContract ? "SYNTHETIC_HEARING_CONTRACT_PASS" : "SYNTHETIC_HEARING_CONTRACT_FAIL")
+                     .accessibilityIdentifier("fixture.hearing.contract")
++                Text(visualContract)
++                    .accessibilityIdentifier("fixture.hearing.visual")
+                 ForEach(rows) { item in
+                     let display = PersonalCaseRowDisplay(item.record)
+                     PersonalCasePresentationRow(c: item.record, agenda: item.agenda, reference: reference)
+@@ -60,5 +130,8 @@
+                 }
+             }.padding(12)
+         }
++        .task { @MainActor in
++            visualContract = visualEquality() ? "SYNTHETIC_HEARING_VISUAL_PASS" : "SYNTHETIC_HEARING_VISUAL_FAIL"
++        }
+     }
+ }
+diff --git a/ios/SyntheticMissingHearingFixture/SyntheticMissingHearingFixtureUITests.swift b/ios/SyntheticMissingHearingFixture/SyntheticMissingHearingFixtureUITests.swift
+--- a/ios/SyntheticMissingHearingFixture/SyntheticMissingHearingFixtureUITests.swift
++++ b/ios/SyntheticMissingHearingFixture/SyntheticMissingHearingFixtureUITests.swift
+@@ -1,3 +1,4 @@
++import Foundation
+ import XCTest
+ 
+ // Native synthetic view test; never launches the product or its real reader.
+@@ -15,12 +16,23 @@
+         XCTAssertTrue(normalized(item.label) == normalized(expected), "SYNTHETIC_HEARING_TEXT_MISMATCH")
+     }
+ 
++    private func assertVisualContract(in app: XCUIApplication) {
++        let item = app.descendants(matching: .any).matching(identifier: "fixture.hearing.visual").firstMatch
++        XCTAssertTrue(item.waitForExistence(timeout: 10), "SYNTHETIC_HEARING_VISUAL_MARKER_UNAVAILABLE")
++        let predicate = NSPredicate(format: "label == %@", "SYNTHETIC_HEARING_VISUAL_PASS")
++        let expectation = XCTNSPredicateExpectation(predicate: predicate, object: item)
++        XCTAssertEqual(XCTWaiter.wait(for: [expectation], timeout: 20), .completed, "SYNTHETIC_HEARING_VISUAL_MISMATCH")
++        XCTAssertTrue(item.isHittable && item.label == "SYNTHETIC_HEARING_VISUAL_PASS",
++                      "SYNTHETIC_HEARING_VISUAL_MARKER_MISMATCH")
++    }
++
+     func testMissingHearingWhitespaceInActualRow() {
+         continueAfterFailure = false
+         let app = XCUIApplication(bundleIdentifier: "org.synthetic.courtmonitor.hearing.fixture")
+         app.launch()
+         XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15), "SYNTHETIC_HEARING_FIXTURE_LAUNCH_FAILED")
+         assertLabel("fixture.hearing.contract", "SYNTHETIC_HEARING_CONTRACT_PASS", in: app)
++        assertVisualContract(in: app)
+         assertLabel("fixture.empty.row", "Номер дела не указан. Суд не указан. Дата следующего заседания в снимке не указана", in: app)
+         assertLabel("fixture.empty.missing", "SYNTHETIC_HEARING_MISSING", in: app)
+         assertLabel("fixture.empty.instance", "SYNTHETIC_INSTANCE_OMITTED", in: app)

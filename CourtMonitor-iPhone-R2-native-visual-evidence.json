@@ -1,0 +1,98 @@
+{
+  "schema": "courtmonitor-ios-exact-row-r2-native-evidence-v1",
+  "status": "SUCCESS_ISOLATED_SYNTHETIC_ACTUAL_SWIFTUI_ROW_ONLY_NOT_COMMERCIAL_RELEASE",
+  "repository": "alexandervdanchenko-ai/Court",
+  "source_commit": "0c359f1396a99128ee0648866c1e323c919376b1",
+  "source_tree": "081a2805b5bf0f579122426291b1983934bab9ca",
+  "source_files": 7,
+  "source_bytes": 28826,
+  "source_fileset_sha256": "da5e83f1f6950d7ce6334ab75ef533d3230e71cf026eed0239b47bb7ad6cef60",
+  "workflow_sha256": "5da739b39367aaf81ef61d0f7344eedf74e0002fe019494b27f3ba87d1a659dd",
+  "workflow_git": "7b6e7edc8984141b20748593251ce0d21350f582",
+  "workflow_head": "d0141f7c2109a1bd0918dc44ac391fa204d4962f",
+  "workflow_head_tree": "e76a44cc5fee01a8610be2748881afa1b64f61c9",
+  "workflow_head_direct_source_parent": "0c359f1396a99128ee0648866c1e323c919376b1",
+  "run": {
+    "id": 53099218439,
+    "name": "iOS isolated whitespace hearing visual equality R2",
+    "head_sha": "d0141f7c2109a1bd0918dc44ac391fa204d4962f",
+    "head_branch": "review/ios-whitespace-hearing-exact-row-r2-20270101",
+    "event": "push",
+    "status": "completed",
+    "conclusion": "success",
+    "run_attempt": 1,
+    "created_at": "2027-01-01T06:14:38Z",
+    "run_started_at": "2027-01-01T06:14:38Z",
+    "updated_at": "2027-01-01T06:22:26Z",
+    "html_url": "https://github.com/alexandervdanchenko-ai/Court/actions/runs/53099218439",
+    "path": ".github/workflows/ios-whitespace-hearing-exact-row-r2.yml"
+  },
+  "job": {
+    "id": 164428167002,
+    "name": "offline_smoke",
+    "status": "completed",
+    "conclusion": "success",
+    "steps": [
+      {
+        "name": "Set up job",
+        "status": "completed",
+        "conclusion": "success",
+        "number": 1
+      },
+      {
+        "name": "Validate exact ordinary existing-branch push",
+        "status": "completed",
+        "conclusion": "success",
+        "number": 2
+      },
+      {
+        "name": "Checkout exact review head",
+        "status": "completed",
+        "conclusion": "success",
+        "number": 3
+      },
+      {
+        "name": "Verify clean ancestry and exact seven-file source closure",
+        "status": "completed",
+        "conclusion": "success",
+        "number": 4
+      },
+      {
+        "name": "Build and test only the isolated actual SwiftUI row in a fresh simulator",
+        "status": "completed",
+        "conclusion": "success",
+        "number": 5
+      },
+      {
+        "name": "Post Checkout exact review head",
+        "status": "completed",
+        "conclusion": "success",
+        "number": 10
+      },
+      {
+        "name": "Complete job",
+        "status": "completed",
+        "conclusion": "success",
+        "number": 11
+      }
+    ]
+  },
+  "terminal_marker_count": 3,
+  "terminal_markers": [
+    {
+      "time": "2027-01-01T06:22:04.2608320Z",
+      "marker": "SYNTHETIC_MISSING_HEARING_XCTEST_PASS 1/1; NO_SKIPS"
+    },
+    {
+      "time": "2027-01-01T06:22:04.2609480Z",
+      "marker": "PINNED_VISUAL_PASS_ASSERTION; EMPTY_WHITESPACE_EXACT_RGBA_EQUAL; INVALID_RGBA_DIFFERS; AX_CONTRACT"
+    },
+    {
+      "time": "2027-01-01T06:22:04.2610250Z",
+      "marker": "SYNTHETIC_DTO_PARSER_ONLY; NO_PRODUCT_READER_DATA_SIGNING_IPA_RELEASE; NOT_INSTALLED_APP_ACCEPTANCE"
+    }
+  ],
+  "artifact_count": 0,
+  "scope": "Exact actual SwiftUI presentation row, isolated synthetic DTO/parser, fresh simulator XCTest visual equality and accessibility only. No product reader/parser or real data, signed app, IPA, stored installable artifact, device or commercial release acceptance.",
+  "raw_logs_retained": false
+}
