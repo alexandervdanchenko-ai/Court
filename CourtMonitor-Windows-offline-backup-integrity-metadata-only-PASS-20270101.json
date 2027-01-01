@@ -1,0 +1,87 @@
+{
+  "schema": "courtmonitor-windows-offline-backup-integrity-proof-v1",
+  "date": "2027-01-01",
+  "status": "PASS_OFFLINE_BACKUP_INTEGRITY_METADATA_ONLY",
+  "verified_invocation": {
+    "execution_count": 1,
+    "exit_code": 0,
+    "scope": "Exact retained private backup and admitted metadata only; no protected base member read/decompressed, no source output, no restore or product execution.",
+    "duration_seconds": 0.44,
+    "preflight_whole_pins_verified": 7,
+    "evidence": "Single actual verifier result, independently reviewed against exact static expected terminal fields; no independent rerun."
+  },
+  "verified_aggregate_pins": {
+    "verifier": {
+      "bytes": 20918,
+      "sha256": "5e09415b10c01d2b4885290ea7c3facebf2b8b02d48930a641522d58353df6e1",
+      "git_blob": "9af97f3517f442aae4370c6df9ec9de06e2558f5"
+    },
+    "base_archive": {
+      "bytes": 6984598,
+      "sha256": "f0e07935086fccfb7b148fd9c41bf40359c0890856aebc787faf6e5ecf937d6a"
+    },
+    "base_inventory": {
+      "bytes": 336572,
+      "sha256": "e6e5ff0c7f2fc920ab971d9ccb53f67580f2091519d836b05d13819060a2353d"
+    },
+    "sanitized_final_inventory": {
+      "bytes": 276656,
+      "sha256": "935e5afb6ee32a91599b9a731deee8f67dbcf2fc3bb92cc6f31f9e78c0eaac1a"
+    },
+    "sanitized_recovery_manifest": {
+      "bytes": 13757,
+      "sha256": "463e9c5587de1cd71c7fe890dc53541ca9a8ed1a1a587d1ccfe63ec7b8911316"
+    },
+    "sanitized_delta_equivalent": {
+      "bytes": 9254,
+      "sha256": "f62831a3a0c8d0db8ccd75b5b2af75361ff62301a5b79f2c9d72d8cbbafc8b50"
+    },
+    "private_inert_overlay": {
+      "bytes": 153483,
+      "sha256": "0e72f6a50a9c9192a4eda981348f34c88ab1ea300bc05b978ee377c10264540c",
+      "git_blob": "4749f349265688ba1bcb123f084e756a1a8b03f1"
+    },
+    "overlay_manifest": {
+      "bytes": 7798,
+      "sha256": "186d2a855836b7a257eba8bb7d94d3313b97d41614094551792601a11fcc3613",
+      "git_blob": "7c30450d829eaf48016d620d975f7b81da6edb18"
+    }
+  },
+  "expected_metadata": {
+    "base_tree": "729ed4016771deaefca49115a79050b2db6d0aa5",
+    "base_files": 1313,
+    "base_canonical_sha256": "eb34a62229741fbb05c57fdfecabd2043706ba493afd6275a094d938a007b39e",
+    "stage1_expected_tree": "a8d6dd4077c86dd62ead77a73a6cc3dadce31311",
+    "stage1_files": 1318,
+    "stage1_canonical_sha256": "d17de13f73eb3702693b3eb8c0a8aa4248483ba96ea820c9d961a7b15f452eab",
+    "final_inventory_immediate_predecessor": "b31f7db55eda15019a9e8e7da0f5d51d72ffeefe",
+    "stage2_expected_calendar_tree": "65322227920af2e08e629ea38177caca90daa042",
+    "stage2_canonical_sha256": "6129e43c76002cfd35b249a900f3f10f6ed0c84338e6a9247672c0ef247d04a9"
+  },
+  "limitations": "This proves exact retained archive and metadata integrity only. It does not prove complete restored source, calendar bytes in the overlay, signed installer, actual Git commit, native product acceptance or commercial release. A separate admitted independent restore and product acceptance remain required.",
+  "actual_terminal_json": {
+    "actual_git_commit_created": false,
+    "actual_restore_performed": false,
+    "actual_source_tree_materialized": false,
+    "all_six_canonical_non_reparse_paths_verified": true,
+    "base_archive_hash_verified": true,
+    "base_inventory_files": 1313,
+    "base_member_payloads_rehashed": false,
+    "build_or_release_approved": false,
+    "metadata_only_removal": 1,
+    "overlay_opaque_postimages_hashed": 17,
+    "stage1_expected_metadata_tree": "a8d6dd4077c86dd62ead77a73a6cc3dadce31311",
+    "stage1_inventory_files": 1318,
+    "stage2_calendar_postimage_bytes_verified": false,
+    "stage2_expected_calendar_metadata_tree": "65322227920af2e08e629ea38177caca90daa042",
+    "stage2_overlay_included": false,
+    "status": "PASS_OFFLINE_BACKUP_INTEGRITY_METADATA_ONLY"
+  },
+  "independent_review": {
+    "fixed_fields_matched": 16,
+    "all_expected_fields": true,
+    "unexpected_fields": 0,
+    "rerun": false,
+    "source_payload_read": false
+  }
+}
