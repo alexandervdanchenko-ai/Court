@@ -1,0 +1,231 @@
+name: Android isolated strings AAPT2 smoke
+
+on:
+  push:
+    branches:
+      - review/android-localization-native-resource-20270101
+    paths:
+      - .github/workflows/android-localization-native-resource.yml
+
+permissions:
+  contents: read
+
+jobs:
+  compile-exact-string-resource:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout exact review push
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+          fetch-tags: false
+          persist-credentials: false
+          submodules: false
+          lfs: false
+      - name: Verify source-only parent and compile one exact resource
+        shell: bash
+        run: |
+          python3 -I -B - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import re
+          import stat
+          import subprocess
+          import tempfile
+          import xml.etree.ElementTree as ET
+
+          SOURCE = "3f3cf05f56cf2904d2740ec666d3e9c3386e20c9"
+          SOURCE_PARENT = "edaac761ab9155cc6e4d33ee49d4e087703fe1dc"
+          SOURCE_TREE = "78ebfa5529c96b075052a03b5949eb86af73183c"
+          RES_TREE = "5c602f8dff3a04ab177b84e4afa572a49240d26a"
+          XML = "res/values/strings.xml"
+          WORKFLOW = ".github/workflows/android-localization-native-resource.yml"
+          XML_BLOB = "6e4e822b5945dab8ce43fd15e573482c38dd7c41"
+          XML_SHA = "7d31987bdd4d9fe99d29d406b9a90a3d837c8f16887c6949bcbdaf1ed1a9c6d5"
+          EXPECTED_REF = "refs/heads/review/android-localization-native-resource-20270101"
+          REPO = "alexandervdanchenko-ai/Court"
+          ALLOW_DIRS = {".github", ".github/workflows", "res", "res/values"}
+          SHA_RE = re.compile(r"[0-9a-f]{40}")
+
+          def require(condition, label):
+              if not condition:
+                  raise SystemExit("HOLD_" + label)
+
+          def unique_json_object(pairs):
+              result = {}
+              for name, value in pairs:
+                  require(name not in result, "EVENT_DUPLICATE_KEY")
+                  result[name] = value
+              return result
+
+          def sha_bytes(data):
+              return hashlib.sha256(data).hexdigest()
+
+          def blob(data):
+              return hashlib.sha1(b"blob " + str(len(data)).encode("ascii") + b"\0" + data).hexdigest()
+
+          def expected_tree(entries):
+              data = b"".join(mode.encode("ascii") + b" " + name.encode("ascii") + b"\0" + bytes.fromhex(oid)
+                              for mode, name, oid in entries)
+              return hashlib.sha1(b"tree " + str(len(data)).encode("ascii") + b"\0" + data).hexdigest()
+
+          def git(*args):
+              result = subprocess.run(
+                  ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", *args],
+                  cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                  check=False, timeout=15,
+              )
+              require(result.returncode == 0 and not result.stderr, "GIT_METADATA")
+              return result.stdout
+
+          def commit_headers(oid):
+              raw = git("cat-file", "commit", oid).split(b"\n\n", 1)[0].splitlines()
+              return [x[5:].decode("ascii") for x in raw if x.startswith(b"tree ")], [
+                  x[7:].decode("ascii") for x in raw if x.startswith(b"parent ")
+              ]
+
+          def tree_files(oid):
+              records = {}
+              for entry in git("ls-tree", "-r", "--full-tree", "-z", oid).split(b"\0"):
+                  if not entry:
+                      continue
+                  left, path = entry.split(b"\t", 1)
+                  mode, kind, oid = left.split(b" ")
+                  name = path.decode("ascii")
+                  require(name not in records, "GIT_DUPLICATE")
+                  records[name] = (mode.decode("ascii"), kind.decode("ascii"), oid.decode("ascii"))
+              return records
+
+          def regular(path):
+              return stat.S_ISREG(path.lstat().st_mode) and not path.is_symlink()
+
+          def walk_error(error):
+              raise error
+
+          def file_closure():
+              seen_dirs, seen_files = set(), set()
+              for parent, directories, filenames in os.walk(root, topdown=True, followlinks=False, onerror=walk_error):
+                  here = Path(parent)
+                  if here == root:
+                      require(".git" in directories and not (root / ".git").is_symlink(), "GIT_DIRECTORY")
+                      directories.remove(".git")
+                  for name in directories:
+                      path = here / name
+                      rel = path.relative_to(root).as_posix()
+                      require(rel in ALLOW_DIRS and stat.S_ISDIR(path.lstat().st_mode) and not path.is_symlink(),
+                              "EXTRA_DIRECTORY")
+                      seen_dirs.add(rel)
+                  for name in filenames:
+                      path = here / name
+                      rel = path.relative_to(root).as_posix()
+                      require(rel in {XML, WORKFLOW} and regular(path), "EXTRA_FILE")
+                      seen_files.add(rel)
+              require(seen_dirs == ALLOW_DIRS and seen_files == {XML, WORKFLOW}, "FILE_CLOSURE")
+
+          try:
+              root = Path(os.environ["GITHUB_WORKSPACE"]).resolve(strict=True)
+              head = os.environ.get("GITHUB_SHA", "")
+              require(SHA_RE.fullmatch(head) and SHA_RE.fullmatch(SOURCE), "SHA_FORMAT")
+              require(os.environ.get("GITHUB_EVENT_NAME") == "push"
+                      and os.environ.get("GITHUB_REPOSITORY") == REPO
+                      and os.environ.get("GITHUB_REF") == EXPECTED_REF
+                      and os.environ.get("GITHUB_WORKFLOW_SHA") == head
+                      and os.environ.get("GITHUB_WORKFLOW_REF") == REPO + "/" + WORKFLOW + "@" + EXPECTED_REF,
+                      "PUSH_IDENTITY")
+              require(os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted", "RUNNER_ENVIRONMENT")
+              event_path = Path(os.environ["GITHUB_EVENT_PATH"])
+              require(event_path.is_absolute() and regular(event_path)
+                      and 0 < event_path.stat().st_size <= 1024 * 1024, "EVENT_FILE")
+              event = json.loads(event_path.read_bytes(), object_pairs_hook=unique_json_object)
+              require(isinstance(event, dict) and event.get("before") == SOURCE
+                      and event.get("after") == head and event.get("ref") == EXPECTED_REF
+                      and all(event.get(key) is False for key in ("forced", "created", "deleted")),
+                      "EXACT_PUSH_EVENT")
+              require(git("rev-parse", "HEAD").decode("ascii").strip() == head, "HEAD")
+              source_trees, source_parents = commit_headers(SOURCE)
+              head_trees, head_parents = commit_headers(head)
+              require(source_trees == [SOURCE_TREE] and source_parents == [SOURCE_PARENT], "SOURCE_PARENT")
+              require(len(head_trees) == 1 and head_parents == [SOURCE], "WORKFLOW_PARENT")
+              require(tree_files(SOURCE) == {XML: ("100644", "blob", XML_BLOB)}, "SOURCE_TREE")
+              head_files = tree_files(head)
+              require(set(head_files) == {XML, WORKFLOW}
+                      and head_files[XML] == ("100644", "blob", XML_BLOB)
+                      and head_files[WORKFLOW][:2] == ("100644", "blob")
+                      and SHA_RE.fullmatch(head_files[WORKFLOW][2]), "WORKFLOW_TREE")
+              workflow_tree = expected_tree([("100644", Path(WORKFLOW).name, head_files[WORKFLOW][2])])
+              github_tree = expected_tree([("40000", "workflows", workflow_tree)])
+              expected_head_tree = expected_tree([("40000", ".github", github_tree), ("40000", "res", RES_TREE)])
+              require(head_trees == [expected_head_tree], "WORKFLOW_TREE_EXACT")
+              require(git("diff-tree", "--no-commit-id", "--name-status", "-r", SOURCE, head)
+                      == ("A\t" + WORKFLOW + "\n").encode("ascii"), "EXACT_DELTA")
+              require(not git("status", "--porcelain=v1", "--untracked-files=all", "-z"), "DIRTY_CHECKOUT")
+              file_closure()
+              xml_data = (root / XML).read_bytes()
+              workflow_data = (root / WORKFLOW).read_bytes()
+              require(len(xml_data) == 8139 and sha_bytes(xml_data) == XML_SHA and blob(xml_data) == XML_BLOB,
+                      "XML_BYTES")
+              require(blob(workflow_data) == head_files[WORKFLOW][2], "WORKFLOW_BYTES")
+              doc = ET.fromstring(xml_data)
+              keys = [x.attrib.get("name") for x in doc]
+              require(doc.tag == "resources" and all(x.tag == "string" and x.text and x.text.strip() for x in doc)
+                      and len(keys) == 55 and None not in keys and len(set(keys)) == 55, "RESOURCE_KEYS")
+              require(re.findall(r"%(?:\d+\$)?[A-Za-z%]", xml_data.decode("utf-8"))
+                      == ["%1$d", "%1$d", "%1$s", "%2$s", "%3$s", "%4$s", "%1$s"], "PLACEHOLDERS")
+              print("SOURCE_XML_PIN PASS 8139 bytes, 55 strings, 7 placeholders", flush=True)
+
+              # No sdkmanager, Gradle, network command, package install, link or APK.
+              sdk_paths = {Path(os.environ[key]).resolve(strict=True)
+                           for key in ("ANDROID_HOME", "ANDROID_SDK_ROOT") if os.environ.get(key)}
+              require(len(sdk_paths) == 1, "SDK_ROOT")
+              sdk = next(iter(sdk_paths))
+              require(sdk == Path("/usr/local/lib/android/sdk").resolve(strict=True), "SDK_LOCATION")
+              tool_dir = sdk / "build-tools" / "36.0.0"
+              tool = tool_dir / "aapt2"
+              props = tool_dir / "source.properties"
+              require(tool_dir.is_dir() and not tool_dir.is_symlink()
+                      and regular(tool) and regular(props) and os.access(tool, os.X_OK), "AAPT2_ABSENT")
+              require(re.findall(r"^Pkg\.Revision\s*=\s*(\S+)\s*$",
+                                 props.read_text(encoding="utf-8"), flags=re.M) == ["36.0.0"], "SDK_VERSION")
+              with tempfile.TemporaryDirectory(prefix="cm-resource-") as raw:
+                  base = Path(raw)
+                  input_dir = base / "res" / "values"
+                  input_dir.mkdir(parents=True)
+                  input_xml = input_dir / "strings.xml"
+                  input_xml.write_bytes(xml_data)
+                  output = base / "out"
+                  output.mkdir()
+                  home = base / "home"
+                  home.mkdir()
+                  safe_env = {"PATH": "/usr/bin:/bin", "HOME": str(home), "LC_ALL": "C.UTF-8"}
+                  version = subprocess.run([str(tool), "version"], cwd=base,
+                                           env=safe_env, capture_output=True, timeout=15, check=False)
+                  require(version.returncode == 0 and not version.stderr and 0 < len(version.stdout) <= 256
+                          and re.fullmatch(rb"Android Asset Packaging Tool \(aapt\) 2[.0-9A-Za-z-]*\s*",
+                                         version.stdout), "AAPT2_VERSION")
+                  require(not list(output.iterdir()), "OUTPUT_NOT_EMPTY")
+                  result = subprocess.run([str(tool), "compile", "-o", str(output), str(input_xml)],
+                                          cwd=base, env=safe_env, capture_output=True, timeout=30, check=False)
+                  require(result.returncode == 0 and not result.stdout and not result.stderr, "AAPT2_COMPILE")
+                  expected = output / "values_strings.arsc.flat"
+                  require(set(output.iterdir()) == {expected} and regular(expected)
+                          and 0 < expected.stat().st_size <= 1024 * 1024, "AAPT2_OUTPUT")
+                  require(set(base.iterdir()) == {base / "res", output, home}
+                          and set((base / "res").iterdir()) == {input_dir}
+                          and set(input_dir.iterdir()) == {input_xml}
+                          and all(stat.S_ISDIR(path.lstat().st_mode) and not path.is_symlink()
+                                  for path in (base / "res", input_dir, output, home))
+                          and regular(input_xml) and not list(home.iterdir()), "DISPOSABLE_CLOSURE")
+                  require(input_xml.read_bytes() == xml_data and (root / XML).read_bytes() == xml_data, "XML_MUTATED")
+                  print("AAPT2_SDK_36_0_0 PASS", flush=True)
+                  print("AAPT2_OUTPUT_BYTES=" + str(expected.stat().st_size), flush=True)
+                  print("AAPT2_OUTPUT_SHA256=" + sha_bytes(expected.read_bytes()), flush=True)
+              file_closure()
+              require(not git("status", "--porcelain=v1", "--untracked-files=all", "-z"), "CHECKOUT_MUTATED")
+          except (OSError, KeyError, ValueError, UnicodeError, ET.ParseError, subprocess.SubprocessError):
+              raise SystemExit("HOLD_RESOURCE_SMOKE_ENVIRONMENT") from None
+          print("ANDROID_STRINGS_AAPT2_NATIVE PASS 1/1", flush=True)
+          PY
