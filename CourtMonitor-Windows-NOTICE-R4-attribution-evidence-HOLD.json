@@ -1,0 +1,58 @@
+{
+  "schema": "courtmonitor-windows-notice-r4-source-attribution-evidence-v1",
+  "date": "2027-01-01",
+  "status": "HOLD_NOT_A_COMMERCIAL_RELEASE",
+  "notice_candidate": {
+    "sha256": "f44ffbe680c796ccee1ab653d7af00ae2d547fdcfd7afb3a60ea7cf2491ae311",
+    "bytes": 364819,
+    "texts": 156,
+    "unique_text_hashes": 105,
+    "dependency_mappings": 36,
+    "nonempty_mappings": 35,
+    "grpcio_tools_license_wheel_member_present": false,
+    "release_approved": false
+  },
+  "protobuf_data_files": {
+    "matched": 15,
+    "total": 15,
+    "source_commit": "35cd01f9fe9afbeea38cc7b979a3b6bfcde82c03",
+    "transformation": "LF to CRLF only",
+    "license_sha256": "6e5e117324afd944dcf67f36cf329843bc1a92229a8cd9bb573d7a83130fea7d",
+    "license_bytes": 1732
+  },
+  "native_source_recipe": {
+    "release": "grpc v1.84.0",
+    "manifest_git_blob": "dface2fe4d6ce9110877757782ce798d0db6fbf8",
+    "explicit_cpp_inputs": 369,
+    "families": {
+      "abseil": 122,
+      "protobuf_src": 188,
+      "upb": 48,
+      "upb_generator": 10,
+      "utf8_range": 1
+    },
+    "own_compiler_sources": "separate",
+    "existing_source_notice_text_ids": [
+      "054",
+      "148",
+      "149",
+      "015",
+      "069"
+    ],
+    "additional_candidate_notice": {
+      "git_blob": "530197749e9d3826690dfcf08f1bff451695f743",
+      "sha256": "693ff28ec216d5112ac1bbfe64ef539005867d1c7bd427b57d579683293b947f",
+      "bytes": 554,
+      "scope": "upstream candidate only"
+    }
+  },
+  "actual_integrity": {
+    "pypi_wheel_sha256": "a64a86d7e32d6ff57e0d4c6d01bac1ccd5718d01c5a5042b14ad63a00bd365f7",
+    "pypi_provenance_available": false,
+    "prior_staged_native_member_sha256": "cb06d3c921ff21ed12eda0c5de31048d18b06f02480e97c199c9b6b857024ae1",
+    "prior_staged_native_member_bytes": 2565120,
+    "exact_wheel_member_to_stage_proof": false,
+    "source_to_binary_linkage_proved": false,
+    "final_installer_inclusion_proved": false
+  }
+}
