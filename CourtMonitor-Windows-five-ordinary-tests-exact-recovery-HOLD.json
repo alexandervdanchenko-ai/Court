@@ -1,0 +1,46 @@
+{
+  "schema": "courtmonitor-five-ordinary-windows-test-source-recovery-v1",
+  "date": "2027-01-01",
+  "status": "EXACT_INERT_RECOVERY_NOT_A_RELEASE",
+  "intended_tree": "a8d6dd4077c86dd62ead77a73a6cc3dadce31311",
+  "files": [
+    {
+      "path": "recovery/ordinary-tests/test_client_directory_ui.py.txt",
+      "sha": "539b677adb4593818244c852d4f873c6a7c3366e",
+      "bytes": 15784,
+      "sha256": "188df72242f219fe013e7f322e79002d2cf4a64282ccc31cdf9b41f5cf49d2a3",
+      "crc32": "34977ea4"
+    },
+    {
+      "path": "recovery/ordinary-tests/test_registry_blank_filter.py.txt",
+      "sha": "0dfd742c8a92e502ebff04eb490fd9cc15d2bd62",
+      "bytes": 2977,
+      "sha256": "f8dcc80899423530620ef95dbce268e635b70f5b7a70f1ec6d5c84cb68b0133c",
+      "crc32": "4293e08d"
+    },
+    {
+      "path": "recovery/ordinary-tests/test_ics_export_preparation.py.txt",
+      "sha": "01645467b69462676b35e0ac630c26c5392e31d1",
+      "bytes": 9537,
+      "sha256": "ad8d6ca2f8e4735d89d29c6b63102498859e18d4db4dfd524ae89607283c48d1",
+      "crc32": "020749b1"
+    },
+    {
+      "path": "recovery/ordinary-tests/test_register_literal_text.py.txt",
+      "sha": "6d3de66e2934791e96cc7aedaa473f584a3bf3af",
+      "bytes": 3495,
+      "sha256": "1fe5b6ccd0639b4ef88752cc2b458eb5ce40c7bceb5d9eaeb1c0e324f8ff71a4",
+      "crc32": "f6e43349"
+    },
+    {
+      "path": "recovery/ordinary-tests/test_update_progress_display_contract.py.txt",
+      "sha": "73d197f450056ab84ea4146aa699aecc847b1b00",
+      "bytes": 4639,
+      "sha256": "9bc6784916a2f8307f11ab954da2e1532b72fa3a6c7182066518aa4d5b17ea18",
+      "crc32": "ec055074"
+    }
+  ],
+  "independent_review": "Exact byte identity and synthetic records confirmed; no test execution or product imports performed. Other archive members not opened.",
+  "complete_source_materialized": false,
+  "installer_built": false
+}
