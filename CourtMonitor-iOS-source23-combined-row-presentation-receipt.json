@@ -1,0 +1,15 @@
+{
+  "scope": "Review-only exact ordinary presentation overlay from the recorded current iOS source row; full app not integrated or released.",
+  "source_commit": "a9695c03a6ec270a40f2ccbfde45919586e5e82f",
+  "old_blob": "98a74489f7da1d8d16d5af2e40b2264263039c78",
+  "old_bytes": 4981,
+  "whitespace_blob": "b8013452f96e0763cecfe14bd7e4e1d1792793c8",
+  "whitespace_bytes": 5065,
+  "combined_blob": "647285eeada6243db05abf982ac244a263853f3b",
+  "combined_bytes": 5284,
+  "patch_sha256": "0887208807d03a113bd0e4f551703af4cac6b7a0991390df3f329bb126bfbfbb",
+  "review": "Independent exact forward/reverse check of both intermediate changes and combined two-hunk patch passed; no other path or raw/spoken values changed.",
+  "native_whitespace_test": "https://github.com/alexandervdanchenko-ai/Court/actions/runs/53099218439",
+  "native_combined_number_test": "https://github.com/alexandervdanchenko-ai/Court/actions/runs/53136558743",
+  "product_integration": "HOLD; recorded current and prior full app source still old row; no combined production runtime or signed IPA."
+}
