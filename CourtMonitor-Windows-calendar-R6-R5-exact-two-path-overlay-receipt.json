@@ -1,0 +1,27 @@
+{
+  "scope": "Inert exact two-path UI-only calendar overlay for known original files recorded in b65224 and intended a8d6dd40; no full source integration.",
+  "original_visual": {
+    "bytes": 9494,
+    "git_blob": "0147288ab7e08c183f3d3ac9b75084dc6041fb51"
+  },
+  "original_schedule": {
+    "bytes": 20076,
+    "git_blob": "2d74e01c081ce0156fd5d50d1039c4a7ab33b462"
+  },
+  "final_visual": {
+    "bytes": 12329,
+    "git_blob": "ab8524b14561a29298014f58aaff11786d780b52"
+  },
+  "final_schedule": {
+    "bytes": 22683,
+    "git_blob": "3d20906b2c0bfb2a7ae9a4d50ea0221476c40c6c"
+  },
+  "patch_sha256": "cda85cd2502ce241e72813ff9762d821d481476eb33915b179e64385830081ce",
+  "review": "Independent exact forward/reverse check of both paths and intermediate accepted patch chain passed. Source inclusion as recorded by exact inventories only.",
+  "native_scope": [
+    "https://github.com/alexandervdanchenko-ai/Court/actions/runs/53062719469",
+    "https://github.com/alexandervdanchenko-ai/Court/actions/runs/53059759846",
+    "https://github.com/alexandervdanchenko-ai/Court/actions/runs/53064440628"
+  ],
+  "product_integration": "HOLD; native widget/calendar evidence only, not Windows packaged application or release."
+}
