@@ -1,0 +1,48 @@
+{
+  "schema": 1,
+  "scope": "Prospective PyInstaller 6.22.3 macOS ARM64 packager license evidence only; no install, code or wheel payload, app/bootloader binary inventory not verified",
+  "version": "6.22.3",
+  "sources": {
+    "versioned_license_manual": "https://pyinstaller.org/en/v6.22.3/license.html",
+    "official_tag_license": "https://github.com/pyinstaller/pyinstaller/blob/v6.22.3/COPYING.txt",
+    "official_release": "https://github.com/pyinstaller/pyinstaller/releases/tag/v6.22.3",
+    "pypi_release": "https://pypi.org/project/pyinstaller/6.22.3/"
+  },
+  "tagged_copying": {
+    "path": "COPYING.txt",
+    "tag": "v6.22.3",
+    "bytes": 32604,
+    "sha256": "0598064c7d2718e38d7914a7d08343b2fa008e3bea9ebba2aa7a6ffa5900dd64",
+    "git_blob": "d6caec5ab5778c36bd7e26d8d7a48eba1ac23dee",
+    "hash_recomputed_and_git_matches": true,
+    "exact_readback": true
+  },
+  "pypi_metadata": {
+    "wheel_filename": "pyinstaller-6.22.3-py3-none-macosx_10_13_universal2.whl",
+    "wheel_sha256": "052f4a1cd4f81092ccb7a18fe8ebc9ecf832a5917317e39fb3775af4e959b253",
+    "wheel_platform": "macOS 10.13+ universal2 ARM64/x86-64 tag",
+    "python_requirement": "<3.16,>=3.8",
+    "released": "2026-09-12",
+    "license_display": "GPLv2-or-later with a special exception; GPLv2 classifier",
+    "provenance_attestation": "None displayed",
+    "wheel_downloaded": false,
+    "sdist_filename": "pyinstaller-6.22.3.tar.gz",
+    "sdist_sha256": "05eb2f5615503e72939a7224d68b4aff572c6b0438ee4a17d0a4b481f399362d",
+    "sdist_downloaded": false
+  },
+  "rights_distinction": {
+    "build_tool": "GPL-2.0-or-later with bootloader exception. Merely using the tool to build a commercial application is allowed by its versioned documentation; distributing the tool/modified source itself remains subject to applicable GPL terms.",
+    "embedded_bootloader": "Tagged COPYING grants exception for combinations embedding compiled bootloader and related files in ./bootloader and ./PyInstaller/loader; proprietary licensing of the combined output is permitted subject to other components' licenses. Standalone distribution or modifications remain governed as applicable by GPL.",
+    "apache_runtime_files": "Tag separately licenses ./PyInstaller/hooks/rthooks and ./PyInstaller/fake-modules (including splash and runtime-hook utilities) under Apache-2.0. If actually collected, preserve applicable license/copyright notices, changed-file notices and any applicable NOTICE attribution; do not infer their presence or exemption merely from general documentation.",
+    "mit_alternative": "PyInstaller.isolated and corresponding tests additionally licensed under MIT as alternative to GPL according to tag; apply MIT notice obligations only if actually distributing those files under MIT.",
+    "other_dependencies": "Bootloader exception does not relicense collected Python, Qt/PySide, third-party packages, native libraries or their notices."
+  },
+  "remaining_actual_gates": [
+    "Exact installed wheel RECORD/LICENSE/NOTICE and file-level provenance applicable to collected files and actual bootloader; no claims from PyPI hash alone.",
+    "Exact macOS .app collected native binary/module/plugin inventory, bootloader architecture/source correspondence and third-party embedded dependency attribution.",
+    "Actual license texts/notices and LGPL compatible replacement/recombination evidence where applicable; independent signing/notarization and functional acceptance remain separate.",
+    "No blanket statement that all generated files or commercial output are cleared, nor a legal guarantee."
+  ],
+  "source_license_evidence_accepted": true,
+  "actual_distribution_approved": false
+}
