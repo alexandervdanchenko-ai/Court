@@ -14,7 +14,7 @@ enum PersonalCaseSpokenSummary {
         let instance=trimmed(record.instance)
         let rawHearing=trimmed(record.next_hearing)
         var parts=[
-            number.isEmpty ? "Номер дела не указан" : "Номер дела: "+number,
+            (number.isEmpty || number == "№") ? "Номер дела не указан" : "Номер дела: "+number,
             court.isEmpty ? "Суд не указан" : "Суд: "+court
         ]
         if !instance.isEmpty { parts.append("Инстанция: "+instance) }
