@@ -41,14 +41,18 @@ struct PersonalCaseRowDisplay {
     let number:String
     let court:String
     let instance:String?
+    let hearingMissing:Bool
 
     init(_ record:PersonalReaderCase) {
-        let number=record.number.trimmingCharacters(in:.whitespacesAndNewlines)
+        let rawNumber=record.number.trimmingCharacters(in:.whitespacesAndNewlines)
+        // A supplied presentation designator must not be added a second time.
+        let number=rawNumber.hasPrefix("№") ? String(rawNumber.dropFirst()).trimmingCharacters(in:.whitespacesAndNewlines) : rawNumber
         let court=record.court_name.trimmingCharacters(in:.whitespacesAndNewlines)
         let instance=record.instance.trimmingCharacters(in:.whitespacesAndNewlines)
         self.number="№ "+(number.isEmpty ? "не указан" : number)
         self.court=court.isEmpty ? "Суд не указан" : court
         self.instance=instance.isEmpty ? nil : instance
+        self.hearingMissing=record.next_hearing.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty
     }
 }
 
@@ -82,8 +86,8 @@ struct PersonalCasePresentationRow: View {
                     CourtStatusLabel(icon:"calendar",title:(past ? "Прошедшая дата в снимке: " : "")+label,emphasis:!past)
                 }
             } else {
-                CourtStatusLabel(icon:"calendar",title:c.next_hearing.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty ?
-                    "Дата следующего заседания в снимке не указана" : "Дата заседания в снимке не распознана",emphasis:!c.next_hearing.isEmpty)
+                CourtStatusLabel(icon:"calendar",title:display.hearingMissing ?
+                    "Дата следующего заседания в снимке не указана" : "Дата заседания в снимке не распознана",emphasis:!display.hearingMissing)
             }
         }.padding(.horizontal,16).padding(.vertical,12)
             .frame(maxWidth:.infinity,alignment:.leading).background(CourtDesign.surface)
