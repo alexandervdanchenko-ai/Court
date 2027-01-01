@@ -1,0 +1,72 @@
+{
+  "schema": "CourtMonitor-calendar-reviewed-source-1",
+  "status": "ISOLATED_NATIVE_SCOPED_PASS_FULL_APPLICATION_RELEASE_HOLD",
+  "notRelease": true,
+  "files": [
+    {
+      "path": "courtmon/ui_calendar_visual.py",
+      "baseline": {
+        "size": 9494,
+        "sha256": "31af2983d2c81d42026bafb5bc3a7b63176cecd9757ef78b932190f0183f1ce5",
+        "git": "0147288ab7e08c183f3d3ac9b75084dc6041fb51"
+      },
+      "orderedPatches": [
+        {
+          "path": "CourtMonitor-DateButton-geometry-HOLD.patch.txt",
+          "sha256": "faf09c627668220a719111dc503a28b35195e91b9d39faf1e39e0016a1a8a6c9",
+          "postSize": 10492,
+          "postSha256": "e837cd1bcb2798672277d34585a23040272f2ebc8e0f304e2a3f341c6b3943db"
+        },
+        {
+          "path": "CourtMonitor-DateButton-fitting-date-R4-HOLD.patch.txt",
+          "sha256": "aba8dcf0025b9a00c0e87a10bcc1674bb70b09bfc9e3c778a203ad343b4de910",
+          "postSize": 10768,
+          "postSha256": "7fddf8a2e7ebfff6b33e369bed1df6868ba89ced1551861f2e03d217a885c305"
+        },
+        {
+          "path": "CourtMonitor-DateButton-fractional-grid-R6-HOLD.patch.txt",
+          "sha256": "ad6a8e9f8bfec7513479e0281a86d4a13b1a5c1fae4985353bf83ed505899512",
+          "postSize": 12329,
+          "postSha256": "74006b6e642e3efd7257629e20fea523dc631ea5edbd8c85fb41321a075c598e"
+        }
+      ],
+      "finalGit": "ab8524b14561a29298014f58aaff11786d780b52"
+    },
+    {
+      "path": "courtmon/ui_calendar_schedule.py",
+      "baseline": {
+        "size": 20076,
+        "sha256": "dac5be58368b98448e8308f9f136059ee47c04f9b8760f31a1f7e615493205c9",
+        "git": "2d74e01c081ce0156fd5d50d1039c4a7ab33b462"
+      },
+      "orderedPatches": [
+        {
+          "path": "CourtMonitor-DateStrip-responsive-R5-HOLD.patch.txt",
+          "sha256": "1fb1f5dc8aa8396c76fa3dc117f5f377b685c9208077ee83deeda2021d400a3f",
+          "postSize": 22683,
+          "postSha256": "3aef6ab6a6b4ed9acbe70c65ea0da0fbcdce38a7f2897a1ee291d947064fd1aa"
+        }
+      ],
+      "finalGit": "3d20906b2c0bfb2a7ae9a4d50ea0221476c40c6c"
+    }
+  ],
+  "evidence": [
+    {
+      "run": 53062719469,
+      "commit": "0ac0d40cc13ac12e66efba716ea9c35ca97e0dc8",
+      "scope": "actual independent date-interior pixel matrix with original faces",
+      "result": "24/24 PASS"
+    },
+    {
+      "run": 53064440628,
+      "commit": "64097badcb4353329a53cfb8322b591cb03c1f5b",
+      "scope": "joint actual CalendarSchedule R6/R5 layout/grid and 63 exact shaped tokens per DPR 1/1.5/2",
+      "result": "9/9 PASS; 189 token checks"
+    }
+  ],
+  "limits": [
+    "Apply only if exact baseline and intermediate hashes match; otherwise HOLD and re-review.",
+    "No proof of full application, real device, logical text zoom, parent backing-store transform, signed installer, or commercial launch.",
+    "The isolated actual joint fixture is not a commercial package; do not install or publish as a release."
+  ]
+}
