@@ -1,0 +1,70 @@
+# Inert proposal: exact row + design and synthetic-only local module.
+name: SyntheticMissingHearingFixture
+options:
+  deploymentTarget:
+    iOS: "16.0"
+packages:
+  CourtCore:
+    path: FixtureCourtCore
+targets:
+  SyntheticMissingHearingFixture:
+    type: application
+    platform: iOS
+    sources:
+      - path: CourtMobile/Sources/CourtDesign.swift
+      - path: CourtMobile/Sources/PersonalCasePresentationRow.swift
+      - path: SyntheticMissingHearingFixture/SyntheticMissingHearingFixtureApp.swift
+    dependencies:
+      - package: CourtCore
+    info:
+      path: SyntheticMissingHearingFixture/Fixture-Info.plist
+      properties:
+        CFBundleDisplayName: "Synthetic Hearing Fixture"
+        CFBundleDevelopmentRegion: ru
+        UILaunchScreen: {}
+        LSRequiresIPhoneOS: true
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.synthetic.courtmonitor.hearing.fixture
+        PRODUCT_NAME: SyntheticMissingHearingFixture
+        TARGETED_DEVICE_FAMILY: "1"
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) COURTMON_PERSONAL_MOBILE"
+        SUPPORTED_PLATFORMS: iphonesimulator
+        SDKROOT: iphonesimulator
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""
+        DEVELOPMENT_TEAM: ""
+  SyntheticMissingHearingFixtureUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: SyntheticMissingHearingFixture/SyntheticMissingHearingFixtureUITests.swift
+    dependencies:
+      - target: SyntheticMissingHearingFixture
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.synthetic.courtmonitor.hearing.fixture.uitests
+        GENERATE_INFOPLIST_FILE: "YES"
+        SWIFT_VERSION: "5.0"
+        TEST_TARGET_NAME: SyntheticMissingHearingFixture
+        SUPPORTED_PLATFORMS: iphonesimulator
+        SDKROOT: iphonesimulator
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""
+        DEVELOPMENT_TEAM: ""
+schemes:
+  SyntheticMissingHearingFixture:
+    build:
+      targets:
+        SyntheticMissingHearingFixture: all
+        SyntheticMissingHearingFixtureUITests: [test]
+    test:
+      targets:
+        - SyntheticMissingHearingFixtureUITests
