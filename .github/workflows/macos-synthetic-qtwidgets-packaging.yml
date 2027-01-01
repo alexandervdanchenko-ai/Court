@@ -1,0 +1,438 @@
+# INERT REVIEW DRAFT: exact synthetic source-only commit/tree pinned.
+# Do not install as an active workflow until independent review and approval.
+name: macOS isolated synthetic QtWidgets packaging smoke
+'on':
+  push:
+    branches:
+      - review/macos-synthetic-qtwidgets-packaging-20270101
+    paths:
+      - .github/workflows/macos-synthetic-qtwidgets-packaging.yml
+permissions:
+  contents: read
+concurrency:
+  group: macos-synthetic-qtwidgets-packaging
+  cancel-in-progress: false
+env:
+  SOURCE_COMMIT: '1518820e30f8589d326322ae76cfcf0247cf1be6'
+  SOURCE_TREE: 'f67cd220b187a062bf9a35db8eeafb1ecfc521b3'
+  ROOT_PARENT: 'edaac761ab9155cc6e4d33ee49d4e087703fe1dc'
+  ROOT_TREE: '7c1be4ca49ffc3511f6ab436260fc399a5c1cc66'
+  FIXTURE_SHA256: '2fb9e8fd650e65581d2312e1e94f8e297a31ed7e9d7af72f334a9058280781b8'
+  WHEELS_SHA256: 'a0b664837de58034c450640dc175677b3c6188c3ddeeb811503d7fd1b92bc159'
+jobs:
+  synthetic_packaging:
+    if: github.repository == 'alexandervdanchenko-ai/Court' && github.event_name == 'push' && github.ref == 'refs/heads/review/macos-synthetic-qtwidgets-packaging-20270101' && github.event.forced == false && github.event.created == false && github.event.deleted == false
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - name: Gate exact synthetic source-only ordinary push
+        shell: bash
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 -I -B - <<'PY'
+          import json, os, re, pathlib, stat
+          for name in ("SOURCE_COMMIT", "SOURCE_TREE", "ROOT_PARENT", "ROOT_TREE", "GITHUB_SHA"):
+              assert re.fullmatch(r"[a-f0-9]{40}", os.environ[name]), "HOLD_UNPINNED_SOURCE"
+          ep=pathlib.Path(os.environ["GITHUB_EVENT_PATH"])
+          assert ep.is_absolute() and not ep.is_symlink()
+          st=ep.lstat()
+          assert stat.S_ISREG(st.st_mode) and 0<st.st_size<=2*1024*1024
+          def unique_pairs(pairs):
+              out={}
+              for k,v in pairs:
+                  assert k not in out
+                  out[k]=v
+              return out
+          event=json.loads(ep.read_bytes(),object_pairs_hook=unique_pairs)
+          assert os.environ["GITHUB_WORKFLOW_SHA"]==os.environ["GITHUB_SHA"]
+          assert os.environ["GITHUB_WORKFLOW_REF"]=="alexandervdanchenko-ai/Court/.github/workflows/macos-synthetic-qtwidgets-packaging.yml@refs/heads/review/macos-synthetic-qtwidgets-packaging-20270101"
+          assert event["before"] == os.environ["SOURCE_COMMIT"]
+          assert event["after"] == os.environ["GITHUB_SHA"]
+          assert event["ref"] == "refs/heads/review/macos-synthetic-qtwidgets-packaging-20270101"
+          assert all(event.get(k) is False for k in ("forced", "created", "deleted"))
+          PY
+      - name: Checkout exact review head
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          path: isolated
+          persist-credentials: false
+          fetch-depth: 3
+          submodules: false
+          lfs: false
+          show-progress: false
+      - name: Build and launch only exact synthetic fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(/usr/bin/uname -s)" = Darwin
+          test "$(/usr/bin/uname -m)" = arm64
+          test "$RUNNER_TOOL_CACHE" = /Users/runner/hostedtoolcache
+          cache="$RUNNER_TOOL_CACHE/Python/3.12.10/arm64"
+          cached_python="$cache/bin/python"
+          test -d "$cache"
+          test -f "$cache.complete"
+          test ! -L "$cache.complete"
+          test -x "$cached_python"
+          [[ "$RUNNER_TEMP" == /* && -d "$RUNNER_TEMP" && ! -L "$RUNNER_TEMP" ]]
+          scratch="$(/usr/bin/mktemp -d "$RUNNER_TEMP/synthetic-qtwidgets-XXXXXX")"
+          trap '/bin/rm -rf -- "$scratch"' EXIT
+          /bin/mkdir -m 700 "$scratch/home" "$scratch/tmp" "$scratch/source" "$scratch/wheels" "$scratch/launch"
+          clean() {
+            /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+              HOME="$scratch/home" TMPDIR="$scratch/tmp" LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 \
+              PIP_CONFIG_FILE=/dev/null "$@"
+          }
+          clean "$cached_python" -I -B - "$cache" <<'PY'
+          import sys, platform, pathlib
+          root = pathlib.Path(sys.argv[1]).resolve(strict=True)
+          exe = pathlib.Path(sys.executable).resolve(strict=True)
+          assert exe.is_relative_to(root), "HOLD_CACHE_INTERPRETER_PROVENANCE"
+          assert sys.implementation.name == "cpython" and sys.version_info[:3] == (3,12,10)
+          assert platform.system() == "Darwin" and platform.machine() == "arm64"
+          assert pathlib.Path(sys.base_prefix).resolve(strict=True) == root
+          assert pathlib.Path(sys.prefix).resolve(strict=True) == root
+          print("EXACT_CACHED_CPYTHON_3_12_10_DARWIN_ARM64_VERIFIED")
+          PY
+
+          cd "$GITHUB_WORKSPACE/isolated"
+          /usr/bin/python3 -I -B - "$scratch/source" <<'PY'
+          import os, pathlib, hashlib, subprocess, sys
+          def git(*args):
+              return subprocess.check_output(["/usr/bin/git", *args])
+          def one(*args):
+              return git(*args).decode("ascii").strip()
+          def parents(c):
+              return [ln.split()[1].decode("ascii") for ln in git("cat-file","-p",c).split(b"\n\n",1)[0].splitlines() if ln.startswith(b"parent ")]
+          def files(c):
+              # Walk every tree object, reject empty/unexpected directories, verify tree bytes.
+              d={}; dirs=set()
+              def walk(tree,prefix=b""):
+                  raw=git("cat-file","tree",tree)
+                  assert hashlib.sha1(b"tree "+str(len(raw)).encode()+b"\0"+raw).hexdigest()==tree
+                  entries=git("ls-tree","-z",tree).split(b"\0")
+                  assert entries[-1]==b"" and len(entries)>1
+                  seen=set()
+                  for item in entries[:-1]:
+                      meta,name=item.split(b"\t",1)
+                      mode,kind,oid=meta.split()
+                      assert name and b"/" not in name and name not in (b".",b"..") and name not in seen
+                      seen.add(name)
+                      p=prefix+name
+                      obj=oid.decode("ascii")
+                      assert len(obj)==40
+                      if (mode,kind)==(b"040000",b"tree"):
+                          assert p not in dirs
+                          dirs.add(p)
+                          walk(obj,p+b"/")
+                      else:
+                          assert (mode,kind)==(b"100644",b"blob") and p not in d
+                          d[p]=obj
+              walk(one("rev-parse",c+"^{tree}"))
+              expected_dirs={b"/".join(p.split(b"/")[:n]) for p in d for n in range(1,len(p.split(b"/")))}
+              assert dirs==expected_dirs
+              return d
+          source,head,root_commit=(os.environ[k] for k in ("SOURCE_COMMIT","GITHUB_SHA","ROOT_PARENT"))
+          assert one("rev-parse","HEAD")==head
+          assert parents(head)==[source] and parents(source)==[root_commit] and parents(root_commit)==[]
+          assert one("rev-parse",root_commit+"^{tree}")==os.environ["ROOT_TREE"]
+          assert files(root_commit)=={b"README.md":"f7613da0be6c71b9e65e8c0762cc7526051b3649"}
+          assert one("rev-parse",source+"^{tree}")==os.environ["SOURCE_TREE"]
+          expected={
+              b"synthetic/macos/fixture.py":("531747dfe1fea99697b3c53e11fc93e8faf3dea0",1228,os.environ["FIXTURE_SHA256"]),
+              b"synthetic/macos/wheels.json":("723a8a7b7bdf3e74aedfa17521bb4645ae327e3a",8687,os.environ["WHEELS_SHA256"])
+          }
+          workflow=b".github/workflows/macos-synthetic-qtwidgets-packaging.yml"
+          before,after=files(source),files(head)
+          assert set(before)==set(expected) and set(after)==set(expected)|{workflow}
+          assert all(after[k]==v for k,v in before.items())
+          assert git("diff-tree","--no-commit-id","--name-status","-z","--no-renames","-r",source,head)==b"A\0"+workflow+b"\0"
+          root=pathlib.Path(sys.argv[1])
+          for path,(oid,size,sha) in expected.items():
+              assert before[path]==oid
+              raw=git("cat-file","blob",before[path])
+              assert len(raw)==size and hashlib.sha256(raw).hexdigest()==sha
+              dest=root/pathlib.Path(path.decode()).name
+              with dest.open("xb") as f: f.write(raw)
+          print("EXACT_TWO_FILE_SYNTHETIC_SOURCE_VERIFIED")
+          PY
+
+          # No package execution until all exact wheel hashes and core metadata checks succeed.
+          clean "$cached_python" -I -B - "$scratch" <<'PY'
+          import hashlib, json, pathlib, re, stat, subprocess, sys, unicodedata, urllib.parse, zipfile
+          from email.parser import BytesParser
+          from email.policy import compat32
+          root=pathlib.Path(sys.argv[1])
+          manifest=json.loads((root/"source/wheels.json").read_bytes())
+          rows=manifest["wheels"]
+          def key(s): return re.sub(r"[-_.]+","-",s).lower()
+          expected={"pyinstaller":"6.22.3","altgraph":"0.17.4","packaging":"26.2",
+                    "pyinstaller-hooks-contrib":"2026.11","setuptools":"84.2.1",
+                    "macholib":"1.16.4","pyside6-essentials":"6.8.1","shiboken6":"6.8.1"}
+          assert len(rows)==8 and {key(r["name"]):r["version"] for r in rows}==expected
+          def filehash(p):
+              h=hashlib.sha256()
+              with p.open("rb") as f:
+                  for block in iter(lambda:f.read(1024*1024),b""): h.update(block)
+              return h.hexdigest()
+          # Acquisition: exact public URLs only, no redirect, no credentials, no index.
+          for r in rows:
+              u=urllib.parse.urlsplit(r["url"])
+              assert u.scheme=="https" and u.netloc=="files.pythonhosted.org"
+              assert not u.query and not u.fragment and u.path.rsplit("/",1)[-1]==r["filename"]
+              assert pathlib.PurePosixPath(r["filename"]).name==r["filename"] and r["filename"].endswith(".whl")
+              p=root/"wheels"/r["filename"]
+              assert not p.exists()
+              subprocess.run(["/usr/bin/curl","--fail","--silent","--show-error","--proto","=https",
+                              "--max-time","180","--max-filesize",str(r["bytes"]),"-o",str(p),r["url"]],
+                             check=True,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+              assert p.is_file() and not p.is_symlink() and p.stat().st_size==r["bytes"]
+              assert filehash(p)==r["sha256"]
+          assert len(list((root/"wheels").iterdir()))==8
+          print("EIGHT_EXACT_PUBLIC_WHEEL_PAYLOAD_HASHES_VERIFIED")
+          def reqnorm(v):
+              return re.sub(r"\s+","",v).replace("'","\"").lower()
+          expected_edges={
+              "pyinstaller":["altgraph","macholib>=1.8;sys_platform==\"darwin\"","packaging>=22.0",
+                             "pyinstaller-hooks-contrib>=2026.7","setuptools>=42.0.0"],
+              "pyinstaller-hooks-contrib":["packaging>=22.0"],"macholib":["altgraph>=0.17"],
+              "pyside6-essentials":["shiboken6==6.8.1"],"altgraph":[],"packaging":[],"setuptools":[],"shiboken6":[]
+          }
+          active_count=0
+          for r in rows:
+              p=root/"wheels"/r["filename"]
+              with zipfile.ZipFile(p) as z:
+                  explicit=set(); nodes={}; metas=[]
+                  def register(parts,kind):
+                      spelling="/".join(parts)
+                      folded=unicodedata.normalize("NFC",spelling.casefold())
+                      previous=nodes.get(folded)
+                      assert previous is None or previous==(spelling,kind), "HOLD_ARCHIVE_ALIAS_OR_FILE_DIR_COLLISION"
+                      nodes[folded]=(spelling,kind)
+                  for i in z.infolist():
+                      name=i.filename
+                      pp=pathlib.PurePosixPath(name)
+                      mode=i.external_attr>>16
+                      assert name and i.orig_filename==name and "\0" not in name and "\\" not in name
+                      assert ":" not in name and "//" not in name and unicodedata.normalize("NFC",name)==name
+                      assert not pp.is_absolute() and ".." not in pp.parts
+                      assert "." not in name.split("/") and "" not in name.rstrip("/").split("/")
+                      assert not i.flag_bits & 1 and not stat.S_ISLNK(mode)
+                      kind="dir" if i.is_dir() else "file"
+                      assert stat.S_IFMT(mode) in ((0,stat.S_IFDIR) if kind=="dir" else (0,stat.S_IFREG))
+                      folded=unicodedata.normalize("NFC",name.rstrip("/").casefold())
+                      assert folded not in explicit; explicit.add(folded)
+                      for n in range(1,len(pp.parts)):
+                          register(pp.parts[:n],"dir")
+                      register(pp.parts,kind)
+                      if len(pp.parts)==2 and kind=="file" and pp.parts[0].endswith(".dist-info") and pp.name=="METADATA":
+                          metas.append(i)
+                  assert len(metas)==1 and 0<metas[0].file_size<=2*1024*1024
+                  raw=z.read(metas[0])
+                  assert hashlib.sha256(raw).hexdigest()==r["metadata_sha256"]
+              m=BytesParser(policy=compat32).parsebytes(raw)
+              assert len(m.get_all("Name",[]))==len(m.get_all("Version",[]))==1
+              assert key(m["Name"])==key(r["name"]) and m["Version"]==r["version"]
+              assert len(m.get_all("Requires-Python",[]))<=1
+              assert (reqnorm(m["Requires-Python"]) if m["Requires-Python"] else None)==(reqnorm(r["requires_python"]) if r["requires_python"] else None)
+              actual=[reqnorm(x) for x in m.get_all("Requires-Dist",[])]
+              declared=[reqnorm(x) for x in r["requires_dist"]]
+              assert sorted(actual)==sorted(declared)
+              active=[]
+              for req in actual:
+                  if ";" not in req: active.append(req)
+                  else:
+                      marker=req.split(";",1)[1]
+                      if marker=='sys_platform=="darwin"': active.append(req)
+                      # Every other admitted marker is inactive for CPython 3.12 Darwin, no extras.
+                      elif marker in ('sys_platform=="win32"','python_version<"3.10"'): pass
+                      elif 'extra==' in marker: pass
+                      else: raise AssertionError("HOLD_UNKNOWN_DEPENDENCY_MARKER")
+              assert sorted(active)==sorted(expected_edges[key(r["name"])])
+              active_count+=len(active)
+          assert active_count==8
+          print("EIGHT_WHEEL_CORE_METADATA_RAW_HASHES_AND_GRAPH_VERIFIED")
+          PY
+
+          # Disposable isolated virtual environment, exclusively verified local wheels.
+          clean "$cached_python" -I -B -m venv "$scratch/venv" >/dev/null
+          vpython="$scratch/venv/bin/python"
+          # Trusted cache Python verifies the new venv files before running its interpreter.
+          clean "$cached_python" -I -B - "$cache" "$scratch/venv" "$vpython" <<'PY'
+          import hashlib, pathlib, stat, sys
+          cache,venv,exe=map(pathlib.Path,sys.argv[1:])
+          assert cache.is_absolute() and venv.is_absolute() and exe==venv/"bin/python"
+          cache=cache.resolve(strict=True)
+          assert venv.resolve(strict=True)==venv and venv.is_dir() and not venv.is_symlink()
+          assert (venv/"bin").is_dir() and not (venv/"bin").is_symlink()
+          base_exe=pathlib.Path(sys.executable).resolve(strict=True)
+          assert base_exe.is_relative_to(cache) and base_exe.is_file()
+          assert pathlib.Path(sys.base_prefix).resolve(strict=True)==cache
+          assert exe.is_file() and stat.S_ISREG(exe.resolve(strict=True).stat().st_mode)
+          resolved=exe.resolve(strict=True)
+          if resolved!=base_exe:
+              # A regular local copy is allowed only if its bytes are exactly the verified cache executable.
+              assert not exe.is_symlink() and resolved==exe
+              assert resolved.stat().st_size==base_exe.stat().st_size
+              def digest(p):
+                  h=hashlib.sha256()
+                  with p.open("rb") as f:
+                      for block in iter(lambda:f.read(1024*1024),b""): h.update(block)
+                  return h.hexdigest()
+              assert digest(resolved)==digest(base_exe)
+          cfg=venv/"pyvenv.cfg"
+          assert cfg.is_file() and not cfg.is_symlink() and 0<cfg.stat().st_size<=65536
+          fields={}
+          for line in cfg.read_text(encoding="utf-8").splitlines():
+              if not line.strip(): continue
+              key,sep,value=line.partition("=")
+              key=key.strip().lower()
+              assert sep and key and key not in fields
+              fields[key]=value.strip()
+          assert fields.get("include-system-site-packages","").lower()=="false"
+          assert pathlib.Path(fields["home"]).resolve(strict=True).is_relative_to(cache)
+          print("EXACT_VENV_EXECUTABLE_AND_CONFIGURATION_VERIFIED_BEFORE_USE")
+          PY
+          # Actual isolated interpreter must prove its prefixes and import path before pip.
+          clean "$vpython" -I -B - "$cache" "$scratch/venv" "$vpython" <<'PY'
+          import pathlib, platform, site, sys
+          cache,venv,exe=map(pathlib.Path,sys.argv[1:])
+          cache=cache.resolve(strict=True)
+          assert pathlib.Path(sys.executable)==exe and exe==venv/"bin/python"
+          assert pathlib.Path(sys.prefix)==venv and pathlib.Path(sys.exec_prefix)==venv
+          assert pathlib.Path(sys.base_prefix).resolve(strict=True)==cache
+          assert pathlib.Path(sys.base_exec_prefix).resolve(strict=True)==cache
+          assert pathlib.Path(sys.prefix).resolve(strict=True)!=cache
+          assert sys.implementation.name=="cpython" and sys.version_info[:3]==(3,12,10)
+          assert platform.system()=="Darwin" and platform.machine()=="arm64"
+          assert site.ENABLE_USER_SITE is False and sys.flags.isolated==1
+          sites=[pathlib.Path(p).resolve() for p in site.getsitepackages()]
+          assert sites and all(p.is_relative_to(venv) for p in sites)
+          for entry in sys.path:
+              assert entry and pathlib.Path(entry).is_absolute()
+              path=pathlib.Path(entry).resolve()
+              assert path.is_relative_to(cache) or path.is_relative_to(venv)
+              if any(x in ("site-packages","dist-packages") for x in path.parts):
+                  assert path.is_relative_to(venv)
+          print("EXACT_ISOLATED_VENV_PREFIX_AND_NO_EXTERNAL_SITE_PACKAGES_VERIFIED")
+          PY
+          clean "$vpython" -I -B -m pip --isolated --disable-pip-version-check install \
+            --no-index --no-deps --no-cache-dir --no-compile "$scratch"/wheels/*.whl \
+            > "$scratch/install.log" 2>&1 || { echo "HOLD: OFFLINE_WHEEL_INSTALL_FAILED"; exit 2; }
+          clean "$vpython" -I -B -m pip --isolated --disable-pip-version-check check > "$scratch/check.log" 2>&1
+          clean "$vpython" -I -B - <<'PY'
+          import importlib.metadata as m, platform, re, sys
+          expected={"pyinstaller":"6.22.3","altgraph":"0.17.4","packaging":"26.2",
+                    "pyinstaller-hooks-contrib":"2026.11","setuptools":"84.2.1",
+                    "macholib":"1.16.4","pyside6-essentials":"6.8.1","shiboken6":"6.8.1"}
+          assert all(m.version(k)==v for k,v in expected.items())
+          installed=[re.sub(r"[-_.]+","-",d.metadata["Name"]).lower() for d in m.distributions()]
+          assert len(installed)==len(set(installed)) and set(installed)==set(expected)|{"pip"}
+          for forbidden in ("PySide6","PySide6-Addons"):
+              try: m.version(forbidden)
+              except m.PackageNotFoundError: pass
+              else: raise AssertionError("HOLD_UNEXPECTED_QT_DISTRIBUTION")
+          assert platform.machine()=="arm64" and sys.version_info[:3]==(3,12,10)
+          from PySide6.QtCore import qVersion
+          assert qVersion()=="6.8.1"
+          print("EXACT_SYNTHETIC_OFFLINE_DEPENDENCIES_VERIFIED")
+          PY
+          cd "$scratch/source"
+          clean "$vpython" -I -B -m PyInstaller --noconfirm --clean --onedir --windowed \
+            --target-architecture arm64 --osx-bundle-identifier org.synthetic.qtwidgpackaging.smoke \
+            --name SyntheticQtWidgetsPackagingSmoke --distpath "$scratch/dist" \
+            --workpath "$scratch/build" --specpath "$scratch" "$scratch/source/fixture.py" \
+            > "$scratch/build.log" 2>&1 || { echo "HOLD: SYNTHETIC_QT_PACKAGING_FAILED"; exit 2; }
+          app="$scratch/dist/SyntheticQtWidgetsPackagingSmoke.app"
+          test -d "$app"
+          test ! -L "$app"
+          /bin/mv "$app" "$scratch/launch/SyntheticQtWidgetsPackagingSmoke.app"
+          app="$scratch/launch/SyntheticQtWidgetsPackagingSmoke.app"
+          executable="$app/Contents/MacOS/SyntheticQtWidgetsPackagingSmoke"
+          test -f "$executable"
+          test -x "$executable"
+          test ! -L "$executable"
+          test "$(/usr/bin/lipo -archs "$executable")" = arm64
+          clean "$cached_python" -I -B - "$app" <<'PY'
+          import pathlib, plistlib, re, stat, subprocess, sys
+          root=pathlib.Path(sys.argv[1]).resolve(strict=True)
+          executable=root/"Contents/MacOS/SyntheticQtWidgetsPackagingSmoke"
+          with (root/"Contents/Info.plist").open("rb") as f: info=plistlib.load(f)
+          assert info["CFBundleIdentifier"]=="org.synthetic.qtwidgpackaging.smoke"
+          assert info["CFBundleExecutable"]=="SyntheticQtWidgetsPackagingSmoke"
+          def allowed_absolute(p):
+              resolved=p.resolve()
+              return resolved.is_relative_to(root) or any(
+                  resolved.is_relative_to(pathlib.Path(base)) for base in ("/System/Library","/usr/lib"))
+          def relative_path(name,p):
+              for prefix,base in (("@loader_path/",p.parent),("@executable_path/",executable.parent)):
+                  if name.startswith(prefix):
+                      result=(base/name[len(prefix):]).resolve()
+                      assert result.is_relative_to(root), "HOLD_ESCAPING_RELATIVE_LOADER_PATH"
+                      return result
+              assert not name.startswith("@"), "HOLD_UNKNOWN_LOADER_PATH"
+              raw=pathlib.Path(name)
+              assert raw.is_absolute() and allowed_absolute(raw), "HOLD_EXTERNAL_MACHO_PATH"
+              return raw.resolve()
+          def otool(flag,p):
+              output=subprocess.check_output(["/usr/bin/otool",flag,str(p)],stderr=subprocess.DEVNULL,timeout=10)
+              assert len(output)<=2*1024*1024
+              return output.decode("utf-8")
+          binaries=[]
+          for p in root.rglob("*"):
+              if p.is_symlink():
+                  assert p.resolve(strict=True).is_relative_to(root)
+                  continue
+              assert p.is_dir() or stat.S_ISREG(p.lstat().st_mode)
+              if not p.is_file(): continue
+              with p.open("rb") as f: magic=f.read(4)
+              if magic in (b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xbe\xba\xfe\xca", b"\xca\xfe\xba\xbf", b"\xbf\xba\xfe\xca"):
+                  binaries.append(p)
+          assert executable in binaries
+          rpaths={}
+          for p in binaries:
+              commands=otool("-l",p).splitlines()
+              roots=set()
+              for i,line in enumerate(commands):
+                  if line.strip()!="cmd LC_RPATH": continue
+                  assert i+2<len(commands) and commands[i+1].strip().startswith("cmdsize ")
+                  match=re.fullmatch(r"\s*path (.+) \(offset \d+\)",commands[i+2])
+                  assert match
+                  roots.add(relative_path(match[1],p))
+              rpaths[p]=roots
+          unresolved=0
+          for p in binaries:
+              deps=otool("-L",p)
+              for line in deps.splitlines():
+                  if not line.startswith("\t"): continue
+                  name=line.strip().split(" (",1)[0]
+                  if name.startswith("@rpath/"):
+                      suffix=pathlib.PurePosixPath(name[len("@rpath/"):])
+                      assert suffix.parts and not suffix.is_absolute() and ".." not in suffix.parts
+                      roots=rpaths[p]|rpaths[executable]
+                      candidates={(base/suffix).resolve() for base in roots}
+                      assert all(allowed_absolute(q) for q in candidates)
+                      found={q for q in candidates if q.is_file()}
+                      assert len(found)<=1, "HOLD_AMBIGUOUS_RPATH_RESOLUTION"
+                      if not found: unresolved+=1
+                  else:
+                      relative_path(name,p)
+          print("SYNTHETIC_ARM64_APP_BUNDLE_ID_AND_BOUNDED_LOADER_PATH_CHECK_VERIFIED")
+          print("RPATH_REFERENCES_NOT_RESOLVED_BY_LOCAL_OR_EXECUTABLE_ROOTS",unresolved)
+          # Inherited loader rpaths and dyld cache are not fully reconstructed.
+          # Scope is bounded static checks plus actual standalone synthetic launch, not full closure.
+          PY
+          /bin/mv "$scratch/venv" "$scratch/venv-inactive"
+          /bin/mv "$scratch/source" "$scratch/source-inactive"
+          cd "$scratch/launch"
+          clean "$cached_python" -I -B - "$executable" <<'PY'
+          import subprocess, sys
+          p=subprocess.run([sys.argv[1]],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE,timeout=20,check=False)
+          assert p.returncode==0
+          assert p.stdout.splitlines().count(b"SYNTHETIC_QTWIDGETS_COCOA_VISIBLE_LABEL_GEOMETRY_PASS")==1
+          print("ACTUAL_SYNTHETIC_STANDALONE_QTWIDGETS_APP_COCOA_PASS")
+          print("NO_PRODUCT_APP_DATA_LICENSE_SIGNING_ARTIFACT_OR_RELEASE_ACCEPTANCE")
+          print("ACTUAL_SYNTHETIC_LAUNCH_ONLY_NOT_COMPLETE_DYNAMIC_LOADER_CLOSURE")
+          PY
