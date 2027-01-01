@@ -1,0 +1,148 @@
+{
+  "schema": "courtmonitor-ios-corrected-commercial-offline-smoke-evidence-v1",
+  "status": "PASS_ACTUAL_UNCONFIGURED_SIMULATOR_SMOKE_ONLY_COMMERCIAL_RELEASE_HOLD",
+  "repository": "alexandervdanchenko-ai/Court",
+  "source": {
+    "prior_product23": {
+      "commit": "a9695c03a6ec270a40f2ccbfde45919586e5e82f",
+      "tree": "330be615a12b2e62141350c0317b8ced41a8838d",
+      "ios_tree": "4f4bb292a591e5ceb600ee19a404ec64150d6d85",
+      "files": 23,
+      "total_bytes": 263098,
+      "canonical_bytes": 2890,
+      "canonical_sha256": "bc9c9b9d2cf7af801a878cdd33e1efe5a529db0959ec0d4e7bae7f41ff355e80"
+    },
+    "corrected_product23": {
+      "commit": "d0dfe916797c7ea8d7cdc49dc99f36083e09fce6",
+      "tree": "51c1561e9ac775a9ca579e2486213835ac77719e",
+      "ios_tree": "1c791997b7c9d3e93534e50c3e53da3ee915e78f",
+      "files": 23,
+      "total_bytes": 263401,
+      "canonical_bytes": 2890,
+      "canonical_sha256": "c10f66e33284badd4ff90beec6fa56a7886fc57b3f31ef1ca0b9e74cef90ae0a"
+    },
+    "prior_smoke25": {
+      "commit": "b915150a11ae56f9423d1dcf253f5aa5c83890d9",
+      "tree": "b9411359081a64b7e767f3a7d0a37e0c17198697",
+      "ios_tree": "1b0c969646d6c1648f4b861d0e9ac7bb36e8a83f",
+      "files": 25,
+      "total_bytes": 274351,
+      "canonical_bytes": 3140,
+      "canonical_sha256": "b4280a57a7b8803c778bd7b5086534fe8c0ee9cf734a5307f1b22174b9f94ffa"
+    },
+    "corrected_smoke25": {
+      "commit": "6492d4de9666008b4842a703104f1e097fc8a36c",
+      "parent": "d0dfe916797c7ea8d7cdc49dc99f36083e09fce6",
+      "tree": "e5a322e3cf61523588d10d9fa069afb2f23e22ee",
+      "ios_tree": "5456fd1c03090ce2f89e17316f20cba9938adf53",
+      "files": 25,
+      "total_bytes": 274654,
+      "canonical_bytes": 3140,
+      "canonical_sha256": "10acaa8208c27c309ce0f97d14786b58457c514b64927d0fe28508aca7e600bf"
+    },
+    "ordinary_row_replacement": {
+      "path": "ios/CourtMobile/Sources/PersonalCasePresentationRow.swift",
+      "mode": "100644",
+      "old": {
+        "bytes": 4981,
+        "git_blob": "98a74489f7da1d8d16d5af2e40b2264263039c78",
+        "sha256": "2e18093e7ee717f6fe6144b9ae08e743deb0afa5603f6051d1ea8d72c2206b5c"
+      },
+      "new": {
+        "bytes": 5284,
+        "git_blob": "647285eeada6243db05abf982ac244a263853f3b",
+        "sha256": "b4455c98a8d5f3f0264a5fc75b31fbb71d52ee4eb1acfef7caa4409b39bc1d57"
+      }
+    },
+    "exact_prior_test_additions": [
+      {
+        "path": "ios/CourtMobileOfflineSmoke.project.yml",
+        "mode": "100644",
+        "bytes": 5232,
+        "git_blob": "7da6d3588a743f22aa4cd1bdc170e85f477d3a24",
+        "sha256": "6d099c0ea4c0764249fd3c79cd59e80b90aa5b3358e3773b42c5064ced513863"
+      },
+      {
+        "path": "ios/UITests/CourtMobileCommercialOfflineUITests.swift",
+        "mode": "100644",
+        "bytes": 6021,
+        "git_blob": "3766a27e1748c54a1627966a168a4ae5fa7d6c38",
+        "sha256": "34c859cb0fb03d439f9a8d98166c2f13f78d24c2910aa932990abbaec6d2cdf0"
+      }
+    ],
+    "metadata_scope": "Only one ordinary product row replacement and two previously admitted test-only additions; all other source metadata unchanged."
+  },
+  "workflow": {
+    "commit": "4946ef5e6e2069af14a5c2df0e9265ed108752a8",
+    "parent": "6492d4de9666008b4842a703104f1e097fc8a36c",
+    "tree": "943031f60434c1825d2d424d795ebbbd7b095321",
+    "branch": "review/ios-commercial-source23-presentation-offline-smoke-20270101",
+    "path": ".github/workflows/ios-commercial-source23-presentation-offline-smoke.yml",
+    "bytes": 26825,
+    "sha256": "5db3b2a0afb28ae5a777c3676fbe8e3d2a959367139c186a04df412e84bb16c6",
+    "git_blob": "8f149ce79a2036fc9d976e7425673e688b9e91c7",
+    "runner": "macos-26",
+    "xcode": "26.6 (17F113)",
+    "simulator": "new dedicated iPhone 17e / iOS 26.5",
+    "xcodegen": "2.49.1",
+    "xcodegen_sha256": "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b"
+  },
+  "actual_run": {
+    "id": 53178296988,
+    "job_id": 164675937860,
+    "event": "push",
+    "status": "completed",
+    "conclusion": "success",
+    "job": "offline_smoke",
+    "job_conclusion": "success",
+    "run_url": "https://github.com/alexandervdanchenko-ai/Court/actions/runs/53178296988",
+    "job_url": "https://github.com/alexandervdanchenko-ai/Court/actions/runs/53178296988/job/164675937860",
+    "steps_completed_success": 7,
+    "steps": [
+      "Set up job",
+      "Validate ordinary existing-branch workflow push",
+      "Checkout exact event head",
+      "Validate exact nine-commit chain, corrected product row and admitted test-only additions",
+      "Run actual unconfigured commercial app in a newly created iOS simulator",
+      "Post Checkout exact event head",
+      "Complete job"
+    ],
+    "tests": {
+      "total": 1,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0
+    },
+    "artifacts": 0
+  },
+  "fixed_terminal_proof_markers": [
+    "Exact corrected 23-product files, sole row substitution and 2 independently reviewed test-only additions verified",
+    "Exact isolated actual product plus test-only source verified",
+    "Generated both target ATS policies deny arbitrary loads; commercial origin empty",
+    "New dedicated synthetic iPhone 17e / iOS 26.5 simulator verified",
+    "Actual commercial simulator app has empty production origin before launch",
+    "ACTUAL_COMMERCIAL_UNCONFIGURED_XCTEST_PASS 1/1; NO_SKIPS",
+    "ACTUAL_PRODUCT_ROOT; FRESH_SIMULATOR_ONLY; EMPTY_ORIGIN; THREE_TABS_AND_RELAUNCH; NO_AUTHORITY_OR_DATA_INJECTION; NO_CONFIRMED_DATA; NO_PAIR_CONTROLS; NO_PRODUCTION_CONNECTION; NO_REAL_DEVICE_SIGNING_INSTALL_OR_RELEASE",
+    "UNCONFIGURED_COPY_BOTH_LIST_TABS; NO_IMPOSSIBLE_PAIRING_INSTRUCTION",
+    "EXTRACTED_ROW_SOURCE_COMPILED; PAIRED_ROWS_NOT_EXERCISED",
+    "CORRECTED_PRESENTATION_ROW_INCLUDED_IN_ACTUAL_BUILD; VISUAL_ROW_ACCEPTANCE_SEPARATE",
+    "GENERATED_LEGACY_AND_COMMERCIAL_ATS_FALSE; LEGACY_RUNTIME_NOT_EXERCISED"
+  ],
+  "limits": {
+    "actual_unconfigured_commercial_product_simulator_smoke": true,
+    "visual_row_acceptance_separate": true,
+    "paired_rows_exercised": false,
+    "legacy_runtime_exercised": false,
+    "production_origin": "empty",
+    "confirmed_data": false,
+    "production_connection": false,
+    "real_device_test": false,
+    "real_device_install": false,
+    "signing": false,
+    "ipa_retained": false,
+    "public_artifacts": 0,
+    "app_store_publication": false,
+    "commercial_release_approved": false
+  },
+  "review": "Independently checked public run/job/step metadata, exact commit and tree, and only complete fixed terminal lines; no raw logs, source body, personal data or credentials in receipt."
+}
