@@ -1,0 +1,29 @@
+{
+  "schema": "courtmonitor-ordinary-windows-test-source-recovery-v1",
+  "date": "2027-01-01",
+  "status": "EXACT_INERT_RECOVERY_NOT_A_RELEASE",
+  "intended_tree": "a8d6dd4077c86dd62ead77a73a6cc3dadce31311",
+  "files": [
+    {
+      "path": "recovery/ordinary-tests/test_client_directory_edit_focus.py.txt",
+      "sha": "e9b99c3e413272548ac68f9c442948c41848b260",
+      "bytes": 2457,
+      "sha256": "ff8abb02873559056d04c52e97b1cdef57852a1586164e9e97abc2ed6ce7016d"
+    },
+    {
+      "path": "recovery/ordinary-tests/test_client_directory_empty_state.py.txt",
+      "sha": "94aec462bc72396b1468bb9b10963007fdfa1e57",
+      "bytes": 4599,
+      "sha256": "be3073ca37ac5a5bb31325a2f46d43b5cefc322c292a08774bf0bdd1b380ea1f"
+    },
+    {
+      "path": "recovery/ordinary-tests/test_client_directory_archive_reload.py.txt",
+      "sha": "1174ed67895af8eac777bbda514803c1c89b4d89",
+      "bytes": 4501,
+      "sha256": "624294810e308e6b1f97854ebc10a118fcdd5f76591a49fd59c93977ae38dc75"
+    }
+  ],
+  "independent_review": "Exact byte identity and synthetic records confirmed; no test execution or product imports performed.",
+  "complete_source_materialized": false,
+  "installer_built": false
+}
