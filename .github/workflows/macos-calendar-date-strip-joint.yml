@@ -1,0 +1,532 @@
+# INERT PROPOSAL. Exact joint strip/source/font pins; independent workflow review pending.
+name: Actual isolated CalendarSchedule joint R3 DPR matrix
+'on':
+  push:
+    branches: ['review/macos-calendar-date-strip-joint-20270101']
+    paths: ['.github/workflows/macos-calendar-date-strip-joint.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  strip:
+    if: github.repository == 'alexandervdanchenko-ai/Court' && github.event_name == 'push' && github.ref == 'refs/heads/review/macos-calendar-date-strip-joint-20270101' && github.event.created == false && github.event.deleted == false && github.event.forced == false
+    runs-on: macos-15
+    timeout-minutes: 18
+
+    steps:
+      - name: Checkout exact synthetic fixture
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 3
+          submodules: false
+          lfs: false
+
+      - name: Verify isolated source and runtime
+        env:
+          CM_SOURCE_COMMIT: '54772f16deed2ff5690df6c7ce923c9216cb72c8'
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          [[ "$RUNNER_ENVIRONMENT" == github-hosted ]]
+          [[ "$(/usr/bin/uname -s)" == Darwin ]]
+          [[ "$(/usr/bin/uname -m)" == arm64 ]]
+          [[ "${ImageVersion:-}" == 20261215.0602.1 ]]
+
+          /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+            GITHUB_SHA="$GITHUB_SHA" GITHUB_EVENT_PATH="$GITHUB_EVENT_PATH" \
+            CM_SOURCE_COMMIT="$CM_SOURCE_COMMIT" /usr/bin/python3 -I -B - <<'PY'
+          import hashlib, json, os, pathlib, re, subprocess
+
+          def git(*args):
+              return subprocess.check_output(["/usr/bin/git", *args])
+
+          def one(*args):
+              return git(*args).decode("ascii").strip()
+
+          def parents(commit):
+              header = git("cat-file", "-p", commit).split(b"\n\n", 1)[0]
+              return [
+                  line.split()[1].decode("ascii")
+                  for line in header.splitlines()
+                  if line.startswith(b"parent ")
+              ]
+
+          def files(commit):
+              result = {}
+              for entry in git("ls-tree", "-r", "-z", "--full-tree", commit).split(b"\0"):
+                  if entry:
+                      meta, raw_path = entry.split(b"\t", 1)
+                      mode, kind, oid = meta.decode("ascii").split()
+                      path = raw_path.decode("utf-8")
+                      assert mode == "100644" and kind == "blob"
+                      assert path not in result and re.fullmatch(r"[a-f0-9]{40}", oid)
+                      result[path] = oid
+              return result
+
+          root = "edaac761ab9155cc6e4d33ee49d4e087703fe1dc"
+          source = os.environ["CM_SOURCE_COMMIT"]
+          head = os.environ["GITHUB_SHA"]
+          workflow = ".github/workflows/macos-calendar-date-strip-joint.yml"
+          pins = {
+              "date-strip-native.py": (
+                  "b971f64a3eb99fc83037c62175b1555a85b4aaf9", 21576,
+                  "7c4e6cb0cc12541ae60ddf91536920bf46ee0dc6badba2cc7e291d1253daabf2",
+              ),
+              "courtmon/__init__.py": (
+                  "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", 0,
+                  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+              ),
+              "courtmon/ui_calendar_visual.py": (
+                  "ab8524b14561a29298014f58aaff11786d780b52", 12329,
+                  "74006b6e642e3efd7257629e20fea523dc631ea5edbd8c85fb41321a075c598e",
+              ),
+              "courtmon/ui_calendar_schedule.py": (
+                  "3d20906b2c0bfb2a7ae9a4d50ea0221476c40c6c", 22683,
+                  "3aef6ab6a6b4ed9acbe70c65ea0da0fbcdce38a7f2897a1ee291d947064fd1aa",
+              ),
+              "assets/fonts/IBMPlexSans-Regular.ttf.b64": (
+                  "b5c0fa15c8985b1644ed5a09186be45295d62e48", 277025,
+                  "528bea3addf3e87ac35450504348ca27d29bcc889de6fee811e2eee4ee42de2a",
+              ),
+              "assets/fonts/IBMPlexSans-Bold.ttf.b64": (
+                  "e91f12f90932b59930bccce43349787206bf67f4", 276529,
+                  "9794ae53fcdc799fa53d857e90df6ec8b86f10ec3bb8b91283231a1e6e63f257",
+              ),
+              "assets/fonts/IBMPlexSans-OFL.txt": (
+                  "f72f76504cd73cf2c00b140b2743c138320597b6", 4360,
+                  "91c25c350d3cac39da2736d74f7ba37ef648f5237a4e330a240615bc8d8c4360",
+              ),
+          }
+
+          assert source == "54772f16deed2ff5690df6c7ce923c9216cb72c8"
+          assert re.fullmatch(r"[a-f0-9]{40}", head)
+
+          event = json.loads(pathlib.Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+          assert event["before"] == source and event["after"] == head
+          assert event["ref"] == "refs/heads/review/macos-calendar-date-strip-joint-20270101"
+          assert all(event.get(k) is False for k in ("created", "deleted", "forced"))
+
+          assert one("rev-parse", "HEAD") == head
+          assert parents(head) == [source]
+          assert parents(source) == [root]
+          assert parents(root) == []
+          assert one("rev-parse", root + "^{tree}") == "7c1be4ca49ffc3511f6ab436260fc399a5c1cc66"
+          assert one("rev-parse", source + "^{tree}") == "dd495dfe96c9c1f870a07da122eab83dfaef586f"
+
+          expected = {p: value[0] for p, value in pins.items()}
+          assert files(source) == expected
+          current = files(head)
+          assert set(current) == set(pins) | {workflow}
+          assert all(current[p] == oid for p, oid in expected.items())
+
+          delta = git(
+              "diff-tree", "--no-commit-id", "--name-status",
+              "-z", "--no-renames", "-r", source, head
+          )
+          assert delta == b"A\0" + workflow.encode() + b"\0"
+
+          for path, oid in current.items():
+              p = pathlib.Path(path)
+              assert p.is_file() and not p.is_symlink()
+              assert one("hash-object", "--no-filters", path) == oid
+
+          for path, (_, size, sha) in pins.items():
+              binary = pathlib.Path(path).read_bytes()
+              assert len(binary) == size and hashlib.sha256(binary).hexdigest() == sha
+
+          print("EXACT_JOINT_DATE_STRIP_R3_SOURCE_VERIFIED")
+          PY
+
+      - name: Run pinned isolated actual CalendarSchedule joint fixture
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          [[ "$RUNNER_TEMP" == /* && -d "$RUNNER_TEMP" && ! -L "$RUNNER_TEMP" ]]
+          [[ "$RUNNER_TOOL_CACHE" == /* && -d "$RUNNER_TOOL_CACHE" && ! -L "$RUNNER_TOOL_CACHE" ]]
+
+          base="$RUNNER_TOOL_CACHE/Python/3.12.10/arm64"
+          python="$base/bin/python3.12"
+          [[ -x "$python" ]] || { echo "HOLD_EXACT_CACHED_PYTHON"; exit 2; }
+
+          scratch="$(/usr/bin/mktemp -d "$RUNNER_TEMP/cm-date-strip-joint-r3-XXXXXX")"
+          scratch="$(cd "$scratch" && /bin/pwd -P)"
+          trap '/bin/rm -rf -- "$scratch"' EXIT
+          /bin/mkdir -m 700 "$scratch/home" "$scratch/tmp" "$scratch/wheels"
+
+          clean() {
+            /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+              HOME="$scratch/home" \
+              TMPDIR="$scratch/tmp" \
+              LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 \
+              QT_QPA_PLATFORM=offscreen "$@"
+          }
+
+          clean "$python" -I -B - "$base" "$python" <<'PY'
+          import pathlib, platform, sys
+
+          base = pathlib.Path(sys.argv[1])
+          framework = pathlib.Path("/Library/Frameworks/Python.framework/Versions/3.12")
+          expected = (framework / "bin/python3.12").resolve(strict=True)
+          assert sys.version_info[:3] == (3, 12, 10)
+          assert sys.platform == "darwin" and platform.machine() == "arm64"
+          assert base.resolve(strict=True) == base
+          assert framework.resolve(strict=True) == framework
+          assert expected.is_file() and expected.is_relative_to(framework)
+          assert pathlib.Path(sys.argv[2]).resolve(strict=True) == expected
+          assert pathlib.Path(sys.executable).resolve(strict=True) == expected
+          base_prefix = pathlib.Path(sys.base_prefix).resolve(strict=True)
+          assert base_prefix in (framework, base)
+          assert pathlib.Path(sys.base_exec_prefix).resolve(strict=True) == base_prefix
+          assert pathlib.Path(sys.prefix).resolve(strict=True) == base_prefix
+          assert pathlib.Path(sys.exec_prefix).resolve(strict=True) == base_prefix
+          PY
+
+          clean "$python" -I -B -m venv --symlinks "$scratch/venv"
+          py="$scratch/venv/bin/python"
+
+          clean "$py" -I -B - "$base" "$scratch/venv" "$py" <<'PY'
+          import pathlib, platform, sys, sysconfig
+
+          base = pathlib.Path(sys.argv[1])
+          venv = pathlib.Path(sys.argv[2]).resolve(strict=True)
+          entry = pathlib.Path(sys.argv[3])
+          framework = pathlib.Path("/Library/Frameworks/Python.framework/Versions/3.12")
+          expected = (framework / "bin/python3.12").resolve(strict=True)
+
+          assert sys.version_info[:3] == (3, 12, 10)
+          assert sys.platform == "darwin" and platform.machine() == "arm64"
+          assert not pathlib.Path(sys.argv[2]).is_symlink()
+          assert entry.is_symlink() and entry.resolve(strict=True) == expected
+          assert pathlib.Path(sys.executable).parent.resolve(strict=True) == venv / "bin"
+          assert pathlib.Path(sys.executable).resolve(strict=True) == expected
+          assert pathlib.Path(sys._base_executable).resolve(strict=True) == expected
+
+          base_prefix = pathlib.Path(sys.base_prefix).resolve(strict=True)
+          assert base_prefix in (framework, base)
+          assert pathlib.Path(sys.base_exec_prefix).resolve(strict=True) == base_prefix
+          assert pathlib.Path(sys.prefix).resolve(strict=True) == venv
+          assert pathlib.Path(sys.exec_prefix).resolve(strict=True) == venv
+          assert venv != base_prefix
+          assert pathlib.Path(sysconfig.get_path("purelib")).resolve(strict=True).is_relative_to(venv)
+          config = {}
+          for line in (venv / "pyvenv.cfg").read_text().splitlines():
+              if "=" in line:
+                  key, value = line.split("=", 1)
+                  config[key.strip()] = value.strip()
+          assert config.get("include-system-site-packages") == "false"
+          PY
+
+          cat > "$scratch/requirements.txt" <<'REQ'
+          PySide6-Essentials==6.12.1 --hash=sha256:57145211a3d42fef0e03053e2e95558e9f46e719a7144533b04d50820666c66c
+          shiboken6==6.12.1 --hash=sha256:65674daaf4722d392c7d01859bf26a38e878a7a7d9d49ae2a8eba49ff70df084
+          REQ
+
+          clean "$py" -I -B -m pip --isolated --disable-pip-version-check download \
+            --index-url https://pypi.org/simple \
+            --no-cache-dir --no-deps --only-binary=:all: --require-hashes \
+            --dest "$scratch/wheels" -r "$scratch/requirements.txt"
+
+          clean "$py" -I -B - "$scratch/wheels" <<'PY'
+          import hashlib, pathlib, sys
+
+          expected = {
+              "pyside6_essentials-6.12.1-cp310-abi3-macosx_14_0_universal2.whl": (
+                  116204328,
+                  "57145211a3d42fef0e03053e2e95558e9f46e719a7144533b04d50820666c66c",
+              ),
+              "shiboken6-6.12.1-cp310-abi3-macosx_14_0_universal2.whl": (
+                  498476,
+                  "65674daaf4722d392c7d01859bf26a38e878a7a7d9d49ae2a8eba49ff70df084",
+              ),
+          }
+          paths = list(pathlib.Path(sys.argv[1]).iterdir())
+          assert len(paths) == len(expected)
+          assert {p.name for p in paths} == set(expected)
+
+          for p in paths:
+              assert p.is_file() and not p.is_symlink()
+              size, expected_hash = expected[p.name]
+              assert p.stat().st_size == size
+              with p.open("rb") as f:
+                  assert hashlib.file_digest(f, "sha256").hexdigest() == expected_hash
+          PY
+
+          clean "$py" -I -B -m pip --isolated --disable-pip-version-check install \
+            --no-index --no-cache-dir --no-deps --only-binary=:all: \
+            --require-hashes --find-links "$scratch/wheels" \
+            -r "$scratch/requirements.txt"
+
+          clean "$py" -I -B -m pip --isolated check
+
+          # Decode only the admitted unchanged canonical font transport and
+          # copy exactly four ordinary source files plus the three font files.
+          # No product app, user records, profile, or other assets.
+          clean "$py" -I -B - "$scratch" <<'PY'
+          import base64, hashlib, pathlib, stat, sys
+
+          temp = pathlib.Path(sys.argv[1])
+          assert temp.is_absolute() and not temp.is_symlink()
+          assert temp.resolve(strict=True) == temp and stat.S_ISDIR(temp.lstat().st_mode)
+          fixture = temp / "fixture"
+          fixture.mkdir(mode=0o700)
+          (fixture / "courtmon").mkdir(mode=0o700)
+          (fixture / "assets").mkdir(mode=0o700)
+          (fixture / "assets" / "fonts").mkdir(mode=0o700)
+
+          def checked(path, size, sha):
+              p = pathlib.Path(path)
+              assert p.is_file() and not p.is_symlink()
+              data = p.read_bytes()
+              assert len(data) == size and hashlib.sha256(data).hexdigest() == sha
+              return data
+
+          def write_exact(target, data):
+              with target.open("xb") as stream:
+                  assert stream.write(data) == len(data)
+              assert stat.S_ISREG(target.lstat().st_mode)
+              assert target.read_bytes() == data
+
+          def decode_font(relative, encoded_size, encoded_sha, decoded_size, decoded_sha):
+              transport = checked(relative + ".b64", encoded_size, encoded_sha)
+              assert transport.endswith(b"\n") and transport.count(b"\n") == 1
+              binary = base64.b64decode(transport[:-1], validate=True)
+              assert base64.b64encode(binary) + b"\n" == transport
+              assert len(binary) == decoded_size
+              assert hashlib.sha256(binary).hexdigest() == decoded_sha
+              write_exact(fixture / relative, binary)
+
+          pins = {
+              "date-strip-native.py": (
+                  21576, "7c4e6cb0cc12541ae60ddf91536920bf46ee0dc6badba2cc7e291d1253daabf2"
+              ),
+              "courtmon/__init__.py": (
+                  0, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+              ),
+              "courtmon/ui_calendar_visual.py": (
+                  12329, "74006b6e642e3efd7257629e20fea523dc631ea5edbd8c85fb41321a075c598e"
+              ),
+              "courtmon/ui_calendar_schedule.py": (
+                  22683, "3aef6ab6a6b4ed9acbe70c65ea0da0fbcdce38a7f2897a1ee291d947064fd1aa"
+              ),
+              "assets/fonts/IBMPlexSans-OFL.txt": (
+                  4360, "91c25c350d3cac39da2736d74f7ba37ef648f5237a4e330a240615bc8d8c4360"
+              ),
+          }
+          for relative, (size, sha) in pins.items():
+              write_exact(fixture / relative, checked(relative, size, sha))
+          decode_font("assets/fonts/IBMPlexSans-Regular.ttf",
+                      277025, "528bea3addf3e87ac35450504348ca27d29bcc889de6fee811e2eee4ee42de2a",
+                      207768, "b47ebd72b5ce53b60f909033ff84d6fc12358cc147e2981f8c321ad3f36246b6")
+          decode_font("assets/fonts/IBMPlexSans-Bold.ttf",
+                      276529, "9794ae53fcdc799fa53d857e90df6ec8b86f10ec3bb8b91283231a1e6e63f257",
+                      207396, "22f59d358e8b9b9fb38ac6ee26a7ea7263ffa1c89a9056c101acff5add91f5d6")
+
+          assert {p.name for p in fixture.iterdir()} == {"date-strip-native.py", "courtmon", "assets"}
+          assert {p.name for p in (fixture / "courtmon").iterdir()} == {
+              "__init__.py", "ui_calendar_visual.py", "ui_calendar_schedule.py"
+          }
+          assert {p.name for p in (fixture / "assets").iterdir()} == {"fonts"}
+          assert {p.name for p in (fixture / "assets" / "fonts").iterdir()} == {
+              "IBMPlexSans-Regular.ttf", "IBMPlexSans-Bold.ttf", "IBMPlexSans-OFL.txt"
+          }
+          print("DATE_STRIP_JOINT_R3_DISPOSABLE_EXACT_SEVEN_FILES")
+          print("DATE_STRIP_FONT_SCOPE EXACT_BUNDLED_TOKEN_PROVENANCE_ONLY")
+          PY
+
+          # Separate real offscreen DPR processes. Fixed logical text sizes:
+          # this is layout/grid and bundled token provenance, not combined
+          # pixel painting, full application or logical text zoom acceptance.
+          successes=0
+          for scale in 1 1.5 2; do
+            /bin/mkdir -m 700 "$scratch/strip-home-$scale" "$scratch/strip-tmp-$scale"
+
+            set +e
+            clean "$py" -I -B - "$scratch" "$scale" <<'PY'
+          import os, pathlib, subprocess, sys
+
+          temp = pathlib.Path(sys.argv[1])
+          scale = sys.argv[2]
+          assert scale in ("1", "1.5", "2")
+          fixture = temp / "fixture"
+          script = fixture / "date-strip-native.py"
+          env = {
+              "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+              "HOME": str(temp / ("strip-home-" + scale)),
+              "TMPDIR": str(temp / ("strip-tmp-" + scale)),
+              "LANG": "en_US.UTF-8",
+              "LC_ALL": "en_US.UTF-8",
+              "QT_QPA_PLATFORM": "offscreen",
+              "QT_SCALE_FACTOR": scale,
+          }
+          try:
+              with (temp / ("strip-" + scale + ".stdout")).open("xb") as out:
+                  with (temp / ("strip-" + scale + ".stderr")).open("xb") as err:
+                      status = subprocess.run(
+                          [sys.executable, "-I", "-B", str(script)],
+                          cwd=fixture, env=env, stdin=subprocess.DEVNULL,
+                          stdout=out, stderr=err, timeout=180, check=False
+                      ).returncode
+          except subprocess.TimeoutExpired:
+              status = 124
+          except Exception:
+              status = 125
+          sys.exit(status if 0 <= status <= 255 else 125)
+          PY
+            native_rc=$?
+            set -e
+
+            # Never stream raw native stdout/stderr. At most three validated
+            # viewport and case pairs, one provenance line, one metrics line,
+            # and one terminal per DPR.
+            set +e
+            clean "$py" -I -B - "$scale" "$native_rc" "$scratch/strip-$scale.stdout" <<'PY'
+          import pathlib, re, stat, sys
+
+          scale = sys.argv[1]
+          assert scale in ("1", "1.5", "2")
+          rc = int(sys.argv[2])
+          log = pathlib.Path(sys.argv[3])
+          if (not log.exists() or log.is_symlink() or
+              not stat.S_ISREG(log.lstat().st_mode) or log.stat().st_size > 65536):
+              print("DATE_STRIP_DPR %s HOLD_LOG" % scale)
+              sys.exit(2)
+
+          allowed_hold = {
+              "SOURCE_CLOSURE", "UNEXPECTED_ASSETS", "SOURCE_HASH", "BYTECODE_POLICY",
+              "ISOLATED_POLICY", "QT_ORIGIN", "PLATFORM", "DPR_REQUEST", "IMPORT_ORIGIN",
+              "LAYOUT_GROWTH", "RESIZE_CHURN", "SEVEN_BUTTONS", "BUTTON_IDENTITY",
+              "BUTTON_FOCUS", "ACCESSIBLE_NAME", "MEASURED_MIN", "SPAN_OVERLAP",
+              "DATE_TOO_NARROW", "VERTICAL_CLIP", "UNEXPECTED_RECORD", "CHECKED_DATE",
+              "CHECKED_NOT_VISIBLE", "FOCUS_START", "TAB_ORDER", "TAB_NOT_VISIBLE",
+              "BACKTAB_ORDER", "BACKTAB_NOT_VISIBLE", "NO_NARROW_VIEWPORT", "NO_SCROLLBAR",
+              "DATE_SIGNAL", "NO_WIDE_VIEWPORT", "WIDE_SCROLLBAR", "FONT_SIZE_CHANGED",
+              "DPR_MISMATCH", "FONT_PIN", "FONT_SFNT", "FONT_SFNT_DIRECTORY",
+              "FONT_SFNT_TABLE", "FONT_SFNT_CLOSURE", "FONT_PREEXISTING", "FONT_FAMILY",
+              "FONT_RESOLVE", "FONT_FACES_DISTINCT", "FONT_RAW", "FONT_TABLE_MATCH",
+              "FONT_STYLE", "FONT_WEIGHT_DISTINCT", "FONT_FACE_STYLE", "FONT_TOKEN_RESOLVE",
+              "FONT_LAYOUT", "FONT_GLYPH_RUNS", "FONT_GLYPH_INDEX", "FONT_GLYPH_COVERAGE",
+              "FONT_TOKEN_COUNT", "DATE_SPAN", "DATE_BOUNDS", "DATE_COUNT", "DATE_GRID",
+              "UNCLASSIFIED",
+          }
+
+          viewport_cases, case_ids, sequence = {}, set(), []
+          provenance_ok = False
+          provenance_seen = False
+          metrics_ok = False
+          metrics_seen = False
+          terminal_seen = False
+          terminal_pass = False
+          valid = True
+
+          for line in log.read_text(encoding="utf-8", errors="replace").splitlines():
+              if line.startswith("DATE_STRIP_VIEWPORT"):
+                  m = re.fullmatch(
+                      r"DATE_STRIP_VIEWPORT case=(NARROW|WIDE|RESIZE_BACK) "
+                      r"width=([0-9]{1,6}) minimum=([0-9]{1,6}) scroll_max=([0-9]{1,6})", line
+                  )
+                  if not m:
+                      valid = False
+                      continue
+                  case, w, minimum, maximum = m.groups()
+                  w, minimum, maximum = int(w), int(minimum), int(maximum)
+                  if (case in viewport_cases or
+                      not (1 <= w <= 100000 and 1 <= minimum <= 100000
+                           and 0 <= maximum <= 100000)):
+                      valid = False
+                      continue
+                  relationship = ((w >= minimum and maximum == 0) if case == "WIDE"
+                                  else (w < minimum and maximum > 0))
+                  if not relationship:
+                      valid = False
+                  viewport_cases[case] = relationship
+                  sequence.append(("VIEWPORT", case))
+                  print("DATE_STRIP_VIEWPORT case=%s width=%d minimum=%d scroll_max=%d" %
+                        (case, w, minimum, maximum))
+              elif line.startswith("DATE_STRIP_CASE"):
+                  m = re.fullmatch(r"DATE_STRIP_CASE (NARROW|WIDE|RESIZE_BACK)_PASS", line)
+                  if not m or m.group(1) in case_ids:
+                      valid = False
+                      continue
+                  case = m.group(1)
+                  case_ids.add(case)
+                  sequence.append(("CASE", case))
+                  print("DATE_STRIP_CASE %s_PASS" % case)
+              elif line.startswith("DATE_STRIP_PROVENANCE"):
+                  if provenance_seen:
+                      valid = False
+                      continue
+                  provenance_seen = True
+                  provenance_ok = line == "DATE_STRIP_PROVENANCE exact_bundled_tokens=63"
+                  if not provenance_ok:
+                      valid = False
+                      continue
+                  sequence.append(("PROVENANCE", "63"))
+                  print("DATE_STRIP_PROVENANCE exact_bundled_tokens=63")
+              elif line.startswith("DATE_STRIP_METRICS"):
+                  m = re.fullmatch(
+                      r"DATE_STRIP_METRICS requested_dpr=(1|1\.5|2) actual_dpr=([12]\.[0-9]{2}) "
+                      r"date_px=18 advance31=([0-9]{1,6}) height=([0-9]{1,6})", line
+                  )
+                  if metrics_seen or not m:
+                      valid = False
+                      continue
+                  metrics_seen = True
+                  requested, actual, advance, height = m.groups()
+                  advance, height = int(advance), int(height)
+                  metrics_ok = (requested == scale and actual == {"1": "1.00", "1.5": "1.50", "2": "2.00"}[scale]
+                                and 1 <= advance <= 10000 and 1 <= height <= 10000)
+                  if not metrics_ok:
+                      valid = False
+                      continue
+                  sequence.append(("METRICS", scale))
+                  print("DATE_STRIP_METRICS requested_dpr=%s actual_dpr=%s "
+                        "date_px=18 advance31=%d height=%d" %
+                        (requested, actual, advance, height))
+              elif line.startswith("DATE_STRIP_NATIVE"):
+                  if terminal_seen:
+                      valid = False
+                      continue
+                  terminal_seen = True
+                  if line == "DATE_STRIP_NATIVE PASS_REAL_WIDGET_DPR_" + scale:
+                      terminal_pass = True
+                      sequence.append(("TERMINAL", "PASS"))
+                      print("DATE_STRIP_NATIVE PASS_REAL_WIDGET_DPR_" + scale)
+                  else:
+                      m = re.fullmatch(r"DATE_STRIP_NATIVE HOLD_([A-Z_]+)", line)
+                      if not m or m.group(1) not in allowed_hold:
+                          valid = False
+                          continue
+                      sequence.append(("TERMINAL", "HOLD"))
+                      print("DATE_STRIP_NATIVE HOLD_" + m.group(1))
+              elif line:
+                  valid = False
+
+          expected = []
+          for case in ("NARROW", "WIDE", "RESIZE_BACK"):
+              expected.extend((("VIEWPORT", case), ("CASE", case)))
+          expected.extend((("PROVENANCE", "63"), ("METRICS", scale), ("TERMINAL", "PASS")))
+          passed = (rc == 0 and valid and sequence == expected and provenance_ok
+                    and metrics_ok and terminal_pass
+                    and case_ids == {"NARROW", "WIDE", "RESIZE_BACK"}
+                    and set(viewport_cases) == case_ids and all(viewport_cases.values()))
+          print("DATE_STRIP_DPR %s %s" % (scale, "PASS_3_OF_3" if passed else "HOLD"))
+          sys.exit(0 if passed else 2)
+          PY
+            checker_rc=$?
+            set -e
+
+            if [[ "$checker_rc" == 0 ]]; then
+              successes=$((successes + 1))
+            fi
+          done
+
+          if [[ "$successes" != 3 ]]; then
+            echo "ACTUAL_JOINT_DATE_STRIP_R3_DPR HOLD"
+            exit 2
+          fi
+          echo "ACTUAL_JOINT_DATE_STRIP_R3_DPR PASS_9_OF_9"
