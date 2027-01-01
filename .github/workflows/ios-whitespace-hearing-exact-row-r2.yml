@@ -1,0 +1,348 @@
+# Inert proposal. Activate only after exact source commit repin and independent review.
+# New synthetic DTO/actual SwiftUI row visual-equality fixture; no product reader or app.
+name: iOS isolated whitespace hearing visual equality R2
+'on':
+  push:
+    branches:
+      - review/ios-whitespace-hearing-exact-row-r2-20270101
+    paths:
+      - .github/workflows/ios-whitespace-hearing-exact-row-r2.yml
+permissions:
+  contents: read
+concurrency:
+  group: courtmonitor-ios-whitespace-hearing-exact-row-r2
+  cancel-in-progress: false
+env:
+  SOURCE_COMMIT: '0c359f1396a99128ee0648866c1e323c919376b1'
+  SOURCE_TREE: '081a2805b5bf0f579122426291b1983934bab9ca'
+  SOURCE_IOS_TREE: '7024c8a35c93607504647c2cd93975188e2fd331'
+  ROOT_PARENT: 'edaac761ab9155cc6e4d33ee49d4e087703fe1dc'
+  ROOT_TREE: '7c1be4ca49ffc3511f6ab436260fc399a5c1cc66'
+  FILESET_SHA256: 'da5e83f1f6950d7ce6334ab75ef533d3230e71cf026eed0239b47bb7ad6cef60'
+  XCODEGEN_SHA256: '85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b'
+jobs:
+  offline_smoke:
+    if: github.repository == 'alexandervdanchenko-ai/Court' && github.event_name == 'push' && github.ref == 'refs/heads/review/ios-whitespace-hearing-exact-row-r2-20270101' && github.event.forced == false && github.event.created == false && github.event.deleted == false
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - name: Validate exact ordinary existing-branch push
+        shell: bash
+        run: |
+          set -euo pipefail
+          /usr/bin/python3 -I -B - <<'PY'
+          import json, os, re
+          from pathlib import Path
+          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+          head = os.environ["GITHUB_SHA"]
+          source = os.environ["SOURCE_COMMIT"]
+          assert re.fullmatch(r"[a-f0-9]{40}", head)
+          assert re.fullmatch(r"[a-f0-9]{40}", source)
+          assert event.get("before") == source and event.get("after") == head
+          assert event.get("ref") == "refs/heads/review/ios-whitespace-hearing-exact-row-r2-20270101"
+          assert all(event.get(k) is False for k in ("forced", "created", "deleted"))
+          print("EXACT_SYNTHETIC_HEARING_PUSH_VERIFIED")
+          PY
+
+      - name: Checkout exact review head
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          ref: ${{ github.sha }}
+          path: source-only
+          persist-credentials: false
+          fetch-depth: 3
+          submodules: false
+          lfs: false
+          show-progress: false
+
+      - name: Verify clean ancestry and exact seven-file source closure
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$GITHUB_WORKSPACE/source-only"
+          /usr/bin/python3 -I -B - <<'PY'
+          import hashlib, os, subprocess
+          def git(*args):
+              return subprocess.check_output(["/usr/bin/git", *args])
+          def one(*args):
+              return git(*args).decode("ascii").strip()
+          def parents(commit):
+              header = git("cat-file", "-p", commit).split(b"\n\n", 1)[0].split(b"\n")
+              return [line.split()[1].decode("ascii") for line in header if line.startswith(b"parent ")]
+          def tree_files(commit):
+              entries = git("ls-tree", "-r", "-z", "--full-tree", commit).split(b"\0")
+              assert entries[-1] == b""
+              files = {}
+              for item in entries[:-1]:
+                  meta, path = item.split(b"\t", 1)
+                  mode, kind, oid = meta.split()
+                  assert (mode, kind) == (b"100644", b"blob")
+                  assert len(oid) == 40 and path not in files
+                  files[path] = oid
+              return files
+          head, source, root = (os.environ[k] for k in ("GITHUB_SHA", "SOURCE_COMMIT", "ROOT_PARENT"))
+          workflow = b".github/workflows/ios-whitespace-hearing-exact-row-r2.yml"
+          assert one("rev-parse", "HEAD") == head
+          assert parents(head) == [source] and parents(source) == [root] and parents(root) == []
+          assert one("rev-parse", root + "^{tree}") == os.environ["ROOT_TREE"]
+          assert tree_files(root) == {b"README.md": b"f7613da0be6c71b9e65e8c0762cc7526051b3649"}
+          assert one("rev-parse", source + "^{tree}") == os.environ["SOURCE_TREE"]
+          assert one("rev-parse", source + ":ios") == one("rev-parse", head + ":ios") == os.environ["SOURCE_IOS_TREE"]
+          assert git("diff-tree", "--no-commit-id", "--name-status", "-z", "--no-renames", "-r",
+                     source, head) == b"A\0" + workflow + b"\0"
+          expected = {
+              b"ios/CourtMobile/Sources/CourtDesign.swift": (b"2c1a7de10721132a91209a5ecb71b4aa00723279", 7154, "158a6a6db3d969ef2ac568a4273cac1bbb5889686a95076a34ee62fecff0a487"),
+              b"ios/CourtMobile/Sources/PersonalCasePresentationRow.swift": (b"b8013452f96e0763cecfe14bd7e4e1d1792793c8", 5065, "6825fdbe19ef45fdcc0ac7063f7f674abb5f21a12a6e1584f798a979762fc426"),
+              b"ios/FixtureCourtCore/Package.swift": (b"52918715fb3ba934d378814c31e8373a9f4706ec", 322, "c7517258c8d2c1ebf03d64253effb2bbfd28f3e1f0eed9c3e722be1ca6ed4e82"),
+              b"ios/FixtureCourtCore/Sources/CourtCore/SyntheticPresentationTypes.swift": (b"aa2c325bed6b1e0a37613e613b25e0a3bc32b498", 2628, "3730adb1d3275915272190aabaef742c68410aa729e1721e1f52adabb29f3a93"),
+              b"ios/SyntheticMissingHearingFixture.project.yml": (b"337a2bce56e6e70bb4bd4b96ce5bfdf1e04bd2b0", 2393, "d5fc782229d5bbcf0d3c7927a630c359defe0329739f59841fcc0486a40d5047"),
+              b"ios/SyntheticMissingHearingFixture/SyntheticMissingHearingFixtureApp.swift": (b"161a09596d53bb29e117e24e898fa420cc1bc355", 7466, "6eb0c64646bc9ed9f91cf0b4f29aeb758001006c0a3c09911295bff2eb742b4f"),
+              b"ios/SyntheticMissingHearingFixture/SyntheticMissingHearingFixtureUITests.swift": (b"6be10dadaa02efbfb8465b8fb12e63a2a72dffe6", 3798, "1aaf48bdf19402392cb6d466b2b2b1e4645077c1c222f91326d889030dc18d13"),
+          }
+          source_files, head_files = tree_files(source), tree_files(head)
+          assert set(source_files) == set(expected) and len(source_files) == 7
+          assert set(head_files) == set(source_files) | {workflow}
+          assert all(head_files[path] == oid for path, oid in source_files.items())
+          rows, total = [], 0
+          for path, (oid, size, wanted) in sorted(expected.items()):
+              assert source_files[path] == oid
+              data = git("cat-file", "blob", oid.decode("ascii"))
+              assert len(data) == size and hashlib.sha256(data).hexdigest() == wanted
+              total += len(data)
+              rows.append(b"100644 " + str(size).encode("ascii") + b" " + wanted.encode("ascii") + b"  " + path + b"\n")
+          canonical = b"".join(rows)
+          assert total == 28826 and len(canonical) == 953
+          assert hashlib.sha256(canonical).hexdigest() == os.environ["FILESET_SHA256"]
+          print("EXACT_SEVEN_FILE_SYNTHETIC_HEARING_SOURCE_VERIFIED")
+          PY
+
+      - name: Build and test only the isolated actual SwiftUI row in a fresh simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(/usr/bin/uname -s)" = Darwin
+          test "$(/usr/bin/uname -m)" = arm64
+          test -d /Applications/Xcode_26.6.app/Contents/Developer
+          [[ "$RUNNER_TEMP" == /* && -d "$RUNNER_TEMP" && ! -L "$RUNNER_TEMP" ]]
+          scratch="$(/usr/bin/mktemp -d "$RUNNER_TEMP/court-synthetic-hearing-XXXXXX")"
+          /bin/mkdir -m 700 "$scratch/home" "$scratch/tmp" "$scratch/pinned-xcodegen" "$scratch/source"
+          native() {
+            /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+              DEVELOPER_DIR=/Applications/Xcode_26.6.app/Contents/Developer \
+              HOME="$scratch/home" TMPDIR="$scratch/tmp" LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 "$@"
+          }
+          udid=""
+          created=false
+          cleanup() {
+            if [[ "$created" == true && -n "$udid" ]]; then
+              native /usr/bin/xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
+              native /usr/bin/xcrun simctl delete "$udid" >/dev/null 2>&1 || true
+            fi
+            /bin/rm -rf -- "$scratch"
+          }
+          trap cleanup EXIT
+          test "$(native /usr/bin/xcodebuild -version)" = "$(printf 'Xcode 26.6\nBuild version 17F113')"
+          native /usr/bin/xcrun --sdk iphonesimulator --show-sdk-version | /usr/bin/grep -Fx '26.5'
+
+          cd "$GITHUB_WORKSPACE/source-only"
+          # Archive only the exact seven allowed files; never copy product CourtCore, icon or app.
+          /usr/bin/git archive --format=tar "$SOURCE_COMMIT" \
+            ios/CourtMobile/Sources/CourtDesign.swift \
+            ios/CourtMobile/Sources/PersonalCasePresentationRow.swift \
+            ios/FixtureCourtCore/Package.swift \
+            ios/FixtureCourtCore/Sources/CourtCore/SyntheticPresentationTypes.swift \
+            ios/SyntheticMissingHearingFixture.project.yml \
+            ios/SyntheticMissingHearingFixture/SyntheticMissingHearingFixtureApp.swift \
+            ios/SyntheticMissingHearingFixture/SyntheticMissingHearingFixtureUITests.swift \
+            | /usr/bin/tar -xf - -C "$scratch/source"
+          native /usr/bin/python3 -I -B - "$scratch/source" "$FILESET_SHA256" <<'PY'
+          import hashlib, pathlib, stat, sys
+          root = pathlib.Path(sys.argv[1])
+          assert root.is_absolute() and root.resolve(strict=True) == root
+          dirs, files = set(), []
+          for p in root.rglob("*"):
+              rel = p.relative_to(root).as_posix()
+              mode = p.lstat().st_mode
+              assert p.resolve(strict=True) == p
+              if stat.S_ISDIR(mode):
+                  dirs.add(rel)
+              else:
+                  assert stat.S_ISREG(mode)
+                  files.append(rel)
+          expected = [
+              "ios/CourtMobile/Sources/CourtDesign.swift",
+              "ios/CourtMobile/Sources/PersonalCasePresentationRow.swift",
+              "ios/FixtureCourtCore/Package.swift",
+              "ios/FixtureCourtCore/Sources/CourtCore/SyntheticPresentationTypes.swift",
+              "ios/SyntheticMissingHearingFixture.project.yml",
+              "ios/SyntheticMissingHearingFixture/SyntheticMissingHearingFixtureApp.swift",
+              "ios/SyntheticMissingHearingFixture/SyntheticMissingHearingFixtureUITests.swift",
+          ]
+          expected_dirs = {p.as_posix() for name in expected
+                           for p in pathlib.PurePosixPath(name).parents if p.as_posix() != "."}
+          assert sorted(files) == sorted(expected) and len(files) == 7 and dirs == expected_dirs
+          rows, total = [], 0
+          for name in sorted(files):
+              data = (root/name).read_bytes()
+              total += len(data)
+              rows.append(f"100644 {len(data)} {hashlib.sha256(data).hexdigest()}  {name}\n".encode("utf-8"))
+          canonical = b"".join(rows)
+          assert total == 28826 and len(canonical) == 953
+          assert hashlib.sha256(canonical).hexdigest() == sys.argv[2]
+          print("FRESH_SEVEN_FILE_SYNTHETIC_HEARING_STAGE_VERIFIED")
+          PY
+
+          # Only the previously approved exact official generator acquisition; no product endpoints.
+          if ! native /usr/bin/curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' \
+              --max-time 120 -o "$scratch/xcodegen.zip" https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip \
+              > "$scratch/download.log" 2>&1; then
+            echo "HOLD: PINNED_GENERATOR_DOWNLOAD_FAILED"; exit 2
+          fi
+          printf '%s  %s\n' "$XCODEGEN_SHA256" "$scratch/xcodegen.zip" | /usr/bin/shasum -a 256 -c - >/dev/null
+          native /usr/bin/python3 -I -B - "$scratch" <<'PY'
+          import pathlib, stat, sys, zipfile
+          root = pathlib.Path(sys.argv[1])
+          with zipfile.ZipFile(root/"xcodegen.zip") as z:
+              seen = set()
+              for i in z.infolist():
+                  p = pathlib.PurePosixPath(i.filename)
+                  mode = i.external_attr >> 16
+                  assert p.parts and not p.is_absolute() and ".." not in p.parts
+                  assert p.parts[0] == "xcodegen" and not stat.S_ISLNK(mode)
+                  assert stat.S_IFMT(mode) in (0, stat.S_IFREG, stat.S_IFDIR)
+                  assert p not in seen
+                  seen.add(p)
+              z.extractall(root/"pinned-xcodegen")
+          exe = root/"pinned-xcodegen/xcodegen/bin/xcodegen"
+          assert exe.is_file() and not exe.is_symlink()
+          exe.chmod(0o700)
+          PY
+          generator="$scratch/pinned-xcodegen/xcodegen/bin/xcodegen"
+          native "$generator" --version | /usr/bin/grep -F '2.49.1'
+
+          cd "$scratch/source/ios"
+          if ! native /usr/bin/env USER=ci-synthetic "$generator" generate --spec SyntheticMissingHearingFixture.project.yml \
+              > "$scratch/generator.log" 2>&1; then
+            echo "HOLD: EXACT_HEARING_PROJECT_GENERATION_FAILED"; exit 2
+          fi
+          test -f SyntheticMissingHearingFixture.xcodeproj/project.pbxproj
+          native /usr/bin/python3 -I -B - SyntheticMissingHearingFixture/Fixture-Info.plist <<'PY'
+          import pathlib, plistlib, stat, sys
+          path = pathlib.Path(sys.argv[1]); s = path.lstat()
+          assert stat.S_ISREG(s.st_mode) and 0 < s.st_size <= 65536
+          with path.open("rb") as f:
+              info = plistlib.load(f)
+          assert "CourtPersonalOrigin" not in info
+          assert info.get("NSAppTransportSecurity") == {"NSAllowsArbitraryLoads": False}
+          print("SYNTHETIC_HEARING_PLIST_ATS_VERIFIED")
+          PY
+
+          if ! native /usr/bin/xcrun simctl list runtimes -j > "$scratch/runtimes.json" 2> "$scratch/sim.log" ||
+             ! native /usr/bin/xcrun simctl list devicetypes -j > "$scratch/devicetypes.json" 2>> "$scratch/sim.log"; then
+            echo "HOLD: SIMULATOR_INVENTORY_UNAVAILABLE"; exit 2
+          fi
+          runtime="com.apple.CoreSimulator.SimRuntime.iOS-26-5"
+          if ! devicetype="$(native /usr/bin/python3 -I -B - "$scratch" "$runtime" <<'PY'
+          import json, pathlib, re, sys
+          root = pathlib.Path(sys.argv[1]); runtime = sys.argv[2]
+          r = json.loads((root/"runtimes.json").read_text())
+          d = json.loads((root/"devicetypes.json").read_text())
+          assert len([x for x in r["runtimes"] if x.get("identifier")==runtime and x.get("isAvailable") is True]) == 1
+          types = [x.get("identifier") for x in d["devicetypes"] if x.get("name") == "iPhone 17e"]
+          assert len(types) == 1 and isinstance(types[0],str)
+          assert re.fullmatch(r"com\.apple\.CoreSimulator\.SimDeviceType\.[A-Za-z0-9-]+", types[0])
+          print(types[0])
+          PY
+          )"; then
+            echo "HOLD: EXACT_IOS_26_5_IPHONE_17E_TYPE_UNAVAILABLE"; exit 2
+          fi
+          device_name="CourtSyntheticHearing-${scratch##*/}"
+          if ! udid="$(native /usr/bin/xcrun simctl create "$device_name" "$devicetype" "$runtime" 2>> "$scratch/sim.log")"; then
+            echo "HOLD: FRESH_SIMULATOR_CREATION_FAILED"; exit 2
+          fi
+          if ! [[ "$udid" =~ ^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}$ ]]; then
+            echo "HOLD: FRESH_SIMULATOR_ID_INVALID"; exit 2
+          fi
+          created=true
+          if ! native /usr/bin/xcrun simctl list devices -j > "$scratch/fresh-devices.json" 2>> "$scratch/sim.log"; then
+            echo "HOLD: FRESH_SIMULATOR_METADATA_UNAVAILABLE"; exit 2
+          fi
+          native /usr/bin/python3 -I -B - "$scratch/fresh-devices.json" "$runtime" "$device_name" "$udid" "$devicetype" <<'PY'
+          import json, pathlib, sys
+          p,runtime,name,udid,devicetype=sys.argv[1:]
+          devices=json.loads(pathlib.Path(p).read_text())["devices"]
+          matches=[x for x in devices.get(runtime,[]) if x.get("udid")==udid and x.get("name")==name]
+          assert len(matches)==1
+          entry=matches[0]
+          assert entry.get("state")=="Shutdown" and entry.get("isAvailable") is True
+          assert entry.get("deviceTypeIdentifier")==devicetype
+          print("FRESH_SYNTHETIC_IPHONE_17E_IOS_26_5_VERIFIED")
+          PY
+          if ! native /usr/bin/xcrun simctl boot "$udid" > "$scratch/boot.log" 2>&1 ||
+             ! native /usr/bin/xcrun simctl bootstatus "$udid" -b >> "$scratch/boot.log" 2>&1; then
+            echo "HOLD: FRESH_SIMULATOR_BOOT_FAILED"; exit 2
+          fi
+          xcb() {
+            native /usr/bin/xcodebuild -project SyntheticMissingHearingFixture.xcodeproj \
+              -scheme SyntheticMissingHearingFixture -configuration Release -sdk iphonesimulator \
+              -destination "platform=iOS Simulator,id=$udid" -parallel-testing-enabled NO \
+              -derivedDataPath "$scratch/derived" -disableAutomaticPackageResolution \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= DEVELOPMENT_TEAM= "$@"
+          }
+          if ! xcb build-for-testing > "$scratch/build.log" 2>&1; then
+            echo "HOLD: SYNTHETIC_HEARING_SIMULATOR_BUILD_FAILED"; exit 2
+          fi
+          app="$scratch/derived/Build/Products/Release-iphonesimulator/SyntheticMissingHearingFixture.app"
+          test -f "$app/SyntheticMissingHearingFixture"
+          test ! -e "$app/embedded.mobileprovision"
+          test ! -e "$scratch/derived/Build/Products/Release-iphonesimulator/CourtMobileCommercial.app"
+          test "$(native /usr/bin/lipo -archs "$app/SyntheticMissingHearingFixture")" = arm64
+          native /usr/bin/python3 -I -B - "$app/Info.plist" <<'PY'
+          import pathlib, plistlib, stat, sys
+          p=pathlib.Path(sys.argv[1]); s=p.lstat()
+          assert stat.S_ISREG(s.st_mode) and 0 < s.st_size <= 65536
+          with p.open("rb") as f:
+              info=plistlib.load(f)
+          assert info["CFBundleIdentifier"]=="org.synthetic.courtmonitor.hearing.fixture"
+          assert "CourtPersonalOrigin" not in info
+          assert info.get("NSAppTransportSecurity") == {"NSAllowsArbitraryLoads": False}
+          print("EXACT_SYNTHETIC_HEARING_BUNDLE_VERIFIED")
+          PY
+
+          # Exact pinned XCTest waits specifically for visual PASS: absent, pending,
+          # FAIL or timeout cannot pass. It also retains all previous AX checks.
+          if ! xcb -only-testing:SyntheticMissingHearingFixtureUITests/SyntheticMissingHearingFixtureUITests/testMissingHearingWhitespaceInActualRow \
+              -resultBundlePath "$scratch/result.xcresult" test-without-building > "$scratch/test.log" 2>&1; then
+            echo "HOLD: SYNTHETIC_HEARING_VISUAL_OR_AX_TEST_FAILED"; exit 2
+          fi
+          if ! native /usr/bin/xcrun xcresulttool get test-results summary --path "$scratch/result.xcresult" > "$scratch/summary.json" 2> "$scratch/results.log" ||
+             ! native /usr/bin/xcrun xcresulttool get test-results tests --path "$scratch/result.xcresult" > "$scratch/tests.json" 2>> "$scratch/results.log"; then
+            echo "HOLD: SYNTHETIC_HEARING_XCTEST_RESULT_SCHEMA_UNAVAILABLE"; exit 2
+          fi
+          native /usr/bin/python3 -I -B - "$scratch" <<'PY'
+          import json, pathlib, sys
+          root=pathlib.Path(sys.argv[1])
+          def bounded_json(name):
+              p=root/name
+              assert p.is_file() and not p.is_symlink() and p.stat().st_size<=2*1024*1024
+              return json.loads(p.read_bytes())
+          s=bounded_json("summary.json"); t=bounded_json("tests.json")
+          assert s.get("totalTestCount")==1 and s.get("passedTests")==1
+          assert s.get("failedTests")==0 and s.get("skippedTests")==0
+          cases=[]
+          def walk(node):
+              if isinstance(node,dict):
+                  if node.get("nodeType")=="Test Case":
+                      cases.append(node)
+                  for value in node.values(): walk(value)
+              elif isinstance(node,list):
+                  for value in node: walk(value)
+          walk(t)
+          assert len(cases)==1
+          assert cases[0].get("name","").removesuffix("()")=="testMissingHearingWhitespaceInActualRow"
+          assert cases[0].get("result")=="Passed"
+          print("SYNTHETIC_MISSING_HEARING_XCTEST_PASS 1/1; NO_SKIPS")
+          print("PINNED_VISUAL_PASS_ASSERTION; EMPTY_WHITESPACE_EXACT_RGBA_EQUAL; INVALID_RGBA_DIFFERS; AX_CONTRACT")
+          print("SYNTHETIC_DTO_PARSER_ONLY; NO_PRODUCT_READER_DATA_SIGNING_IPA_RELEASE; NOT_INSTALLED_APP_ACCEPTANCE")
+          PY
