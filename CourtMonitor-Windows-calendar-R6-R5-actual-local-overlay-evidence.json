@@ -1,0 +1,52 @@
+{
+  "schema": "courtmonitor-windows-calendar-local-overlay-evidence-v1",
+  "date": "2027-01-01",
+  "status": "ACTUAL_TWO_FILE_OVERLAY_VERIFIED_FULL_BUILD_HOLD",
+  "patch": {
+    "bytes": 10683,
+    "sha256": "cda85cd2502ce241e72813ff9762d821d481476eb33915b179e64385830081ce",
+    "git_blob": "b8612ac89293664ba72ddc6c497046f897cf9a26"
+  },
+  "files": [
+    {
+      "path": "courtmon/ui_calendar_visual.py",
+      "original": {
+        "bytes": 9494,
+        "git_blob": "0147288ab7e08c183f3d3ac9b75084dc6041fb51",
+        "sha256": "31af2983d2c81d42026bafb5bc3a7b63176cecd9757ef78b932190f0183f1ce5"
+      },
+      "overlay": {
+        "bytes": 12329,
+        "git_blob": "ab8524b14561a29298014f58aaff11786d780b52",
+        "sha256": "74006b6e642e3efd7257629e20fea523dc631ea5edbd8c85fb41321a075c598e"
+      }
+    },
+    {
+      "path": "courtmon/ui_calendar_schedule.py",
+      "original": {
+        "bytes": 20076,
+        "git_blob": "2d74e01c081ce0156fd5d50d1039c4a7ab33b462",
+        "sha256": "dac5be58368b98448e8308f9f136059ee47c04f9b8760f31a1f7e615493205c9"
+      },
+      "overlay": {
+        "bytes": 22683,
+        "git_blob": "3d20906b2c0bfb2a7ae9a4d50ea0221476c40c6c",
+        "sha256": "3aef6ab6a6b4ed9acbe70c65ea0da0fbcdce38a7f2897a1ee291d947064fd1aa"
+      }
+    }
+  ],
+  "checks": {
+    "exact_apply": "PASS",
+    "reverse_apply_check": "PASS",
+    "originals_unchanged": true,
+    "independent_sha256_and_git_blob": "PASS",
+    "python_ast_parse": "4/4 PASS"
+  },
+  "scope": {
+    "actual_two_file_overlay": true,
+    "full_source_tree_materialized": false,
+    "application_executed": false,
+    "installer_built": false,
+    "commercial_release": false
+  }
+}
