@@ -43,4 +43,5 @@ This fifth inert source patch applies to the exact R4 visual source, 10,768 byte
 
 - Patch SHA-256: `ad6a8e9f8bfec7513479e0281a86d4a13b1a5c1fae4985353bf83ed505899512`
 - Independent bounded geometry checks: 100,400/100,400; exact forward/reverse source patch accepted. Original widget R3 remains 20/24 HOLD ([run 53060676651](https://github.com/alexandervdanchenko-ai/Court/actions/runs/53060676651)).
-- Actual R6 native widget pixels, screen/backing-store translation, other scales, logical text zoom, application integration and commercial release remain **HOLD** pending evidence. This branch is not a downloadable program.
+- Native scoped R6 follow-up: **24/24 PASS**, including the four previously held cases at DPR 1.5, exact original IBM Plex Sans Regular/Bold and independent date-pixel comparison. [Run 53062719469](https://github.com/alexandervdanchenko-ai/Court/actions/runs/53062719469), exact isolated fixture `0ac0d40cc13ac12e66efba716ea9c35ca97e0dc8`.
+- Screen/backing-store translation, other scales, logical text zoom, joint R6/R5 layout integration, full application and commercial release remain **HOLD** pending evidence. The two isolated native component checks are not a downloadable program.
