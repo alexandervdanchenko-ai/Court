@@ -1,0 +1,43 @@
+{
+  "schema": "courtmonitor-commercial-integration-expected-trees-v1",
+  "date": "2027-01-01",
+  "status": "HOLD_METADATA_ONLY_NOT_ASSEMBLED",
+  "roots": [
+    {
+      "platform": "Android",
+      "base_commit": "ee3a4af94a23f4dcd0ff31222a397c36a095e640",
+      "base_root": "859f6ad308042f41bb0aa4549b0195832ef469d0",
+      "expected_root": "413490874af03dd7b0f926ee2b14fc7af3b0e88a",
+      "review": "ACCEPT_INDEPENDENT_METADATA_ONLY",
+      "actual_integrated_commit": null,
+      "actual_integrated_archive_sha256": null,
+      "build_created": false
+    },
+    {
+      "platform": "iPhone",
+      "base_commit": "a9695c03a6ec270a40f2ccbfde45919586e5e82f",
+      "base_root": "330be615a12b2e62141350c0317b8ced41a8838d",
+      "expected_root": "51c1561e9ac775a9ca579e2486213835ac77719e",
+      "review": "PASS_INDEPENDENT_METADATA_ONLY",
+      "actual_integrated_commit": null,
+      "actual_integrated_archive_sha256": null,
+      "build_created": false,
+      "review_scope": "All four expected tree hashes matched; 22 unchanged file paths/mode/blob identities. Exact new blob bytes not independently inspected by the expected-tree reviewer; previously reviewed isolated ordinary patch remains separate evidence."
+    },
+    {
+      "platform": "Windows",
+      "base_root": "a8d6dd4077c86dd62ead77a73a6cc3dadce31311",
+      "expected_root": "65322227920af2e08e629ea38177caca90daa042",
+      "review": "ACCEPT_INDEPENDENT_METADATA_ONLY",
+      "actual_integrated_commit": null,
+      "actual_integrated_archive_sha256": null,
+      "build_created": false
+    }
+  ],
+  "scope": "Prospective Git roots only. Evidence of native fixture checks and prior unsigned runs in the separate handoff does not establish full source assembly or native product acceptance. No source tree creation, source injection, build, signing, installation, release or publication in this supplement.",
+  "overlay_receipts": {
+    "Android": "https://github.com/alexandervdanchenko-ai/Court/tree/review/android-localization-20270101",
+    "iPhone": "https://github.com/alexandervdanchenko-ai/Court/tree/review/mobile-native-ui-evidence-20270101",
+    "Windows": "https://github.com/alexandervdanchenko-ai/Court/tree/review/presentation-fixes-20270101"
+  }
+}
