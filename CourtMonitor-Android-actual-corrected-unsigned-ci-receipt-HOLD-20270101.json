@@ -1,0 +1,95 @@
+{
+  "schema": "courtmonitor-android-actual-corrected-unsigned-ci-receipt-v1",
+  "status": "ACTUAL_UNSIGNED_APK_COMPILE_PASS_ARTIFACT_NOT_RETAINED_HOLD_RELEASE",
+  "release_approved": false,
+  "repository": "alexandervdanchenko-ai/Court",
+  "source": {
+    "commit": "d711fb0c801205f377cd71bbe747510134c903e5",
+    "parent": "ee3a4af94a23f4dcd0ff31222a397c36a095e640",
+    "root_tree": "413490874af03dd7b0f926ee2b14fc7af3b0e88a",
+    "android_subtree": "a7aca5efec5e0ad03a6b5a878cf9a3d4c993e7c3",
+    "files": 91,
+    "canonical_bytes": 13872,
+    "canonical_fileset_sha256": "208f1cd939a07d36a1f0cc7c716aac3f3e229aaa69113ad8edecec9a8064497e",
+    "total_source_bytes": 619182,
+    "sole_change": {
+      "path": "android/app/src/main/res/values/strings.xml",
+      "mode": "100644",
+      "old_git_blob": "822c2dddbf74f227924ce594a376aefd0f7abbd3",
+      "old_bytes": 8124,
+      "old_sha256": "7aefbb9a7b6c57e737d20c26d9a1d5a8e5b4177ceeae1652d73ce9800491df12",
+      "new_git_blob": "6e4e822b5945dab8ce43fd15e573482c38dd7c41",
+      "new_bytes": 8139,
+      "new_sha256": "7d31987bdd4d9fe99d29d406b9a90a3d837c8f16887c6949bcbdaf1ed1a9c6d5",
+      "summary": "One existing string value changed; 55 keys, markup, attributes and placeholder tokens preserved."
+    }
+  },
+  "workflow": {
+    "head_commit": "9bb8f5d9e992f231f24a1b0f62fccaf98cbbfb6f",
+    "expected_exact_tree": "7e9339e23bd32cade332dde3fe8d14d09534be75",
+    "branch": "review/android-commercial-source91-localization-20270101",
+    "path": ".github/workflows/android-actual-unsigned-release-apk-localization-20270101.yml",
+    "bytes": 73170,
+    "sha256": "840532d4693cb37e0948a64b74e2e9975f6645741c14bd1df1b37a600233bab5",
+    "git_blob": "d3d0db00a874472d3c2e6e6aac22fc4e9182fbe2",
+    "head_evidence": "Actual job checkout full SHA and exact push-run query matched. Prior accepted source gate requires this source and sole workflow child; expected head tree independently reconstructed."
+  },
+  "run": {
+    "id": 53178013881,
+    "job_id": 164675010593,
+    "event": "push",
+    "status": "completed",
+    "conclusion": "success",
+    "job": "actual-unsigned-release-apk",
+    "steps": [
+      {
+        "name": "Set up job",
+        "conclusion": "success"
+      },
+      {
+        "name": "Checkout the event commit",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify the reviewed source snapshot",
+        "conclusion": "success"
+      },
+      {
+        "name": "Verify the installed toolchain and Gradle wrapper",
+        "conclusion": "success"
+      },
+      {
+        "name": "Build sole exact unsigned release APK and verify identity",
+        "conclusion": "success"
+      },
+      {
+        "name": "Post Checkout the event commit",
+        "conclusion": "success"
+      },
+      {
+        "name": "Complete job",
+        "conclusion": "success"
+      }
+    ],
+    "fixed_terminal_markers": [
+      "Reviewed source provenance gate passed.",
+      "ANDROID_UNSIGNED_APK_SIZE_SHA256 4870894 8faca3b587b9b981067145aaccababcda48e9680d6f33641b7ab03ab43a960a1",
+      "ANDROID_UNSIGNED_APK_EXACT_IDENTITY_AND_PROVIDER_REPORT_VERIFIED_NO_SIGN_NO_UPLOAD_NO_INSTALL",
+      "ANDROID_UNSIGNED_APK_REPORT_ATTRIBUTION_ONLY_NO_MERGER_BYTE_LINEAGE_PROOF"
+    ],
+    "terminal_marker_count_each": 1
+  },
+  "apk": {
+    "count": 1,
+    "bytes": 4870894,
+    "sha256": "8faca3b587b9b981067145aaccababcda48e9680d6f33641b7ab03ab43a960a1",
+    "unsigned": true,
+    "retained_artifacts": 0,
+    "signed": false,
+    "uploaded": false,
+    "installed": false,
+    "device_tested": false,
+    "released": false
+  },
+  "scope_limit": "Independent actual compilation/identity result only; no APK artifact available to distribute. No signing identity, update compatibility, actual device acceptance, merger byte-lineage proof or commercial release follows."
+}
