@@ -1,0 +1,350 @@
+{
+  "schema": "courtmonitor-windows-recovery-manifest-v1",
+  "date": "2027-01-01",
+  "status": "HOLD_FINITE_RECOVERY_NOT_ASSEMBLED",
+  "base": {
+    "tree": "729ed4016771deaefca49115a79050b2db6d0aa5",
+    "entries": 1313,
+    "archive_sha256": "f0e07935086fccfb7b148fd9c41bf40359c0890856aebc787faf6e5ecf937d6a"
+  },
+  "intended_final": {
+    "tree": "a8d6dd4077c86dd62ead77a73a6cc3dadce31311",
+    "entries": 1318,
+    "actual_commit": null,
+    "actual_archive_sha256": null
+  },
+  "counts": {
+    "modified": 11,
+    "added": 6,
+    "removed": 1,
+    "unchanged": 1301,
+    "ordinary_exact_inert_postimages": 9,
+    "ordinary_tests_public_inert_backup": 8,
+    "ordinary_private_only": 1,
+    "mixed_or_unknown_separate_review": 9
+  },
+  "existing_overlay": {
+    "size": 265424,
+    "sha256": "f34d105531dfb7b73837866c8a0aaf4a33004b72adc28a5f941d53bccd264540",
+    "git_blob": "b014851c66b4a848298b180f3a5f6513704a3afb",
+    "final_exact_row_matches": 9,
+    "older_base_preimage_or_absence_matches": 8,
+    "receipt_parent_chain": [
+      "fc6ce069366e741dcbd631e983d14052b7ce8b96",
+      "b31f7db55eda15019a9e8e7da0f5d51d72ffeefe",
+      "a8d6dd4077c86dd62ead77a73a6cc3dadce31311"
+    ],
+    "base_to_receipt_parent_prospective": true,
+    "client_directory_required_intermediate": {
+      "mode": "100644",
+      "bytes": 21945,
+      "git_blob": "7d7886d89a529aca0c9d9f3f81f8443c318fc62f",
+      "sha256": "125ef4cfbfc2528e27f5cfcbe8274c710ab746b37e4c5f14e30bb8e5f6901f08"
+    },
+    "scope": "Existing private overlay is not a full source archive. It cannot be applied directly to the older root without exact intermediate preimage verification."
+  },
+  "public_inert_tests": {
+    "repository": "alexandervdanchenko-ai/Court",
+    "branch": "review/presentation-fixes-20270101",
+    "head": "bb9dfdd0be8b1bcc4d92878eaa90c4b63220c49f",
+    "tree": "052357b6b2ac2e685610eebcbf0ae93911ede34e",
+    "scope": "Eight inert .txt synthetic test backups, no product release."
+  },
+  "paths": [
+    {
+      "path": "courtmon/chains.py",
+      "change": "modified",
+      "old": {
+        "mode": "100644",
+        "bytes": 15669,
+        "git_blob": "a8867f2f8ee6918bbff70bcca0c442ee50172096",
+        "sha256": "c3a4cddf31e6a8107b3fcb970e6a0f8061c09de0727dcca103c59c0e3b619d02"
+      },
+      "final": {
+        "mode": "100644",
+        "bytes": 15664,
+        "git_blob": "afc128eac7ff73ca532e454b031fbcb93e3b1920",
+        "sha256": "8a9801dd0a1ceb3896a9861118f86b5da46684fecc79c876136df859bcc88551"
+      },
+      "availability": "EXACT_RECIPE_RECEIPT_ONLY",
+      "gate": "Separate source/admission and exact current-parent review required."
+    },
+    {
+      "path": "courtmon/display.py",
+      "change": "modified",
+      "old": {
+        "mode": "100644",
+        "bytes": 11781,
+        "git_blob": "c6caa3b22d9af6e1656ad575ec2bdf8b81ced3b6",
+        "sha256": "eccdd8123b465026f092f07efd3882f7c1f7901326c718e30809a9442c2e201e"
+      },
+      "final": {
+        "mode": "100644",
+        "bytes": 11816,
+        "git_blob": "c187a85a048cf316ee8efaba9af3e0eda5cfb7c1",
+        "sha256": "ddf2a92f4c646f35c1fac1e2c57f233c8c67cdec479cbf35497bc971630d8891"
+      },
+      "availability": "EXACT_INERT_PRESENTATION_TEXT_PRESERVED_PRIVATE_ONLY",
+      "gate": "Source integration into verified complete tree and actual testing still required."
+    },
+    {
+      "path": "courtmon/export.py",
+      "change": "modified",
+      "old": {
+        "mode": "100644",
+        "bytes": 3890,
+        "git_blob": "c84c155dac1e5d5422ed26089ad695dfab905828",
+        "sha256": "6b6c2464eac99351a31f8dae358af2e84daf29c11844fa3a064e1ec37117eaa1"
+      },
+      "final": {
+        "mode": "100644",
+        "bytes": 4050,
+        "git_blob": "ba3835de4b092aaaae89f9ccb2087462d50e8969",
+        "sha256": "82d533f525dc6580e6fd4e67cc5c0fe47a15ffb69ff64845b490179872ecf9f7"
+      },
+      "availability": "PRIVATE_OVERLAY_RECEIPT_EXACT_FINAL_IDENTITY",
+      "gate": "Separate source/admission and exact current-parent review required."
+    },
+    {
+      "path": "courtmon/kad.py",
+      "change": "modified",
+      "old": {
+        "mode": "100644",
+        "bytes": 68500,
+        "git_blob": "9aade221f0315f69b2dc058b4c6731cfa107c224",
+        "sha256": "f8dfcab584d5f2d4a03183364a683d83b9253b513ed5fc038431ca6f2eebd63a"
+      },
+      "final": {
+        "mode": "100644",
+        "bytes": 68621,
+        "git_blob": "d654d818d350f85037ddde1093062c88cdee1799",
+        "sha256": "f9a1a739bc5e5b20e716fba93196bd726161de042a506c8986dd19ae2660e930"
+      },
+      "availability": "EXACT_RECIPE_RECEIPT_ONLY",
+      "gate": "Separate source/admission and exact current-parent review required."
+    },
+    {
+      "path": "courtmon/ui_client_directory.py",
+      "change": "modified",
+      "old": {
+        "mode": "100644",
+        "bytes": 20968,
+        "git_blob": "d7c91ff1b0985dcfe790c307b8578aaebd572487",
+        "sha256": "721fd90dbc0db816067a4ae284f73e2cbe9b43dd907998e3b64c974eaa0c61b2"
+      },
+      "final": {
+        "mode": "100644",
+        "bytes": 22354,
+        "git_blob": "fceee95c66a97fb43726237f3f6c945346ad950e",
+        "sha256": "4a2c46bfb8a0f34733bd61c9eeb3b69304f92312cd4fdad8c3b4aaea2ce6f183"
+      },
+      "availability": "PRIVATE_OVERLAY_RECEIPT_EXACT_FINAL_IDENTITY",
+      "gate": "Exact intermediate preimage and separate scope review required; no direct old-root apply."
+    },
+    {
+      "path": "courtmon/ui_main.py",
+      "change": "modified",
+      "old": {
+        "mode": "100644",
+        "bytes": 192249,
+        "git_blob": "12052687eb261ad57c2f47e0028169adecee57fa",
+        "sha256": "cb63b694cc4d251050a5a0ada6ea5de6e8e107c35e9fb2ecf3d9057a73dae531"
+      },
+      "final": {
+        "mode": "100644",
+        "bytes": 192785,
+        "git_blob": "432e883c64e68ae8366e7964ae82444ca3fc1212",
+        "sha256": "d81e532dde8f3dedfc96a090bd1156b283a5b540f3e1f89e9c994a1a8e30c120"
+      },
+      "availability": "PRIVATE_OVERLAY_RECEIPT_EXACT_FINAL_IDENTITY",
+      "gate": "Separate source/admission and exact current-parent review required."
+    },
+    {
+      "path": "courtmon/ui_update.py",
+      "change": "modified",
+      "old": {
+        "mode": "100644",
+        "bytes": 8175,
+        "git_blob": "88f0e8eac9b1fb62ced401a67c48bb651d604cf8",
+        "sha256": "120ff5f2b9b830dd0aaafa41991366d28a2757862aeaa32b47276f0b2403a8e2"
+      },
+      "final": {
+        "mode": "100644",
+        "bytes": 8549,
+        "git_blob": "fd3e2fbb4e0fae8d4b29773955ab85138f30b25e",
+        "sha256": "3c1174a5730f1d27c3bf0b4dee786503da70d3904d0b732a47967795e52b9f53"
+      },
+      "availability": "PRIVATE_OVERLAY_RECEIPT_EXACT_FINAL_IDENTITY",
+      "gate": "Separate source/admission and exact current-parent review required."
+    },
+    {
+      "path": "courtmon/webdemo.py",
+      "change": "removed",
+      "old": {
+        "mode": "100644",
+        "bytes": 58754,
+        "git_blob": "1ac82773cffef4428a7f89ddd6226769ecca795b",
+        "sha256": "7bf985e1033216d5398906ee365c610004a3af741d6c03bd1a5e4be53ea43838"
+      },
+      "final": null,
+      "availability": "EXCLUDED_FINAL_NO_POSTIMAGE",
+      "gate": "Separate exclusion review; no deletion inferred from inventory."
+    },
+    {
+      "path": "main.py",
+      "change": "modified",
+      "old": {
+        "mode": "100644",
+        "bytes": 34563,
+        "git_blob": "0f420e885584581d42cc156093571cc7a7821fa1",
+        "sha256": "4a349d5d685deb6e58111d964644a7483c7e29641ac537ad0c60cc033e801a6b"
+      },
+      "final": {
+        "mode": "100644",
+        "bytes": 34731,
+        "git_blob": "79bf410b3589179c93be10b97fe97a98703860c1",
+        "sha256": "b8503d048b948316f9b158840f87ec1b9821c49d364a597a077f85ddb43f6100"
+      },
+      "availability": "PRIVATE_POSTIMAGE_RECEIPT_NOT_REOPENED",
+      "gate": "Separate source/admission and exact current-parent review required."
+    },
+    {
+      "path": "tests/test_client_directory_ui.py",
+      "change": "modified",
+      "old": {
+        "mode": "100644",
+        "bytes": 14327,
+        "git_blob": "5f9691431f64aab195d259437023e2a52b0a75ac",
+        "sha256": "e241f4b4b168dd38f72960dadf7c44cdd24910eb39b02103f0e0943b389b3859"
+      },
+      "final": {
+        "mode": "100644",
+        "bytes": 15784,
+        "git_blob": "539b677adb4593818244c852d4f873c6a7c3366e",
+        "sha256": "188df72242f219fe013e7f322e79002d2cf4a64282ccc31cdf9b41f5cf49d2a3"
+      },
+      "availability": "EXACT_INERT_TEST_TEXT_PRESERVED_PRIVATE_AND_PUBLIC",
+      "gate": "Source integration into verified complete tree and actual testing still required."
+    },
+    {
+      "path": "tests/test_registry_blank_filter.py",
+      "change": "modified",
+      "old": {
+        "mode": "100644",
+        "bytes": 1713,
+        "git_blob": "ffea4553be89183275bf003ecaeb33a38f056dc7",
+        "sha256": "d9f6ff60e5144292f3fb8d49f1a56e74781db02f494dc0c3ab64ee39a9ada990"
+      },
+      "final": {
+        "mode": "100644",
+        "bytes": 2977,
+        "git_blob": "0dfd742c8a92e502ebff04eb490fd9cc15d2bd62",
+        "sha256": "f8dcc80899423530620ef95dbce268e635b70f5b7a70f1ec6d5c84cb68b0133c"
+      },
+      "availability": "EXACT_INERT_TEST_TEXT_PRESERVED_PRIVATE_AND_PUBLIC",
+      "gate": "Source integration into verified complete tree and actual testing still required."
+    },
+    {
+      "path": "tools/packaging/commercial_production.spec",
+      "change": "modified",
+      "old": {
+        "mode": "100644",
+        "bytes": 32526,
+        "git_blob": "dca5d745c7fcfc33cfd79e50c3adafc0c1a6cdfb",
+        "sha256": "cf72cb679b01f2e9a7b495b1006eb040919cc5af9065dedb3911f5745ff181b9"
+      },
+      "final": {
+        "mode": "100644",
+        "bytes": 32544,
+        "git_blob": "1de0b2119f307b9abae3233a8cfcc3baa0845b7f",
+        "sha256": "03c47d9e3db03a9beb336d7d9844747a62b755e50394a7b5d4c16ca2f78df425"
+      },
+      "availability": "EXACT_RECIPE_RECEIPT_ONLY",
+      "gate": "Separate source/admission and exact current-parent review required."
+    },
+    {
+      "path": "tests/test_client_directory_archive_reload.py",
+      "change": "added",
+      "old": null,
+      "final": {
+        "mode": "100644",
+        "bytes": 4501,
+        "git_blob": "1174ed67895af8eac777bbda514803c1c89b4d89",
+        "sha256": "624294810e308e6b1f97854ebc10a118fcdd5f76591a49fd59c93977ae38dc75"
+      },
+      "availability": "EXACT_INERT_TEST_TEXT_PRESERVED_PRIVATE_AND_PUBLIC",
+      "gate": "Source integration into verified complete tree and actual testing still required."
+    },
+    {
+      "path": "tests/test_client_directory_edit_focus.py",
+      "change": "added",
+      "old": null,
+      "final": {
+        "mode": "100644",
+        "bytes": 2457,
+        "git_blob": "e9b99c3e413272548ac68f9c442948c41848b260",
+        "sha256": "ff8abb02873559056d04c52e97b1cdef57852a1586164e9e97abc2ed6ce7016d"
+      },
+      "availability": "EXACT_INERT_TEST_TEXT_PRESERVED_PRIVATE_AND_PUBLIC",
+      "gate": "Source integration into verified complete tree and actual testing still required."
+    },
+    {
+      "path": "tests/test_client_directory_empty_state.py",
+      "change": "added",
+      "old": null,
+      "final": {
+        "mode": "100644",
+        "bytes": 4599,
+        "git_blob": "94aec462bc72396b1468bb9b10963007fdfa1e57",
+        "sha256": "be3073ca37ac5a5bb31325a2f46d43b5cefc322c292a08774bf0bdd1b380ea1f"
+      },
+      "availability": "EXACT_INERT_TEST_TEXT_PRESERVED_PRIVATE_AND_PUBLIC",
+      "gate": "Source integration into verified complete tree and actual testing still required."
+    },
+    {
+      "path": "tests/test_ics_export_preparation.py",
+      "change": "added",
+      "old": null,
+      "final": {
+        "mode": "100644",
+        "bytes": 9537,
+        "git_blob": "01645467b69462676b35e0ac630c26c5392e31d1",
+        "sha256": "ad8d6ca2f8e4735d89d29c6b63102498859e18d4db4dfd524ae89607283c48d1"
+      },
+      "availability": "EXACT_INERT_TEST_TEXT_PRESERVED_PRIVATE_AND_PUBLIC",
+      "gate": "Source integration into verified complete tree and actual testing still required."
+    },
+    {
+      "path": "tests/test_register_literal_text.py",
+      "change": "added",
+      "old": null,
+      "final": {
+        "mode": "100644",
+        "bytes": 3495,
+        "git_blob": "6d3de66e2934791e96cc7aedaa473f584a3bf3af",
+        "sha256": "1fe5b6ccd0639b4ef88752cc2b458eb5ce40c7bceb5d9eaeb1c0e324f8ff71a4"
+      },
+      "availability": "EXACT_INERT_TEST_TEXT_PRESERVED_PRIVATE_AND_PUBLIC",
+      "gate": "Source integration into verified complete tree and actual testing still required."
+    },
+    {
+      "path": "tests/test_update_progress_display_contract.py",
+      "change": "added",
+      "old": null,
+      "final": {
+        "mode": "100644",
+        "bytes": 4639,
+        "git_blob": "73d197f450056ab84ea4146aa699aecc847b1b00",
+        "sha256": "9bc6784916a2f8307f11ab954da2e1532b72fa3a6c7182066518aa4d5b17ea18"
+      },
+      "availability": "EXACT_INERT_TEST_TEXT_PRESERVED_PRIVATE_AND_PUBLIC",
+      "gate": "Source integration into verified complete tree and actual testing still required."
+    }
+  ],
+  "remaining_gates": [
+    "Verify authorized exact complete source assembly and intended root; mixed/unknown nine rows require separate admission.",
+    "Produce isolated Windows product build and actual native acceptance; verify runtime/component licenses and NOTICE.",
+    "Internal signed manifest and commercial distribution remain unconfirmed; no new signed installer or published release believed to exist."
+  ],
+  "scope": "User-owned recovery metadata only. Contains file names and cryptographic identities, no source bodies, personal examples, credentials, private storage references or agent records. This is not a build, executable archive or release approval."
+}
