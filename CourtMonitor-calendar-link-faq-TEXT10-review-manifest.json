@@ -1,0 +1,21 @@
+{
+  "status": "reviewed text-only patch; not a deployed website or release",
+  "target": "index.html",
+  "source": {
+    "bytes": 51101,
+    "sha256": "ecf04444a43eff21f936263cee5670d8c1e406527f3c684c23e781eabdc218b6",
+    "git_blob": "9fcd96cb4e90c4cd44a584569717705fd4d09767"
+  },
+  "patch": {
+    "file": "CourtMonitor-calendar-link-faq-TEXT10-HOLD.patch.txt",
+    "bytes": 1727,
+    "sha256": "a41cb964132c420661cb5108ba346f25d08acfec6baf3c816d9225640992ec37",
+    "git_blob": "66b8009b9474a907c4e990e4110819d9b5b4fa27"
+  },
+  "result": {
+    "bytes": 51272,
+    "sha256": "880d17804437585f0a8c70292f311f7fcbda01923eadff5ce68d3d9e212b5138",
+    "git_blob": "dfe80602466c317744e9ea07b657e7385796737f"
+  },
+  "verification": "One exact text replacement, UTF-8, strict reverse recovers the original. No claim about actual link retirement; site publication and product acceptance remain pending."
+}
