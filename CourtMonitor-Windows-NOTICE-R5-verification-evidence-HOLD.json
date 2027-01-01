@@ -1,0 +1,43 @@
+{
+  "schema": "courtmonitor-windows-notice-r5-verification-evidence-v1",
+  "date": "2027-01-01",
+  "status": "HOLD_NOT_A_COMMERCIAL_RELEASE",
+  "archive": {
+    "bytes": 368215,
+    "sha256": "f14b2dd5977f7a597a99a05d3e88d3ccc9e3ccada5728fefa59c101425b774f6",
+    "prior_r4_sha256": "f44ffbe680c796ccee1ab653d7af00ae2d547fdcfd7afb3a60ea7cf2491ae311",
+    "prior_nonindex_members_byte_identical": true,
+    "prior_texts_preserved": 156,
+    "texts": 157,
+    "unique_text_hashes": 106,
+    "distribution_mappings": 36,
+    "nonempty_wheel_mappings": 35,
+    "grpcio_tools_wheel_members": 0,
+    "release_approved": false
+  },
+  "upstream_notice": {
+    "path": "texts/157-grpc-NOTICE.txt",
+    "bytes": 554,
+    "sha256": "693ff28ec216d5112ac1bbfe64ef539005867d1c7bd427b57d579683293b947f",
+    "git_blob": "530197749e9d3826690dfcf08f1bff451695f743",
+    "scope": "upstream source notice candidate, not an attested wheel notice"
+  },
+  "attribution_receipt": {
+    "path": "R5-ATTRIBUTION.json",
+    "bytes": 4067,
+    "sha256": "73e47cf631988f86b6a1a86e369c325e3f5f846d2f331dfc8d80e6c19da5e3d0",
+    "declared_source_inputs": 369,
+    "protobuf_data_files_exact_after_line_ending_conversion": 15
+  },
+  "wheel_stage": {
+    "wheel_sha256": "a64a86d7e32d6ff57e0d4c6d01bac1ccd5718d01c5a5042b14ad63a00bd365f7",
+    "member": "grpc_tools/_protoc_compiler.cp314-win_amd64.pyd",
+    "member_size": 2565120,
+    "member_sha256": "cb06d3c921ff21ed12eda0c5de31048d18b06f02480e97c199c9b6b857024ae1",
+    "exact_match_to_prior_raw_stage": true,
+    "source_to_binary_linkage_proved": false,
+    "final_installer_inclusion_proved": false
+  },
+  "independent_archive_review": "PASS",
+  "complete_windows_application_build": false
+}
