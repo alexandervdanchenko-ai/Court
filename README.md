@@ -34,3 +34,13 @@ This fourth inert source patch targets `courtmon/ui_calendar_schedule.py` (exact
 - Patch SHA-256: `1fb1f5dc8aa8396c76fa3dc117f5f377b685c9208077ee83deeda2021d400a3f`
 - Independent review: seven reversible hunks; 7,595 fake-metric sizing combinations and four repeated-sizing checks passed.
 - Actual widget and scroll viewport sizing, original fonts, focus/tab/active-date visibility, repeated resize/style/font transitions, 200% rendering and commercial release: **HOLD**. This patch is a proposed source change, not a released application.
+
+Native scoped follow-up: the real isolated CalendarSchedule strip using the R4 and R5 source candidates passed all six viewport/focus/resize scenarios at DPR 1 and 2, using system fonts only ([run 53059759846](https://github.com/alexandervdanchenko-ai/Court/actions/runs/53059759846)). This does not resolve bundled-font or logical zoom/full application acceptance.
+
+## Desktop calendar fractional-grid date rendering R6
+
+This fifth inert source patch applies to the exact R4 visual source, 10,768 bytes (SHA-256 `7fddf8a2e7ebfff6b33e369bed1df6868ba89ced1551861f2e03d217a885c305`). Original-font widget R3 isolated native diagnostics measured a fractional boundary at DPR 1.5 (physical 49.5 px), with no whole ink pixel outside the continuous date/border. R6 proposes aligning only the date span to the local physical grid for exact quarter DPR ratios, preserving prior fitting span and neighbor positions; integral and unsupported ratios or infeasible fitting retain legacy behavior. No acceptance criterion is relaxed.
+
+- Patch SHA-256: `ad6a8e9f8bfec7513479e0281a86d4a13b1a5c1fae4985353bf83ed505899512`
+- Independent bounded geometry checks: 100,400/100,400; exact forward/reverse source patch accepted. Original widget R3 remains 20/24 HOLD ([run 53060676651](https://github.com/alexandervdanchenko-ai/Court/actions/runs/53060676651)).
+- Actual R6 native widget pixels, screen/backing-store translation, other scales, logical text zoom, application integration and commercial release remain **HOLD** pending evidence. This branch is not a downloadable program.
