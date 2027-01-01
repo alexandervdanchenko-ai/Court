@@ -1,0 +1,153 @@
+{
+  "schema": 1,
+  "status": "HOLD_PUBLIC_RELEASE_METADATA_CANDIDATE_ONLY",
+  "target": {
+    "python_implementation": "CPython",
+    "python_full_version": "3.12.10",
+    "python_version": "3.12",
+    "sys_platform": "darwin",
+    "platform_machine": "arm64",
+    "os": "macOS",
+    "extras": []
+  },
+  "scope": "Prospective packager graph only. No product dependency closure, product minimum OS, Intel support, approved toolchain, runnable application, or installation is established.",
+  "wheels": [
+    {
+      "name": "pyinstaller",
+      "version": "6.22.3",
+      "release_json_url": "https://pypi.org/pypi/pyinstaller/6.22.3/json",
+      "release_file_page": "https://pypi.org/project/pyinstaller/6.22.3/",
+      "wheel_filename": "pyinstaller-6.22.3-py3-none-macosx_10_13_universal2.whl",
+      "wheel_bytes": 1071847,
+      "wheel_url": "https://files.pythonhosted.org/packages/ec/af/898f70947e27f8e65d55183c780e77112e023c0b4a6fba6255d4d563a27d/pyinstaller-6.22.3-py3-none-macosx_10_13_universal2.whl",
+      "wheel_sha256": "052f4a1cd4f81092ccb7a18fe8ebc9ecf832a5917317e39fb3775af4e959b253",
+      "wheel_tag": "py3-none-macosx_10_13_universal2",
+      "advertised_core_metadata_sha256": "2991d3dcd53fe9966b8c16586322a7f9bbc564dd4752c190bd4fe8d6747f7046",
+      "requires_python": "<3.16,>=3.8",
+      "yanked": false,
+      "active_requires_dist": [
+        "altgraph",
+        "macholib>=1.8; sys_platform == \"darwin\"",
+        "packaging>=22.0",
+        "pyinstaller-hooks-contrib>=2026.7",
+        "setuptools>=42.0.0"
+      ]
+    },
+    {
+      "name": "altgraph",
+      "version": "0.17.4",
+      "release_json_url": "https://pypi.org/pypi/altgraph/0.17.4/json",
+      "release_file_page": "https://pypi.org/project/altgraph/0.17.4/",
+      "wheel_filename": "altgraph-0.17.4-py2.py3-none-any.whl",
+      "wheel_bytes": 21212,
+      "wheel_url": "https://files.pythonhosted.org/packages/4d/3f/3bc3f1d83f6e4a7fcb834d3720544ca597590425be5ba9db032b2bf322a2/altgraph-0.17.4-py2.py3-none-any.whl",
+      "wheel_sha256": "642743b4750de17e655e6711601b077bc6598dbfa3ba5fa2b2a35ce12b508dff",
+      "wheel_tag": "py2.py3-none-any",
+      "advertised_core_metadata_sha256": "691116cb60e4b1dd5554077804932fd0290357120fc9921f03d27664526b1295",
+      "requires_python": null,
+      "yanked": false,
+      "active_requires_dist": []
+    },
+    {
+      "name": "packaging",
+      "version": "26.2",
+      "release_json_url": "https://pypi.org/pypi/packaging/26.2/json",
+      "release_file_page": "https://pypi.org/project/packaging/26.2/",
+      "wheel_filename": "packaging-26.2-py3-none-any.whl",
+      "wheel_bytes": 100195,
+      "wheel_url": "https://files.pythonhosted.org/packages/df/b2/87e62e8c3e2f4b32e5fe99e0b86d576da1312593b39f47d8ceef365e95ed/packaging-26.2-py3-none-any.whl",
+      "wheel_sha256": "5fc45236b9446107ff2415ce77c807cee2862cb6fac22b8a73826d0693b0980e",
+      "wheel_tag": "py3-none-any",
+      "advertised_core_metadata_sha256": "4f9cbcd7933415a4793f7767c98a2b6a512c823fc81c87337815705f230ecabf",
+      "requires_python": ">=3.8",
+      "yanked": false,
+      "active_requires_dist": []
+    },
+    {
+      "name": "pyinstaller-hooks-contrib",
+      "version": "2026.11",
+      "release_json_url": "https://pypi.org/pypi/pyinstaller-hooks-contrib/2026.11/json",
+      "release_file_page": "https://pypi.org/project/pyinstaller-hooks-contrib/2026.11/",
+      "wheel_filename": "pyinstaller_hooks_contrib-2026.11-py3-none-any.whl",
+      "wheel_bytes": 469359,
+      "wheel_url": "https://files.pythonhosted.org/packages/7d/4b/999373355238e75063445b3ac917c03047a4e9ced0e9d470180553a0c250/pyinstaller_hooks_contrib-2026.11-py3-none-any.whl",
+      "wheel_sha256": "20709535dc4e30d19b1767097ce622f40e12c3112b88d084a1289d01f1183f1b",
+      "wheel_tag": "py3-none-any",
+      "advertised_core_metadata_sha256": "043a75d7b701a2a22b7d4ff460d7e0a58a51be690c8f1ca97e6bbb8b28564b44",
+      "requires_python": ">=3.8",
+      "yanked": false,
+      "active_requires_dist": [
+        "packaging>=22.0"
+      ]
+    },
+    {
+      "name": "setuptools",
+      "version": "84.2.1",
+      "release_json_url": "https://pypi.org/pypi/setuptools/84.2.1/json",
+      "release_file_page": "https://pypi.org/project/setuptools/84.2.1/",
+      "wheel_filename": "setuptools-84.2.1-py3-none-any.whl",
+      "wheel_bytes": 876263,
+      "wheel_url": "https://files.pythonhosted.org/packages/ef/55/6dc6d6bb953bdfc52519a0059592c52b6e3b8ad51cf8256dffceb55b0610/setuptools-84.2.1-py3-none-any.whl",
+      "wheel_sha256": "ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2",
+      "wheel_tag": "py3-none-any",
+      "advertised_core_metadata_sha256": "24939b84ead30ff4581918c8d5a95aafd377f6a8afc61f30ea18358a8786bfa4",
+      "requires_python": ">=3.10",
+      "yanked": false,
+      "active_requires_dist": []
+    },
+    {
+      "name": "macholib",
+      "version": "1.16.4",
+      "release_json_url": "https://pypi.org/pypi/macholib/1.16.4/json",
+      "release_file_page": "https://pypi.org/project/macholib/1.16.4/",
+      "wheel_filename": "macholib-1.16.4-py2.py3-none-any.whl",
+      "wheel_bytes": 38117,
+      "wheel_url": "https://files.pythonhosted.org/packages/c7/d1/a9f36f8ecdf0fb7c9b1e78c8d7af12b8c8754e74851ac7b94a8305540fc7/macholib-1.16.4-py2.py3-none-any.whl",
+      "wheel_sha256": "da1a3fa8266e30f0ce7e97c6a54eefaae8edd1e5f86f3eb8b95457cae90265ea",
+      "wheel_tag": "py2.py3-none-any",
+      "advertised_core_metadata_sha256": "321ee1b38831a66b79a26b5b041b7f80c0b08929ad3abf2ea23df877455126af",
+      "requires_python": null,
+      "yanked": false,
+      "active_requires_dist": [
+        "altgraph>=0.17"
+      ]
+    }
+  ],
+  "declared_graph": {
+    "node_count": 6,
+    "active_edge_count": 7,
+    "total_wheel_bytes": 2576993,
+    "active_edges": {
+      "pyinstaller": [
+        "altgraph",
+        "macholib>=1.8; sys_platform == \"darwin\"",
+        "packaging>=22.0",
+        "pyinstaller-hooks-contrib>=2026.7",
+        "setuptools>=42.0.0"
+      ],
+      "pyinstaller-hooks-contrib": [
+        "packaging>=22.0"
+      ],
+      "macholib": [
+        "altgraph>=0.17"
+      ],
+      "altgraph": [],
+      "packaging": [],
+      "setuptools": []
+    },
+    "declared_metadata_constraints_satisfied": true
+  },
+  "review": {
+    "release_metadata": "Official versioned PyPI release JSON and file metadata were reviewed; candidate graph interpretation only.",
+    "independent_raw_core_metadata_rehash": "HOLD: no independent raw sidecar byte verification recorded; advertised digests are not computed digests.",
+    "independent_complete_receipt_review": "HOLD",
+    "absent_requires_python": "Altgraph and macholib do not specify a Requires-Python bound; absence is not runtime compatibility proof.",
+    "extras": "No optional extras selected. Optional setuptools test/core packaging requirement is not active.",
+    "wheel_downloaded": false,
+    "installed": false,
+    "ci_run": false,
+    "production_toolchain_approved": false,
+    "product_release_built": false,
+    "product_release_published": false
+  }
+}
