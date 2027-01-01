@@ -1,0 +1,70 @@
+# Inert proposal: exact number-presentation row + design and synthetic-only local module.
+name: SyntheticNumberFixture
+options:
+  deploymentTarget:
+    iOS: "16.0"
+packages:
+  CourtCore:
+    path: FixtureCourtCore
+targets:
+  SyntheticNumberFixture:
+    type: application
+    platform: iOS
+    sources:
+      - path: CourtMobile/Sources/CourtDesign.swift
+      - path: CourtMobile/Sources/PersonalCasePresentationRow.swift
+      - path: SyntheticNumberFixture/SyntheticNumberFixtureApp.swift
+    dependencies:
+      - package: CourtCore
+    info:
+      path: SyntheticNumberFixture/Fixture-Info.plist
+      properties:
+        CFBundleDisplayName: "Synthetic Number Fixture"
+        CFBundleDevelopmentRegion: ru
+        UILaunchScreen: {}
+        LSRequiresIPhoneOS: true
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.synthetic.courtmonitor.number.fixture
+        PRODUCT_NAME: SyntheticNumberFixture
+        TARGETED_DEVICE_FAMILY: "1"
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        SWIFT_VERSION: "5.0"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) COURTMON_PERSONAL_MOBILE"
+        SUPPORTED_PLATFORMS: iphonesimulator
+        SDKROOT: iphonesimulator
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""
+        DEVELOPMENT_TEAM: ""
+  SyntheticNumberFixtureUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: SyntheticNumberFixture/SyntheticNumberFixtureUITests.swift
+    dependencies:
+      - target: SyntheticNumberFixture
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.synthetic.courtmonitor.number.fixture.uitests
+        GENERATE_INFOPLIST_FILE: "YES"
+        SWIFT_VERSION: "5.0"
+        TEST_TARGET_NAME: SyntheticNumberFixture
+        SUPPORTED_PLATFORMS: iphonesimulator
+        SDKROOT: iphonesimulator
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""
+        DEVELOPMENT_TEAM: ""
+schemes:
+  SyntheticNumberFixture:
+    build:
+      targets:
+        SyntheticNumberFixture: all
+        SyntheticNumberFixtureUITests: [test]
+    test:
+      targets:
+        - SyntheticNumberFixtureUITests
