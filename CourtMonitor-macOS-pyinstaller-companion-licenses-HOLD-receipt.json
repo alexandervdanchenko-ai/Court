@@ -1,0 +1,128 @@
+{
+  "status": "HOLD_ACTUAL_PACKAGED_OUTPUT_LICENSE_INVENTORY",
+  "scope": "Prospective macOS ARM64 PyInstaller 6.22.3 lane: five companion build dependencies; upstream exact tagged source licenses and public release checksums, no payload download or execution.",
+  "packages": [
+    {
+      "release": "macholib/1.16.4",
+      "pypi": "https://pypi.org/project/macholib/1.16.4/",
+      "wheel": "macholib-1.16.4-py2.py3-none-any.whl",
+      "wheel_sha256": "da1a3fa8266e30f0ce7e97c6a54eefaae8edd1e5f86f3eb8b95457cae90265ea",
+      "sdist_sha256": "f408c93ab2e995cd2c46e34fe328b130404be143469e41bc366c807448979362",
+      "provenance": "PyPI reports no provenance for this release",
+      "source_license_interpretation": "Build dependency for Mach-O analysis/rewriting; exact tagged MIT text requires copyright and permission notice in redistributed copies or substantial portions. No known runtime need confirmed."
+    },
+    {
+      "release": "altgraph/0.17.4",
+      "pypi": "https://pypi.org/project/altgraph/0.17.4/",
+      "wheel": "altgraph-0.17.4-py2.py3-none-any.whl",
+      "wheel_sha256": "642743b4750de17e655e6711601b077bc6598dbfa3ba5fa2b2a35ce12b508dff",
+      "sdist_sha256": "1b5afbb98f6c4dcadb2e2ae6ab9fa994bbb8c1d75f4fa96d340f9437ae454406",
+      "provenance": "PyPI reports no provenance for this release",
+      "source_license_interpretation": "Build dependency for graph analysis. PyPI labels MIT; exact tagged MIT-style text includes broad grant and disclaimer but lacks the usual express notice-retention condition. Preserve complete original notices conservatively; do not normalize text or infer other file-level obligations. No known runtime need confirmed."
+    },
+    {
+      "release": "packaging/26.2",
+      "pypi": "https://pypi.org/project/packaging/26.2/",
+      "wheel": "packaging-26.2-py3-none-any.whl",
+      "wheel_sha256": "5fc45236b9446107ff2415ce77c807cee2862cb6fac22b8a73826d0693b0980e",
+      "sdist_sha256": "ff452ff5a3e828ce110190feff1178bb1f2ea2281fa2075aadb987c2fb221661",
+      "provenance": "PyPI public verified publisher attestation; publishing commit 9bfe549d54c8e83441f00860e0d3cdd63b865e26; matching LICENSE, LICENSE.APACHE, LICENSE.BSD Git blobs",
+      "source_license_interpretation": "Build dependency for package/version metadata; may also be independently imported by an application or collected hook. The exact upstream license grants alternative Apache-2.0 OR BSD-2-Clause, not both obligatorily. BSD route retains copyright, conditions and disclaimer; Apache route preserves license and applicable NOTICE/attribution, notes changed files, and observes patent/trademark terms. The PyPI attested publishing commit has matching three source license Git blobs."
+    },
+    {
+      "release": "setuptools/84.2.1",
+      "pypi": "https://pypi.org/project/setuptools/84.2.1/",
+      "wheel": "setuptools-84.2.1-py3-none-any.whl",
+      "wheel_sha256": "ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2",
+      "sdist_sha256": "3ff8b3b5492a0aa66960f4419365a86b84e013070d4313e4d4a6894f5d64d6bc",
+      "provenance": "PyPI reports no provenance for this release",
+      "source_license_interpretation": "Build dependency for packaging. MIT top-level text requires copyright and permission notice; this exact LICENSE does not itself specify copyright holder, so retain applicable actual copyright notices. Vendored packages and any independently collected runtime modules require separate origin/license mapping; top-level MIT does not clear them."
+    },
+    {
+      "release": "pyinstaller-hooks-contrib/2026.11",
+      "pypi": "https://pypi.org/project/pyinstaller-hooks-contrib/2026.11/",
+      "wheel": "pyinstaller_hooks_contrib-2026.11-py3-none-any.whl",
+      "wheel_sha256": "20709535dc4e30d19b1767097ce622f40e12c3112b88d084a1289d01f1183f1b",
+      "sdist_sha256": "f7e95f6fccc8a7120464fb3cd2bcaad8e89009665290cedb1e72231fc0314de8",
+      "provenance": "PyPI reports no provenance for this release",
+      "source_license_interpretation": "Build dependency with distinct licensing by file type, not a blanket either/or license: ordinary standard hooks and files GPL-2.0-or-later; runtime hooks under _pyinstaller_hooks_contrib/rthooks Apache-2.0. Keep standard GPL build hooks outside proprietary shipped output; audit actual collected hook paths and include Apache license and applicable copyright/NOTICE/changed-file evidence if runtime hooks ship."
+    }
+  ],
+  "source_license_texts": [
+    {
+      "url": "https://github.com/ronaldoussoren/macholib/blob/v1.16.4/LICENSE",
+      "repository": "ronaldoussoren/macholib",
+      "ref": "v1.16.4",
+      "path": "LICENSE",
+      "bytes": 1113,
+      "sha256": "47082ab2bc0184123ec9f10fdf80c70723ee68f07d44382e17615c2a6ba70b09",
+      "git_blob": "602dbb0948385b14a853bb5841fa8a1e8fd99f52",
+      "exact_utf8_git_blob_independently_recomputed": true
+    },
+    {
+      "url": "https://github.com/ronaldoussoren/altgraph/blob/v0.17.4/LICENSE",
+      "repository": "ronaldoussoren/altgraph",
+      "ref": "v0.17.4",
+      "path": "LICENSE",
+      "bytes": 1002,
+      "sha256": "6c194d6db0c64d45535d10c95142b9b0cda7b7dcc7f1ddee302b3d536f3dbe46",
+      "git_blob": "6013a212b84af0b3e423b991188cb05098a47a86",
+      "exact_utf8_git_blob_independently_recomputed": true
+    },
+    {
+      "url": "https://github.com/pypa/packaging/blob/26.2/LICENSE",
+      "repository": "pypa/packaging",
+      "ref": "26.2",
+      "path": "LICENSE",
+      "bytes": 197,
+      "sha256": "cad1ef5bd340d73e074ba614d26f7deaca5c7940c3d8c34852e65c4909686c48",
+      "git_blob": "6f62d44e4ef733c0e713afcd2371fed7f2b3de67",
+      "exact_utf8_git_blob_independently_recomputed": true
+    },
+    {
+      "url": "https://github.com/pypa/packaging/blob/26.2/LICENSE.APACHE",
+      "repository": "pypa/packaging",
+      "ref": "26.2",
+      "path": "LICENSE.APACHE",
+      "bytes": 10174,
+      "sha256": "0d542e0c8804e39aa7f37eb00da5a762149dc682d7829451287e11b938e94594",
+      "git_blob": "f433b1a53f5b830a205fd2df78e2b34974656c7b",
+      "exact_utf8_git_blob_independently_recomputed": true
+    },
+    {
+      "url": "https://github.com/pypa/packaging/blob/26.2/LICENSE.BSD",
+      "repository": "pypa/packaging",
+      "ref": "26.2",
+      "path": "LICENSE.BSD",
+      "bytes": 1344,
+      "sha256": "b70e7e9b742f1cc6f948b34c16aa39ffece94196364bc88ff0d2180f0028fac5",
+      "git_blob": "42ce7b75c92fb01a3f6ed17eea363f756b7da582",
+      "exact_utf8_git_blob_independently_recomputed": true
+    },
+    {
+      "url": "https://github.com/pypa/setuptools/blob/v84.2.1/LICENSE",
+      "repository": "pypa/setuptools",
+      "ref": "v84.2.1",
+      "path": "LICENSE",
+      "bytes": 1023,
+      "sha256": "86da0f01aeae46348a3c3d465195dc1ceccde79f79e87769a64b8da04b2a4741",
+      "git_blob": "1bb5a44356f00884a71ceeefd24ded6caaba2418",
+      "exact_utf8_git_blob_independently_recomputed": true
+    },
+    {
+      "url": "https://github.com/pyinstaller/pyinstaller-hooks-contrib/blob/v2026.11/LICENSE",
+      "repository": "pyinstaller/pyinstaller-hooks-contrib",
+      "ref": "v2026.11",
+      "path": "LICENSE",
+      "bytes": 27666,
+      "sha256": "91d0baaff00773038e72c0a1fc9d5d2d38706b7a2b9c04f34296608f931b9cd0",
+      "git_blob": "99bef9e7dc1e29e876057749037f409516eb0509",
+      "exact_utf8_git_blob_independently_recomputed": true
+    }
+  ],
+  "remaining_gates": [
+    "Build-only dependency installation does not establish inclusion or exclusion from distribution. Obtain actual collected file/module/archive map and origin of every included dependency or vendored file.",
+    "Verify actual wheel and extracted notices against pinned release hashes and exact source texts; the four unattested releases lack verified distribution to tagged source correspondence. Packaging attestation improves provenance but does not prove actual distribution contents or final app collection.",
+    "Do not include GPL standard hooks or unrelated build files in proprietary output. If found, HOLD and assess separately. Actual LGPL Qt closure, notices, re-linkability and signing remain separate. No whole-output clearance or legal guarantee."
+  ]
+}
