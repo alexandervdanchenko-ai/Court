@@ -1,0 +1,80 @@
+"""Offline Excel register regression: literal source data retains its text type."""
+from pathlib import Path
+import tempfile
+import unittest
+
+from openpyxl import load_workbook
+
+EXPORT = None
+
+
+class FixtureDB:
+    def cases(self):
+        return [{
+            "client": "Учебный доверитель", "opponent": "Учебный ответчик",
+            "parties": "Учебные стороны", "court_name": "Учебный суд",
+            "number": "0002-01/2027", "uid": "fixture",
+            "category": "Гражданское дело", "instance": "Первая",
+            "status": "Рассмотрение", "state": "Активно",
+            "entry_date": "31.12.2026", "decision_date": "",
+            "result": "", "next_hearing": "2027-01-01",
+            "notes": "= согласовано", "url": "", "last_checked": "31.12.2026 10:00",
+            "check_status": "ok", "check_error": "",
+        }]
+
+    def changes(self):
+        return [{
+            "detected_at": "31.12.2026 10:00", "court_name": "Учебный суд",
+            "number": "0002-01/2027", "client": "Учебный доверитель",
+            "kind": "Сведения", "description": "#N/A",
+        }]
+
+
+class RegisterLiteralTextTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "fixture.xlsx"
+        fn = EXPORT
+        if fn is None:
+            from courtmon.export import export as fn
+        fn(FixtureDB(), path)
+        self.wb = load_workbook(path, data_only=False)
+        self.addCleanup(self.wb.close)
+
+    def test_literal_cyrillic_note_remains_text(self):
+        cell = self.wb["Реестр дел"]["P2"]
+        self.assertEqual(cell.value, "= согласовано")
+        self.assertEqual(cell.data_type, "s")
+
+    def test_literal_excel_error_label_remains_text(self):
+        cell = self.wb["Журнал изменений"]["F2"]
+        self.assertEqual(cell.value, "#N/A")
+        self.assertEqual(cell.data_type, "s")
+
+    def test_stable_columns_dates_and_numeric_ordinal(self):
+        self.assertEqual(self.wb.sheetnames,
+                         ["Реестр дел", "Ближайшие заседания", "Журнал изменений"])
+        ws = self.wb["Реестр дел"]
+        self.assertEqual(ws["A2"].value, 1)
+        self.assertEqual(ws["A2"].data_type, "n")
+        for address, header, value in [
+            ("B", "Доверитель", "Учебный доверитель"),
+            ("E", "Номер дела", "0002-01/2027"),
+            ("K", "Поступило", "31.12.2026"),
+            ("O", "Ближайшее заседание", "2027-01-01"),
+            ("P", "Примечания", "= согласовано"),
+        ]:
+            self.assertEqual(ws[address+"1"].value, header)
+            self.assertEqual(ws[address+"2"].value, value)
+        upcoming = self.wb["Ближайшие заседания"]
+        self.assertEqual(upcoming["A1"].value, "Дата и время")
+        self.assertEqual(upcoming["A2"].value, "2027-01-01")
+        self.assertEqual(upcoming["A2"].data_type, "s")
+        self.assertEqual(upcoming["C2"].value, "0002-01/2027")
+        self.assertEqual(self.wb["Журнал изменений"]["A2"].value, "31.12.2026 10:00")
+        self.assertEqual(ws.freeze_panes, "A2")
+
+
+if __name__ == "__main__":
+    unittest.main()

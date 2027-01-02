@@ -1,0 +1,209 @@
+"""Offline regression: an ICS generation failure must not truncate an existing export."""
+import ast
+import pathlib
+import tempfile
+import types
+import sys
+import unittest
+from unittest.mock import patch, Mock
+
+SOURCE = None
+
+
+def load_export_method(source, globals_):
+    """Compile the actual UI method only; no Qt or application profile required."""
+    tree = ast.parse(source)
+    matches = [node for node in ast.walk(tree)
+               if isinstance(node, ast.FunctionDef) and node.name == "export_ics"]
+    if len(matches) != 1:
+        raise AssertionError("Expected one export_ics implementation")
+    ns = dict(globals_)
+    exec(compile(ast.Module(body=matches, type_ignores=[]), "ui_main.py", "exec"), ns)
+    return ns["export_ics"]
+
+
+class SyntheticSaveFile:
+    """API contract double, not a native Qt or atomic-filesystem test."""
+    def __init__(self, path, scenario, events):
+        self.path = pathlib.Path(path)
+        self.scenario = scenario
+        self.events = events
+        self.pending = b""
+        self.events.append("construct")
+
+    def setDirectWriteFallback(self, enabled):
+        assert enabled is False
+        self.events.append("fallback-off")
+
+    def open(self, mode):
+        assert mode == "WriteOnly"
+        assert self.events[-1] == "fallback-off"
+        self.events.append("open")
+        return self.scenario != "open-fail"
+
+    def write(self, payload):
+        self.events.append("write")
+        self.pending = payload
+        if self.scenario == "write-error":
+            raise OSError("synthetic write failure")
+        if self.scenario == "short-write":
+            return len(payload) - 1
+        return len(payload)
+
+    def cancelWriting(self):
+        self.events.append("cancel")
+        self.pending = b""
+
+    def commit(self):
+        self.events.append("commit")
+        if self.scenario == "commit-fail":
+            return False
+        self.path.write_bytes(self.pending)
+        return True
+
+    def errorString(self):
+        return "synthetic save failure"
+
+
+class IcsExportPreparationTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = pathlib.Path(self.temp.name)
+        self.path = self.root / "synthetic.ics"
+
+    def run_export(self, generate, *, selected=True, scenario="success", open_after=False):
+        package = types.ModuleType("offline_calendar_export_fixture")
+        package.calendar_sync = types.SimpleNamespace(ics_bytes=generate)
+        self.events = []
+        messages = types.SimpleNamespace(warning=Mock(), question=Mock(
+            side_effect=lambda *a: (self.events.append("question") or int(open_after))), Yes=1)
+        opener = types.SimpleNamespace(openUrl=Mock(
+            side_effect=lambda *a: self.events.append("open-export")))
+        qt = types.ModuleType("PySide6")
+        core = types.ModuleType("PySide6.QtCore")
+        core.QIODevice = types.SimpleNamespace(OpenModeFlag=types.SimpleNamespace(WriteOnly="WriteOnly"))
+        core.QSaveFile = lambda path: SyntheticSaveFile(path, scenario, self.events)
+        qt.QtCore = core
+
+        # Exact pre-fix method uses this direct writer; deliberately fail after truncation
+        # only in our fresh disposable output file, to reproduce the original failure.
+        def direct_open(path, mode):
+            assert pathlib.Path(path) == self.path and mode == "wb"
+            self.events.append("direct-open")
+            if scenario == "open-fail":
+                raise OSError("synthetic open failure")
+            class DirectWriter:
+                def __enter__(self):
+                    self.file = self_outer.path.open("wb")
+                    return self
+                def __exit__(self, *_):
+                    self.file.close()
+                def write(self, payload):
+                    if scenario in ("write-error", "short-write"):
+                        self.file.write(payload[:1])
+                        if scenario == "write-error":
+                            raise OSError("synthetic write failure")
+                        return 1
+                    return self.file.write(payload)
+            self_outer = self
+            return DirectWriter()
+        dialog = types.SimpleNamespace(getSaveFileName=Mock(return_value=(
+            str(self.path) if selected else "", "")))
+        source = SOURCE or (pathlib.Path(__file__).resolve().parents[1] /
+                            "courtmon" / "ui_main.py").read_text(encoding="utf-8")
+        with patch.dict(sys.modules, {package.__name__: package, "PySide6": qt, "PySide6.QtCore": core}):
+            method = load_export_method(source, {
+                "__package__": package.__name__, "QFileDialog": dialog,
+                "QMessageBox": messages, "QDesktopServices": opener,
+                "QUrl": types.SimpleNamespace(fromLocalFile=lambda path: path),
+                "app_dir": lambda: self.root, "open": direct_open,
+            })
+            method(types.SimpleNamespace(db=object()))
+        return messages, opener
+
+    def test_existing_export_survives_generation_failure(self):
+        self.path.write_bytes(b"synthetic previous export")
+        messages, opener = self.run_export(Mock(side_effect=OSError("synthetic read failure")))
+        self.assertEqual(self.path.read_bytes(), b"synthetic previous export")
+        messages.warning.assert_called_once()
+        messages.question.assert_not_called()
+        opener.openUrl.assert_not_called()
+
+    def test_generation_failure_does_not_create_new_file(self):
+        messages, opener = self.run_export(Mock(side_effect=OSError("synthetic read failure")))
+        self.assertFalse(self.path.exists())
+        messages.warning.assert_called_once()
+        opener.openUrl.assert_not_called()
+
+    def test_successful_explicit_replace_keeps_existing_behavior(self):
+        self.path.write_bytes(b"old synthetic export")
+        messages, opener = self.run_export(Mock(return_value=b"BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n"))
+        self.assertEqual(self.path.read_bytes(), b"BEGIN:VCALENDAR\r\nEND:VCALENDAR\r\n")
+        messages.warning.assert_not_called()
+        messages.question.assert_called_once()
+        opener.openUrl.assert_not_called()
+
+    def test_cancel_does_not_generate_or_touch_existing(self):
+        self.path.write_bytes(b"old synthetic export")
+        generate = Mock()
+        self.run_export(generate, selected=False)
+        generate.assert_not_called()
+        self.assertEqual(self.path.read_bytes(), b"old synthetic export")
+
+
+    def test_write_exception_preserves_existing_export(self):
+        self.path.write_bytes(b"old synthetic export")
+        messages, opener = self.run_export(Mock(return_value=b"replacement"), scenario="write-error")
+        self.assertEqual(self.path.read_bytes(), b"old synthetic export")
+        self.assertEqual(self.events, ["construct", "fallback-off", "open", "write", "cancel"])
+        messages.warning.assert_called_once()
+        messages.question.assert_not_called()
+        opener.openUrl.assert_not_called()
+
+    def test_short_write_preserves_existing_export(self):
+        self.path.write_bytes(b"old synthetic export")
+        messages, opener = self.run_export(Mock(return_value=b"replacement"), scenario="short-write")
+        self.assertEqual(self.path.read_bytes(), b"old synthetic export")
+        self.assertEqual(self.events, ["construct", "fallback-off", "open", "write", "cancel"])
+        messages.warning.assert_called_once()
+        messages.question.assert_not_called()
+        opener.openUrl.assert_not_called()
+
+    def test_failed_commit_preserves_existing_and_never_opens(self):
+        self.path.write_bytes(b"old synthetic export")
+        messages, opener = self.run_export(Mock(return_value=b"replacement"), scenario="commit-fail", open_after=True)
+        self.assertEqual(self.path.read_bytes(), b"old synthetic export")
+        self.assertEqual(self.events, ["construct", "fallback-off", "open", "write", "commit"])
+        messages.warning.assert_called_once()
+        messages.question.assert_not_called()
+        opener.openUrl.assert_not_called()
+
+    def test_failed_open_no_new_file_no_commit(self):
+        messages, opener = self.run_export(Mock(return_value=b"replacement"), scenario="open-fail")
+        self.assertFalse(self.path.exists())
+        self.assertEqual(self.events, ["construct", "fallback-off", "open"])
+        messages.warning.assert_called_once()
+        messages.question.assert_not_called()
+        opener.openUrl.assert_not_called()
+
+    def test_successful_commit_precedes_open_export(self):
+        self.path.write_bytes(b"old synthetic export")
+        messages, opener = self.run_export(Mock(return_value=b"replacement"), open_after=True)
+        self.assertEqual(self.path.read_bytes(), b"replacement")
+        self.assertEqual(self.events, ["construct", "fallback-off", "open", "write", "commit", "question", "open-export"])
+        messages.warning.assert_not_called()
+        opener.openUrl.assert_called_once_with(str(self.path))
+
+    def test_cancel_and_generation_failure_never_construct_writer(self):
+        generate = Mock()
+        self.run_export(generate, selected=False)
+        generate.assert_not_called()
+        self.assertEqual(self.events, [])
+        self.run_export(Mock(side_effect=OSError("synthetic read failure")))
+        self.assertEqual(self.events, [])
+        self.assertFalse(self.path.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
