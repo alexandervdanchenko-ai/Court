@@ -1,0 +1,126 @@
+"""Isolated Qt widget checks. Only synthetic, in-memory records are used."""
+import ast
+import importlib.util
+from pathlib import Path
+import sys
+from types import ModuleType
+import unittest
+from unittest.mock import patch
+
+from PySide6.QtCore import Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
+
+
+def widget_class():
+    path = Path(__file__).resolve().parents[1] / "courtmon/ui_client_directory.py"
+    tree = ast.parse(path.read_bytes())
+    labels = next(ast.literal_eval(n.value) for n in tree.body
+                  if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", None) == "LABELS")
+    schema = ModuleType("_archive_test.client_directory")
+    schema.FIELDS = tuple(labels)
+    spec = importlib.util.spec_from_file_location("_archive_test.ui_client_directory", path)
+    module = importlib.util.module_from_spec(spec)
+    with patch.dict(sys.modules, {schema.__name__: schema}):
+        spec.loader.exec_module(module)
+    return module.ClientDirectoryWidget, schema.FIELDS
+
+
+class Records:
+    archived = denied = unavailable = False
+
+    def check_access(self):
+        if self.denied:
+            raise PermissionError
+
+    def search(self, query):
+        return [("demo", "Demo", 1, False)], False
+
+    def read(self, cid):
+        if self.unavailable:
+            raise LookupError
+        data = dict.fromkeys(self.keys, "")
+        data.update(last_name="Demo", passport_number="TEST")
+        return 2, self.archived, data
+
+    def links(self, cid):
+        return []
+
+
+class ArchiveReloadTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        widget, keys = widget_class()
+        self.records = Records()
+        self.records.keys = keys
+        self.view = widget(self.records)
+        self.addCleanup(self.view.deleteLater)
+        self.addCleanup(self.view.close)
+        self.view.show()
+        self.view.activateWindow()
+        self.view.list.setCurrentRow(0)
+        self.app.processEvents()
+        self.assertEqual(self.view._selected, "demo")
+        self.assertTrue(self.view.edit_button.isEnabled())
+
+    def edit(self):
+        button = self.view.edit_button
+        button.setFocus()
+        self.app.processEvents()
+        self.assertTrue(button.hasFocus())
+        QTest.keyClick(button, Qt.Key_Space)
+        self.app.processEvents()
+
+    def assert_view_only(self):
+        view = self.view
+        self.assertFalse(view._editing)
+        self.assertTrue(all(field.isReadOnly() for field in view.fields.values()))
+        self.assertFalse(view.save_button.isVisible())
+        self.assertFalse(view.save_button.isEnabled())
+        self.assertFalse(view.fields["last_name"].hasFocus())
+        self.assertFalse(view.passport_body.isVisible())
+        self.assertNotEqual(view.fields["passport_number"].text(), "TEST")
+
+    def test_archived_between_selection_and_edit(self):
+        self.records.archived = True
+        self.edit()
+        self.assert_view_only()
+        self.assertEqual(self.view._selected, "demo")
+        self.assertTrue(self.view._archived)
+        self.assertFalse(self.view.edit_button.isEnabled())
+        self.assertIn("[архив]", self.view.title.text())
+        self.assertEqual(self.view.fields["last_name"].text(), "Demo")
+
+    def test_archive_cancels_previous_reveal(self):
+        self.view.toggle_reveal()
+        self.assertTrue(self.view.passport_body.isVisible())
+        self.records.archived = True
+        self.edit()
+        self.assert_view_only()
+        self.assertFalse(self.view._reveal)
+        self.assertEqual(self.view.reveal_button.text(), "Показать паспорт")
+
+    def test_read_failure_clears_selection(self):
+        self.records.unavailable = True
+        self.edit()
+        self.assert_view_only()
+        self.assertIsNone(self.view._selected)
+
+    def test_denied_keeps_lock(self):
+        self.records.denied = True
+        self.edit()
+        self.assert_view_only()
+        self.assertFalse(self.view.isEnabled())
+
+    def test_active_edit_and_cancel(self):
+        self.edit()
+        self.assertTrue(self.view.fields["last_name"].hasFocus())
+        self.assertTrue(self.view.save_button.isVisible())
+        self.assertTrue(self.view.save_button.isEnabled())
+        self.view.cancel_button.setFocus()
+        QTest.keyClick(self.view.cancel_button, Qt.Key_Space)
+        self.app.processEvents()
+        self.assert_view_only()

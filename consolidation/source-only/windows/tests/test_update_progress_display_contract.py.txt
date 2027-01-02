@@ -1,0 +1,122 @@
+"""Synthetic-only tests for the update dialog's Qt progress presentation.
+
+The module is deliberately not imported: that would load the updater and Qt.
+Only the reviewed pure display helper, signal callback and slot AST are run.
+"""
+import ast
+from pathlib import Path
+from types import SimpleNamespace
+import unittest
+
+
+_SOURCE = Path(__file__).resolve().parents[1] / "courtmon" / "ui_update.py"
+_I32_MAX = (1 << 31) - 1
+
+
+def _qt_int(value):
+    if type(value) is not int or not -(1 << 31) <= value <= _I32_MAX:
+        raise OverflowError("synthetic signed Qt int boundary")
+    return value
+
+
+class _Bar:
+    def __init__(self):
+        self.range = (0, 0)
+        self.value = None
+
+    def setRange(self, minimum, maximum):
+        self.range = (_qt_int(minimum), _qt_int(maximum))
+
+    def setValue(self, value):
+        value = _qt_int(value)
+        if self.range[0] <= value <= self.range[1]:
+            self.value = value
+
+
+class _Signal:
+    def __init__(self, receiver):
+        self.receiver = receiver
+        self.last = None
+
+    def emit(self, done, total):
+        self.last = (_qt_int(done), _qt_int(total))
+        self.receiver(*self.last)
+
+
+def _entrypoints():
+    tree = ast.parse(_SOURCE.read_text(encoding="utf-8"))
+    helper = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
+                  and n.name == "_display_progress")
+    loader = next(n for n in tree.body if isinstance(n, ast.ClassDef)
+                  and n.name == "_Loader")
+    dialog = next(n for n in tree.body if isinstance(n, ast.ClassDef)
+                  and n.name == "UpdateDialog")
+    slot = next(n for n in dialog.body if isinstance(n, ast.FunctionDef)
+                and n.name == "_progress")
+    callbacks = [
+        n for n in ast.walk(loader)
+        if isinstance(n, ast.Lambda) and isinstance(n.body, ast.Call)
+        and isinstance(n.body.func, ast.Attribute)
+        and n.body.func.attr == "emit"
+        and isinstance(n.body.func.value, ast.Attribute)
+        and n.body.func.value.attr == "progress"
+    ]
+    if len(callbacks) != 1:
+        raise AssertionError("progress callback identity changed")
+    ns = {}
+    module = ast.Module(body=[helper, slot], type_ignores=[])
+    exec(compile(module, "<synthetic-display-only>", "exec"), ns)
+    bar = _Bar()
+    widget = SimpleNamespace(bar=bar)
+    signal = _Signal(lambda done, total: ns["_progress"](widget, done, total))
+    ns["self"] = SimpleNamespace(progress=signal)
+    callback = eval(compile(ast.Expression(callbacks[0]),
+                            "<synthetic-progress-callback>", "eval"), ns)
+    return callback, signal, bar
+
+
+class UpdateProgressDisplayContractTests(unittest.TestCase):
+    def test_large_byte_counts_are_normalized_before_qt_signal(self):
+        callback, signal, bar = _entrypoints()
+        callback(1 << 31, 1 << 32)
+        self.assertEqual(signal.last, (50, 100))
+        self.assertEqual((bar.range, bar.value), ((0, 100), 50))
+
+    def test_signed_integer_boundary_preserves_normal_range(self):
+        callback, signal, bar = _entrypoints()
+        callback(_I32_MAX, _I32_MAX)
+        self.assertEqual((signal.last, bar.range, bar.value),
+                         ((_I32_MAX, _I32_MAX), (0, _I32_MAX), _I32_MAX))
+        callback(1 << 30, 1 << 31)
+        self.assertEqual((signal.last, bar.range, bar.value),
+                         ((50, 100), (0, 100), 50))
+
+    def test_normal_transfer_and_terminal_percent(self):
+        callback, signal, bar = _entrypoints()
+        for done, expected in ((0, 0), (75_000_000, 50), (150_000_000, 100)):
+            callback(done, 150_000_000)
+            self.assertEqual(signal.last, (done, 150_000_000))
+            self.assertEqual((bar.range, bar.value), ((0, 150_000_000), done))
+            self.assertEqual(bar.value * 100 // bar.range[1], expected)
+
+    def test_unknown_total_returns_to_indeterminate_display(self):
+        callback, signal, bar = _entrypoints()
+        for total in (None, 0, -1):
+            callback(30, 100)
+            self.assertEqual(bar.range, (0, 100))
+            callback(30, total)
+            self.assertEqual(signal.last, (0, 0))
+            self.assertEqual(bar.range, (0, 0))
+        callback(60, 100)
+        self.assertEqual((bar.range, bar.value), ((0, 100), 60))
+
+    def test_visual_percent_clamped_for_out_of_range_byte_counts(self):
+        callback, signal, bar = _entrypoints()
+        callback(-1, 100)
+        self.assertEqual((signal.last, bar.value), ((0, 100), 0))
+        callback(101, 100)
+        self.assertEqual((signal.last, bar.value), ((100, 100), 100))
+
+
+if __name__ == "__main__":
+    unittest.main()
