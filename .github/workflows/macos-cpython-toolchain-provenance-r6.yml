@@ -1,0 +1,301 @@
+# Inert review proposal: exact third-party toolchain provenance only.
+# No installation, checkout, product source, wheels, credentials, signing, or artifacts.
+name: macOS CPython 3.12.10 existing native provenance gate R6
+'on':
+  push:
+    branches:
+      - review/macos-cpython-toolchain-provenance-r6-20270102
+    paths:
+      - .github/workflows/macos-cpython-toolchain-provenance-r6.yml
+permissions: {}
+concurrency:
+  group: macos-cpython-toolchain-provenance-r6-20270102
+  cancel-in-progress: false
+jobs:
+  exact_python:
+    if: github.repository == 'alexandervdanchenko-ai/Court' && github.event.repository.private == false && github.event.repository.visibility == 'public' && github.event_name == 'push' && github.ref == 'refs/heads/review/macos-cpython-toolchain-provenance-r6-20270102' && github.event.forced == false && github.event.created == false && github.event.deleted == false
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - name: Validate source-free exact workflow event
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(/usr/bin/uname -s)" = Darwin
+          test "$(/usr/bin/uname -m)" = arm64
+          /usr/bin/python3 -I -B - <<'PY'
+          import json, os, re, stat
+          from pathlib import Path
+          def pairs(rows):
+              d={}
+              for k,v in rows:
+                  assert k not in d
+                  d[k]=v
+              return d
+          p=Path(os.environ["GITHUB_EVENT_PATH"])
+          assert p.is_absolute() and p.resolve(strict=True)==p
+          s=p.lstat();assert stat.S_ISREG(s.st_mode) and 0<s.st_size<=1024*1024
+          event=json.loads(p.read_bytes(),object_pairs_hook=pairs)
+          head=os.environ["GITHUB_SHA"]
+          assert re.fullmatch(r"[a-f0-9]{40}",head)
+          ref="refs/heads/review/macos-cpython-toolchain-provenance-r6-20270102"
+          assert os.environ["GITHUB_REPOSITORY"]=="alexandervdanchenko-ai/Court"
+          assert os.environ["GITHUB_REF"]==ref and event["ref"]==ref
+          assert os.environ["GITHUB_WORKFLOW_SHA"]==head
+          assert os.environ["GITHUB_WORKFLOW_REF"]=="alexandervdanchenko-ai/Court/.github/workflows/macos-cpython-toolchain-provenance-r6.yml@"+ref
+          assert event["before"]=="edaac761ab9155cc6e4d33ee49d4e087703fe1dc" and event["after"]==head
+          assert event["repository"]["full_name"]=="alexandervdanchenko-ai/Court"
+          assert event["repository"]["private"] is False and event["repository"]["visibility"] == "public"
+          assert all(event[k] is False for k in ("forced","created","deleted"))
+          print("SOURCE_FREE_NATIVE_TOOLCHAIN_EVENT_VALIDATED")
+          PY
+      - name: Authenticate CPython package and compare existing ARM64 framework provenance
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(/usr/bin/uname -s)" = Darwin
+          test "$(/usr/bin/uname -m)" = arm64
+          [[ "$RUNNER_TEMP" == /* && -d "$RUNNER_TEMP" && ! -L "$RUNNER_TEMP" ]]
+          scratch="$(/usr/bin/mktemp -d "$RUNNER_TEMP/cpython31210-provenance-XXXXXX")"
+          trap '/bin/rm -rf -- "$scratch"' EXIT
+          /bin/mkdir -m 700 "$scratch/home" "$scratch/tmp" "$scratch/isolated-pycache"
+          clean() {
+            /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$scratch/home" TMPDIR="$scratch/tmp" LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 "$@"
+          }
+          fw="/Library/Frameworks/Python.framework/Versions/3.12"
+          receipt="org.python.Python.PythonFramework-3.12"
+          # Fail before any download when the existing exact framework is unavailable.
+          if [[ ! -d "$fw" || -L "$fw" ]]; then
+            echo "HOLD_EXISTING_EXACT_FRAMEWORK_ABSENT_OR_ALIAS"; exit 2
+          fi
+          clean /usr/sbin/pkgutil --pkgs > "$scratch/receipts-preflight.txt"
+          /usr/bin/grep -Fx "$receipt" "$scratch/receipts-preflight.txt" >/dev/null || { echo "HOLD_EXISTING_FRAMEWORK_WITHOUT_EXPECTED_RECEIPT"; exit 2; }
+          pkg="$scratch/python-3.12.10-macos11.pkg"
+          bundle="$scratch/python-3.12.10-macos11.pkg.sigstore"
+          if ! clean /usr/bin/curl --fail --silent --show-error --proto '=https' --max-time 180 --max-filesize 45720356 -o "$pkg" https://www.python.org/ftp/python/3.12.10/python-3.12.10-macos11.pkg > "$scratch/download.log" 2>&1 ||
+             ! clean /usr/bin/curl --fail --silent --show-error --proto '=https' --max-time 60 --max-filesize 4971 -o "$bundle" https://www.python.org/ftp/python/3.12.10/python-3.12.10-macos11.pkg.sigstore >> "$scratch/download.log" 2>&1; then
+            echo "HOLD_EXACT_OFFICIAL_PACKAGE_DOWNLOAD"; exit 2
+          fi
+          clean /usr/bin/python3 -I -B - "$pkg" "$bundle" <<'PY'
+          import base64, hashlib, json, pathlib, stat, sys
+          pkg,bundle=map(pathlib.Path,sys.argv[1:])
+          def exact(p,size,digest):
+              s=p.lstat();assert stat.S_ISREG(s.st_mode) and p.resolve(strict=True)==p and s.st_size==size
+              b=p.read_bytes();assert len(b)==size and hashlib.sha256(b).hexdigest()==digest
+              return b
+          pkgsha="8373e58da4ea146b3eb1c1f9834f19a319440b6b679b06050b1f9ee3237aa8e4"
+          exact(pkg,45720356,pkgsha)
+          b=exact(bundle,4971,"1559d937e0e2adab83f0c22d7b649034c67c5f4cc227a1e6273f42d4dc149c22")
+          def pairs(rows):
+              d={}
+              for k,v in rows:
+                  assert k not in d
+                  d[k]=v
+              return d
+          x=json.loads(b,object_pairs_hook=pairs)
+          assert x["mediaType"]=="application/vnd.dev.sigstore.bundle.v0.3+json"
+          m=x["messageSignature"]["messageDigest"]
+          assert m["algorithm"]=="SHA2_256" and base64.b64decode(m["digest"],validate=True).hex()==pkgsha
+          print("EXACT_OFFICIAL_PACKAGE_AND_SIDECAR_DIGESTS_VERIFIED; SIGSTORE_CRYPTOGRAPHIC_VERIFICATION_NOT_CLAIMED")
+          PY
+          if ! clean /usr/sbin/pkgutil --check-signature "$pkg" > "$scratch/signature.log" 2>&1; then
+            echo "HOLD_NATIVE_INSTALLER_SIGNATURE"; exit 2
+          fi
+          clean /usr/bin/python3 -I -B - "$scratch/signature.log" <<'PY'
+          import pathlib,re,sys
+          p=pathlib.Path(sys.argv[1]);assert p.is_file() and not p.is_symlink() and p.stat().st_size<=65536
+          s=p.read_text(encoding="utf-8")
+          status=[x.strip() for x in s.splitlines() if x.strip().startswith("Status:")]
+          # Diagnostic category only. This never contributes to acceptance.
+          count="ZERO" if not status else ("ONE" if len(status)==1 else "MULTIPLE")
+          category="MISSING" if not status else "OTHER"
+          if len(status)==1:
+              normalized=status[0].lower()
+              if any(w in normalized for w in ("untrusted","not trusted","invalid","revoked","expired","unsigned")):
+                  category="UNTRUSTED_OR_INVALID"
+              elif normalized=="status: signed by a developer certificate issued by apple for distribution":
+                  category="APPLE_DISTRIBUTION_CERTIFICATE"
+              elif normalized=="status: signed by a certificate trusted by mac os x":
+                  category="TRUSTED_BY_MAC_OS_X"
+              elif normalized=="status: signed by a certificate trusted by macos":
+                  category="TRUSTED_BY_MACOS"
+              elif normalized=="status: signed by a certificate trusted by the apple notary service":
+                  category="NOTARIZED_TRUSTED"
+              elif "signed by a certificate trusted by" in normalized:
+                  category="TRUSTED_BY_OTHER"
+          print("NATIVE_SIGNATURE_STATUS_DIAGNOSTIC",count,category,flush=True)
+          assert len(status)==1 and status[0] in (
+              "Status: signed by a developer certificate issued by Apple for distribution",
+              "Status: signed by a certificate trusted by Mac OS X",
+              "Status: signed by a certificate trusted by macOS",
+          )
+          assert not any(w in status[0].lower() for w in ("untrusted","not trusted","invalid","revoked"))
+          assert "Signed with a trusted timestamp" in s
+          assert len(re.findall(r"^\s*1\.\s+Developer ID Installer: Python Software Foundation \(BMM5U3QVKW\)\s*$",s,re.M))==1
+          print("NATIVE_TRUSTED_PSF_INSTALLER_SIGNATURE_AND_TIMESTAMP_VERIFIED")
+          PY
+          if ! clean /usr/sbin/spctl --assess --type install "$pkg" > "$scratch/gatekeeper.log" 2>&1; then
+            echo "HOLD_NATIVE_INSTALLER_GATEKEEPER"; exit 2
+          fi
+          echo "NATIVE_INSTALLER_GATEKEEPER_ACCEPTED"
+          if ! clean /usr/sbin/pkgutil --expand-full "$pkg" "$scratch/expanded" > "$scratch/expand.log" 2>&1; then
+            echo "HOLD_SIGNED_PACKAGE_PAYLOAD_LAYOUT"; exit 2
+          fi
+          clean /usr/bin/python3 -I -B - "$scratch" <<'PY'
+          import hashlib,json,pathlib,re,stat,sys,xml.etree.ElementTree as ET
+          root=pathlib.Path(sys.argv[1]);expanded=root/"expanded"
+          assert expanded.is_dir() and not expanded.is_symlink() and expanded.resolve(strict=True)==expanded
+          expected="org.python.Python.PythonFramework-3.12"
+          found=[]
+          for p in expanded.rglob("PackageInfo"):
+              if not p.is_file() or p.is_symlink():continue
+              assert p.resolve(strict=True).is_relative_to(expanded) and p.stat().st_size<=1024*1024
+              x=ET.fromstring(p.read_bytes())
+              if x.get("identifier")==expected:
+                  tag_category="PKG_INFO" if x.tag=="pkg-info" else "OTHER"
+                  version=x.get("version")
+                  version_category=version if isinstance(version,str) and len(version)<=20 and re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,5}",version,re.ASCII) else "OTHER"
+                  print("SIGNED_PACKAGE_COMPONENT_METADATA_DIAGNOSTIC",tag_category,version_category,flush=True)
+                  assert x.tag=="pkg-info" and x.get("version")=="3.12.10"
+                  found.append((p.parent,x.get("install-location")))
+          assert len(found)==1,"HOLD_EXACT_FRAMEWORK_COMPONENT_ID"
+          comp,location=found[0]
+          assert location in ("/","/Library/Frameworks/Python.framework")
+          installed=pathlib.PurePosixPath("/Library/Frameworks/Python.framework/Versions/3.12")
+          relative=installed.relative_to(pathlib.PurePosixPath(location))
+          payload=comp/"Payload"/relative
+          bom=comp/"Bom"
+          assert payload.is_dir() and not payload.is_symlink() and payload.resolve(strict=True).is_relative_to(expanded)
+          assert stat.S_ISREG(bom.lstat().st_mode) and bom.resolve(strict=True).is_relative_to(expanded) and 0<bom.stat().st_size<=8*1024*1024
+          info={"payload":str(payload),"bom":str(bom),"bom_sha256":hashlib.sha256(bom.read_bytes()).hexdigest(),"install_location":location}
+          (root/"component.json").write_text(json.dumps(info,sort_keys=True),encoding="utf-8")
+          print("SIGNED_PACKAGE_EXACT_FRAMEWORK_COMPONENT_AND_BOM_IDENTIFIED")
+          PY
+          printf '%s  %s\n' '8373e58da4ea146b3eb1c1f9834f19a319440b6b679b06050b1f9ee3237aa8e4' "$pkg" | /usr/bin/shasum -a 256 -c - >/dev/null
+          # Verification only: never install or overwrite any framework.
+          if [[ ! -d "$fw" || -L "$fw" ]]; then
+            echo "HOLD_EXISTING_EXACT_FRAMEWORK_ABSENT_OR_ALIAS"; exit 2
+          fi
+          clean /usr/sbin/pkgutil --pkgs > "$scratch/receipts-before.txt"
+          /usr/bin/grep -Fx "$receipt" "$scratch/receipts-before.txt" >/dev/null || { echo "HOLD_EXISTING_FRAMEWORK_WITHOUT_EXPECTED_RECEIPT"; exit 2; }
+          provenance_scope=existing_exact_compare_only
+          if ! clean /usr/sbin/pkgutil --pkg-info-plist "$receipt" > "$scratch/receipt.plist" 2> "$scratch/receipt.log" ||
+             ! clean /usr/sbin/pkgutil --bom "$receipt" > "$scratch/receipt-bom.txt" 2>> "$scratch/receipt.log"; then
+            echo "HOLD_NATIVE_RECEIPT_OR_BOM"; exit 2
+          fi
+          clean /usr/bin/python3 -I -B - "$scratch" "$fw" "$provenance_scope" <<'PY'
+          import hashlib,json,os,pathlib,plistlib,re,stat,sys
+          root,fw=map(pathlib.Path,sys.argv[1:3])
+          scope=sys.argv[3]
+          assert scope=="existing_exact_compare_only"
+          info=json.loads((root/"component.json").read_bytes())
+          receipt=plistlib.loads((root/"receipt.plist").read_bytes())
+          assert receipt["pkgid"]=="org.python.Python.PythonFramework-3.12"
+          version=receipt.get("pkg-version")
+          version_category=version if isinstance(version,str) and len(version)<=20 and re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,5}",version,re.ASCII) else "OTHER"
+          print("EXISTING_FRAMEWORK_RECEIPT_VERSION_DIAGNOSTIC",version_category,flush=True)
+          assert receipt["pkg-version"]=="3.12.10" and receipt["volume"]=="/"
+          assert receipt["install-location"]==info["install_location"]
+          names=(root/"receipt-bom.txt").read_text(encoding="utf-8").splitlines()
+          assert len(names)==1
+          rbom=pathlib.Path(names[0])
+          rbom_real=pathlib.Path("/private/var/db/receipts/org.python.Python.PythonFramework-3.12.bom")
+          assert rbom in (pathlib.Path("/var/db/receipts/org.python.Python.PythonFramework-3.12.bom"),rbom_real) and rbom.resolve(strict=True)==rbom_real
+          assert stat.S_ISREG(rbom_real.lstat().st_mode) and hashlib.sha256(rbom.read_bytes()).hexdigest()==info["bom_sha256"]
+          payload=pathlib.Path(info["payload"])
+          assert fw.resolve(strict=True)==fw and fw.is_dir() and not fw.is_symlink()
+          for a in (fw,*fw.parents):
+              s=a.lstat();assert stat.S_ISDIR(s.st_mode) and not a.is_symlink()
+          def collect(base,installed):
+              items={}
+              total=0
+              def walk(d):
+                  nonlocal total
+                  for p in sorted(d.iterdir(),key=lambda x:x.name):
+                      rel=p.relative_to(base).as_posix()
+                      assert rel not in items and len(rel)<=1024 and len(items)<30000
+                      s=p.lstat()
+                      if installed:
+                          # Official framework postflight grants admin group write.
+                          # Symlink mode bits are not access permissions; require owner
+                          # and exact target but apply write-bit checks to real files/dirs.
+                          assert s.st_uid==0
+                          if not stat.S_ISLNK(s.st_mode):
+                              assert not (s.st_mode&stat.S_IWOTH)
+                              assert not (s.st_mode&stat.S_IWGRP) or s.st_gid==80
+                      if stat.S_ISLNK(s.st_mode):
+                          target=os.readlink(p)
+                          assert not pathlib.PurePosixPath(target).is_absolute()
+                          assert p.resolve(strict=True).is_relative_to(base)
+                          items[rel]=("link",target)
+                      elif stat.S_ISDIR(s.st_mode):
+                          items[rel]=("dir",);walk(p)
+                      elif stat.S_ISREG(s.st_mode):
+                          assert 0<=s.st_size<=128*1024*1024
+                          total+=s.st_size;assert total<=1024*1024*1024
+                          items[rel]=("file",s.st_size,hashlib.sha256(p.read_bytes()).hexdigest())
+                      else:raise AssertionError("HOLD_FRAMEWORK_NONREGULAR_ENTRY")
+              walk(base)
+              return items
+          signed=collect(payload,False);actual=collect(fw,True)
+          assert signed and all(actual.get(k)==v for k,v in signed.items()),"HOLD_FRAMEWORK_SIGNED_PAYLOAD_MISMATCH"
+          # Signed framework postflight compiles .pyc and installer ensurepip may add
+          # site-packages. Only generated caches with a corresponding signed .py
+          # or isolated site-packages additions are allowed; none are used below.
+          site="lib/python3.12/site-packages"
+          extra=set(actual)-set(signed)
+          extra_cache=0;extra_site=0
+          for rel in extra:
+              item=actual[rel]
+              parts=pathlib.PurePosixPath(rel).parts
+              assert item[0]!="link"
+              if rel==site or rel.startswith(site+"/"):
+                  assert item[0] in ("dir","file")
+                  extra_site+=1;continue
+              if parts[-1]=="__pycache__" and item[0]=="dir":
+                  assert parts[:-1] and rel.startswith("lib/python3.12/")
+                  continue
+              m=re.fullmatch(r"(.+)\.cpython-312(?:\.opt-1)?\.pyc",parts[-1])
+              assert item[0]=="file" and len(parts)>=3 and parts[-2]=="__pycache__" and m and rel.startswith("lib/python3.12/")
+              source="/".join((*parts[:-2],m.group(1)+".py"))
+              assert signed.get(source,("",))[0]=="file"
+              extra_cache+=1
+          canonical=json.dumps(signed,sort_keys=True,separators=(",",":"),ensure_ascii=True).encode()
+          exe=fw/"bin/python3.12"
+          assert exe.exists() and exe.resolve(strict=True).is_relative_to(fw)
+          resolved=exe.resolve(strict=True).relative_to(fw).as_posix()
+          assert signed.get(resolved,("",))[0]=="file" and actual[resolved]==signed[resolved]
+          print("SIGNED_FRAMEWORK_PAYLOAD_FILE_MAP_AND_NATIVE_RECEIPT_BOM_VERIFIED")
+          print("FRAMEWORK_SIGNED_MAP_SHA256="+hashlib.sha256(canonical).hexdigest())
+          print("FRAMEWORK_SIGNED_MAP_ENTRIES="+str(len(signed)))
+          print("FRAMEWORK_GENERATED_CACHE_COUNT="+str(extra_cache)+"; SITE_PACKAGES_EXCLUDED_FROM_EXECUTION_COUNT="+str(extra_site))
+          print("FRAMEWORK_PROVENANCE_SCOPE="+scope)
+          PY
+          exe="$fw/bin/python3.12"
+          if ! clean /usr/bin/codesign --verify --strict "$exe" > "$scratch/codesign.log" 2>&1 ||
+             ! clean /usr/bin/codesign -dv --verbose=4 "$exe" > "$scratch/codesign-identity.log" 2>&1; then
+            echo "HOLD_NATIVE_INTERPRETER_CODE_SIGNATURE"; exit 2
+          fi
+          /usr/bin/grep -Fx 'TeamIdentifier=BMM5U3QVKW' "$scratch/codesign-identity.log" >/dev/null || { echo "HOLD_NATIVE_INTERPRETER_TEAM"; exit 2; }
+          archs="$(clean /usr/bin/lipo -archs "$exe")"
+          [[ "$archs" == arm64 || "$archs" == "x86_64 arm64" || "$archs" == "arm64 x86_64" ]] || { echo "HOLD_NATIVE_ARM64_SLICE"; exit 2; }
+          # No cache Python or PATH fallback. Force ARM64, disable site-packages and
+          # direct all pyc lookup into a fresh empty scratch prefix; -B forbids writes.
+          clean /usr/bin/arch -arm64 "$exe" -I -B -S -X "pycache_prefix=$scratch/isolated-pycache" - "$fw" "$scratch/isolated-pycache" <<'PY'
+          import os,pathlib,platform,sys,sysconfig
+          root,cache=map(pathlib.Path,sys.argv[1:])
+          assert sys.implementation.name=="cpython" and sys.version_info[:3]==(3,12,10)
+          assert platform.system()=="Darwin" and platform.machine()=="arm64"
+          assert pathlib.Path(sys.executable).resolve(strict=True)==(root/"bin/python3.12").resolve(strict=True)
+          assert pathlib.Path(sys.prefix).resolve(strict=True)==root and pathlib.Path(sys.base_prefix).resolve(strict=True)==root
+          assert sys.flags.isolated==1 and sys.flags.no_site==1 and sys.dont_write_bytecode
+          assert pathlib.Path(sys.pycache_prefix).resolve(strict=True)==cache and not any(cache.iterdir())
+          assert "site" not in sys.modules
+          assert all(p and pathlib.Path(p).is_absolute() and pathlib.Path(p).resolve().is_relative_to(root) and "site-packages" not in pathlib.Path(p).parts for p in sys.path)
+          for key in ("stdlib","platstdlib"):
+              assert pathlib.Path(sysconfig.get_path(key)).resolve(strict=True).is_relative_to(root)
+          print("PASS_EXACT_EXISTING_NATIVE_CPYTHON_3_12_10_ARM64_PROVENANCE_ONLY")
+          print("NO_INSTALLER_EXECUTION_OR_OVERWRITE; NO_PRODUCT_SOURCE_OR_APP_BUILD; NO_WHEEL_INSTALLATION; NO_RUNTIME_RELEASE_APPROVAL")
+          PY
