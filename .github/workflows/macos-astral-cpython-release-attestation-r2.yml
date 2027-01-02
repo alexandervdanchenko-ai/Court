@@ -1,0 +1,174 @@
+# Inert review proposal: exact Astral release archive attestation only.
+# No archive extraction/execution, source checkout, product build, wheels or upload.
+# Built-in short-lived read-only GitHub token is scoped to the fixed verification step.
+name: macOS Astral CPython 3.12.10 candidate release attestation only R2
+'on':
+  push:
+    branches:
+      - review/macos-astral-cpython-release-attestation-r2-20270102
+    paths:
+      - .github/workflows/macos-astral-cpython-release-attestation-r2.yml
+permissions:
+  contents: read
+  attestations: read
+concurrency:
+  group: macos-astral-cpython-release-attestation-r2-20270102
+  cancel-in-progress: false
+jobs:
+  exact_python:
+    if: github.repository == 'alexandervdanchenko-ai/Court' && github.event.repository.private == false && github.event.repository.visibility == 'public' && github.event_name == 'push' && github.ref == 'refs/heads/review/macos-astral-cpython-release-attestation-r2-20270102' && github.event.forced == false && github.event.created == false && github.event.deleted == false
+    runs-on: macos-26
+    timeout-minutes: 20
+    steps:
+      - name: Validate source-free exact workflow event
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$(/usr/bin/uname -s)" = Darwin
+          test "$(/usr/bin/uname -m)" = arm64
+          /usr/bin/python3 -I -B - <<'PY'
+          import json, os, re, stat
+          from pathlib import Path
+          def pairs(rows):
+              d={}
+              for k,v in rows:
+                  assert k not in d
+                  d[k]=v
+              return d
+          p=Path(os.environ["GITHUB_EVENT_PATH"])
+          assert p.is_absolute() and p.resolve(strict=True)==p
+          s=p.lstat();assert stat.S_ISREG(s.st_mode) and 0<s.st_size<=1024*1024
+          event=json.loads(p.read_bytes(),object_pairs_hook=pairs)
+          head=os.environ["GITHUB_SHA"]
+          assert re.fullmatch(r"[a-f0-9]{40}",head)
+          ref="refs/heads/review/macos-astral-cpython-release-attestation-r2-20270102"
+          assert os.environ["GITHUB_REPOSITORY"]=="alexandervdanchenko-ai/Court"
+          assert os.environ["GITHUB_REF"]==ref and event["ref"]==ref
+          assert os.environ["GITHUB_WORKFLOW_SHA"]==head
+          assert os.environ["GITHUB_WORKFLOW_REF"]=="alexandervdanchenko-ai/Court/.github/workflows/macos-astral-cpython-release-attestation-r2.yml@"+ref
+          assert event["before"]=="edaac761ab9155cc6e4d33ee49d4e087703fe1dc" and event["after"]==head
+          assert event["repository"]["full_name"]=="alexandervdanchenko-ai/Court"
+          assert event["repository"]["private"] is False and event["repository"]["visibility"] == "public"
+          assert all(event[k] is False for k in ("forced","created","deleted"))
+          print("SOURCE_FREE_NATIVE_TOOLCHAIN_EVENT_VALIDATED")
+          PY
+      - name: Fetch and hash exact public vendor archives without extraction
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "${RUNNER_TEMP}" == /* && -d "${RUNNER_TEMP}" && ! -L "${RUNNER_TEMP}" ]]
+          scratch="$RUNNER_TEMP/astral-cpython31210-release-attestation-r2-20270102"
+          /bin/mkdir -m 700 "$scratch"
+          /bin/mkdir -m 700 "$scratch/home" "$scratch/config" "$scratch/tmp"
+          gh=/opt/homebrew/bin/gh
+          [[ -x "$gh" && -f "$gh" ]] || { echo "HOLD_EXACT_PREINSTALLED_GH_UNAVAILABLE"; exit 2; }
+          if ! /usr/bin/python3 -I -B - "$gh" "$scratch" 2> "$scratch/gh-preflight.stderr" <<'PY'
+          import hashlib,pathlib,re,stat,subprocess,sys
+          p,scratch=map(pathlib.Path,sys.argv[1:])
+          assert p.resolve(strict=True)==pathlib.Path("/opt/homebrew/Cellar/gh/2.107.0/bin/gh")
+          q=p.resolve(strict=True)
+          assert stat.S_ISREG(q.lstat().st_mode) and not q.is_symlink()
+          assert scratch.is_dir() and not scratch.is_symlink() and scratch.resolve(strict=True)==scratch
+          env={"PATH":"/usr/bin:/bin:/usr/sbin:/sbin","HOME":str(scratch/"home"),"TMPDIR":str(scratch/"tmp"),"LANG":"en_US.UTF-8","LC_ALL":"en_US.UTF-8","GH_CONFIG_DIR":str(scratch/"config"),"GH_NO_UPDATE_NOTIFIER":"1","GH_NO_EXTENSION_UPDATE_NOTIFIER":"1"}
+          v=subprocess.run([str(q),"--version"],env=env,capture_output=True,timeout=10)
+          assert v.returncode==0 and len(v.stdout)<=4096 and re.fullmatch(rb"gh version 2\.107\.0(?: \([^\r\n]+\))?",v.stdout.splitlines()[0])
+          a=subprocess.run(["/usr/bin/lipo","-archs",str(q)],env=env,capture_output=True,timeout=10)
+          assert a.returncode==0 and "arm64" in a.stdout.decode("ascii").split()
+          (scratch/"gh.sha256").write_text(hashlib.sha256(q.read_bytes()).hexdigest()+"\n",encoding="ascii")
+          print("EXACT_PREINSTALLED_PATCHED_GH_2_107_0_ARM64_VERIFIED")
+          PY
+          then
+            echo "HOLD_EXACT_PREINSTALLED_GH_2_107_0_ARM64"; exit 2
+          fi
+          /usr/bin/env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$scratch/home" TMPDIR="$scratch/tmp" LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8 /usr/bin/python3 -I -B - "$scratch" <<'PY'
+          import hashlib,pathlib,sys,urllib.parse,urllib.request
+          root=pathlib.Path(sys.argv[1])
+          name="cpython-3.12.10+20250529-aarch64-apple-darwin-install_only_stripped.tar.gz"
+          url="https://github.com/astral-sh/python-build-standalone/releases/download/20250529/cpython-3.12.10%2B20250529-aarch64-apple-darwin-install_only_stripped.tar.gz"
+          sha="2579c9ffcbb0a745f1de3d645612c7466269eb9a23316a54ece49d50c1c9122f"
+          class ExactRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self,req,fp,code,msg,headers,newurl):
+                  p=urllib.parse.urlsplit(newurl)
+                  assert p.scheme=="https" and p.hostname=="release-assets.githubusercontent.com" and p.username is None and p.password is None and p.port in (None,443)
+                  return super().redirect_request(req,fp,code,msg,headers,newurl)
+          opener=urllib.request.build_opener(ExactRedirect())
+          try:
+              for leaf,source,size in ((name+".sha256",url+".sha256",65),(name,url,15600165)):
+                  req=urllib.request.Request(source,headers={"Accept-Encoding":"identity","User-Agent":"CourtMonitor-Artifact-Integrity-Check"})
+                  with opener.open(req,timeout=90) as f:
+                      assert f.status==200
+                      h=f.headers.get("Content-Length")
+                      assert h is None or int(h)==size
+                      b=f.read(size+1)
+                  assert len(b)==size
+                  if leaf.endswith(".sha256"):
+                      assert b==sha.encode("ascii")+b"\n"
+                  else:
+                      assert hashlib.sha256(b).hexdigest()==sha
+                  with (root/leaf).open("xb") as f:
+                      assert f.write(b)==size
+              print("EXACT_ASTRAL_RELEASE_20250529_ASSET_AND_SIDECAR_DIGESTS_VERIFIED")
+          except Exception:
+              print("HOLD_EXACT_ASTRAL_PUBLIC_ASSET_OR_SIDECAR")
+              sys.exit(2)
+          PY
+      - name: Verify only exact immutable release asset attestation
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          set +x
+          umask 077
+          scratch="$RUNNER_TEMP/astral-cpython31210-release-attestation-r2-20270102"
+          gh=/opt/homebrew/Cellar/gh/2.107.0/bin/gh
+          asset="$scratch/cpython-3.12.10+20250529-aarch64-apple-darwin-install_only_stripped.tar.gz"
+          [[ -n "${GH_TOKEN:-}" && -d "$scratch" && ! -L "$scratch" && -f "$asset" && ! -L "$asset" && -x "$gh" ]] || { echo "HOLD_EXACT_GITHUB_MANAGED_VERIFICATION_INPUT"; exit 2; }
+          # Use only shell builtins before invoking the fixed verifier with the ephemeral token.
+          export HOME="$scratch/home" TMPDIR="$scratch/tmp" GH_CONFIG_DIR="$scratch/config" GH_HOST=github.com GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 GH_NO_EXTENSION_UPDATE_NOTIFIER=1 NO_COLOR=1
+          export PATH=/usr/bin:/bin:/usr/sbin:/sbin LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8
+          unset GH_DEBUG DEBUG GITHUB_TOKEN GITHUB_ENTERPRISE_TOKEN GH_ENTERPRISE_TOKEN GH_REPO GH_FORCE_TTY GH_BROWSER GIT_ASKPASS SSH_ASKPASS
+          ulimit -f 2048
+          if ! "$gh" release verify-asset 20250529 "$asset" --repo github.com/astral-sh/python-build-standalone > "$scratch/attestation.stdout" 2> "$scratch/attestation.stderr"; then
+            unset GH_TOKEN
+            echo "HOLD_EXACT_ASTRAL_RELEASE_ASSET_ATTESTATION"
+            exit 2
+          fi
+          unset GH_TOKEN
+          echo "NATIVE_GH_RELEASE_VERIFY_ASSET_RETURNED_SUCCESS"
+      - name: Verify exact signed release tag and archive identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          scratch="$RUNNER_TEMP/astral-cpython31210-release-attestation-r2-20270102"
+          if ! /usr/bin/python3 -I -B - "$scratch" 2> "$scratch/final-proof.stderr" <<'PY'
+          import hashlib,pathlib,stat,sys
+          root=pathlib.Path(sys.argv[1])
+          name="cpython-3.12.10+20250529-aarch64-apple-darwin-install_only_stripped.tar.gz"
+          sha="2579c9ffcbb0a745f1de3d645612c7466269eb9a23316a54ece49d50c1c9122f"
+          def bounded(p,maxbytes):
+              s=p.lstat()
+              assert stat.S_ISREG(s.st_mode) and not p.is_symlink() and p.resolve(strict=True)==p and 0<=s.st_size<=maxbytes
+              b=p.read_bytes()
+              assert len(b)==s.st_size
+              return b
+          assert root.is_dir() and root.resolve(strict=True)==root and not root.is_symlink()
+          b=bounded(root/name,15600165)
+          assert len(b)==15600165 and hashlib.sha256(b).hexdigest()==sha
+          assert bounded(root/(name+".sha256"),65)==sha.encode("ascii")+b"\n"
+          gh=pathlib.Path("/opt/homebrew/Cellar/gh/2.107.0/bin/gh")
+          assert gh.resolve(strict=True)==gh and stat.S_ISREG(gh.lstat().st_mode)
+          assert hashlib.sha256(gh.read_bytes()).hexdigest().encode("ascii")+b"\n"==bounded(root/"gh.sha256",65)
+          out=bounded(root/"attestation.stdout",65536).decode("utf-8").splitlines()
+          assert out.count("Calculated digest for "+name+": sha256:"+sha)==1
+          assert out.count("Resolved tag 20250529 to sha1:cddb9c19fcbb656b5cda420dcd6c3bf196e53beb")==1
+          print("PASS_EXACT_ASTRAL_CPYTHON_3_12_10_RELEASE_ASSET_ATTESTATION_ONLY")
+          print("NO_ARCHIVE_EXTRACTION_OR_EXECUTION; NO_PRODUCT_SOURCE_WHEELS_BUILD_OR_RELEASE_APPROVAL")
+          PY
+          then
+            echo "HOLD_EXACT_ASTRAL_RELEASE_TAG_OR_ASSET_PROOF"; exit 2
+          fi
+          # No artifacts are uploaded; the isolated working directory is discarded with the ephemeral runner.
+
